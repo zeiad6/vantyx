@@ -132,6 +132,32 @@ fn serve_sse_once(chunks: Vec<String>) -> (String, thread::JoinHandle<String>) {
     (format!("http://{address}/v1"), handle)
 }
 
+fn serve_bytes_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&body);
+        let _ = stream.flush();
+    });
+    (format!("http://{address}"), handle)
+}
+
 fn temp_path(name: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -503,6 +529,397 @@ fn inspect_rejects_bad_inputs_and_usage_errors() {
     let run = vantyx(&["ai", "inspect", absent.to_str().unwrap()], None, &[]);
     assert_eq!(run.status, 1);
     assert!(run.stderr.contains("AI_E_IO"), "{}", run.stderr);
+
+    let _ = fs::remove_dir_all(&directory);
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = vantyx::ai::Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize_hex()
+}
+
+fn model_manifest(name: &str, url: &str, bytes: usize, sha256: &str) -> String {
+    format!(
+        r#"{{"schema":"vantyx.model-manifest.v1","name":"{name}","license":"Apache-2.0","license_url":"https://www.apache.org/licenses/LICENSE-2.0","source":"https://example.com/{name}","files":[{{"path":"tiny.gguf","url":"{url}","bytes":{bytes},"sha256":"{sha256}"}}]}}"#
+    )
+}
+
+#[test]
+fn model_pull_installs_verifies_and_removes_a_checksummed_entry() {
+    let directory = temp_path("model-pull");
+    fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let payload = minimal_gguf();
+    let sha = sha256_hex(&payload);
+    let (base, server) = serve_bytes_once(payload.clone());
+    let manifest = directory.join("tiny.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            payload.len(),
+            &sha,
+        ),
+    )
+    .unwrap();
+
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    let value = vantyx::ai::parse(run.stdout.trim()).expect("pull JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        value.get("name").and_then(|value| value.as_str()),
+        Some("tiny-llama")
+    );
+    assert_eq!(
+        value.get("license").and_then(|value| value.as_str()),
+        Some("Apache-2.0")
+    );
+    assert_eq!(
+        value.get("bytes").and_then(|value| value.as_u64()),
+        Some(payload.len() as u64)
+    );
+    let files = value
+        .get("files")
+        .and_then(|value| value.as_array())
+        .expect("pull files");
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].get("format").and_then(|value| value.as_str()),
+        Some("gguf")
+    );
+    assert_eq!(
+        files[0]
+            .get("architecture")
+            .and_then(|value| value.as_str()),
+        Some("llama")
+    );
+    server.join().unwrap();
+
+    let installed = cache.join("tiny-llama");
+    assert!(installed.join("tiny.gguf").is_file());
+    assert!(installed.join("manifest.json").is_file());
+    assert_eq!(fs::read(installed.join("tiny.gguf")).unwrap(), payload);
+
+    let verify = vantyx(
+        &[
+            "ai",
+            "verify",
+            "--cache",
+            cache.to_str().unwrap(),
+            "--name",
+            "tiny-llama",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(verify.status, 0, "{}", verify.stderr);
+    let value = vantyx::ai::parse(verify.stdout.trim()).expect("verify JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+
+    fs::write(installed.join("tiny.gguf"), b"tampered").unwrap();
+    let verify = vantyx(
+        &[
+            "ai",
+            "verify",
+            "--cache",
+            cache.to_str().unwrap(),
+            "--name",
+            "tiny-llama",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(verify.status, 1, "{}", verify.stderr);
+    let value = vantyx::ai::parse(verify.stdout.trim()).expect("failed verify JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(false)
+    );
+
+    let remove = vantyx(
+        &[
+            "ai",
+            "remove",
+            "--cache",
+            cache.to_str().unwrap(),
+            "--name",
+            "tiny-llama",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(remove.status, 0, "{}", remove.stderr);
+    let value = vantyx::ai::parse(remove.stdout.trim()).expect("remove JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(value.get("files").and_then(|value| value.as_u64()), Some(1));
+    assert!(!installed.exists());
+
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn model_pull_rejects_integrity_failures_and_leaves_no_entry() {
+    let directory = temp_path("model-pull-integrity");
+    fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let payload = minimal_gguf();
+    let (base, server) = serve_bytes_once(payload.clone());
+    let manifest = directory.join("bad-sha.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            payload.len(),
+            &"0".repeat(64),
+        ),
+    )
+    .unwrap();
+
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("AI_E_INTEGRITY"), "{}", run.stderr);
+    assert!(!cache.join("tiny-llama").exists());
+    let leftovers: Vec<String> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        leftovers.iter().all(|name| !name.starts_with(".tmp-")),
+        "{leftovers:?}"
+    );
+    server.join().unwrap();
+
+    let (base, server) = serve_bytes_once(payload.clone());
+    let manifest = directory.join("short.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            payload.len() - 1,
+            &sha256_hex(&payload),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("exceeded its declared"),
+        "{}",
+        run.stderr
+    );
+    assert!(!cache.join("tiny-llama").exists());
+    server.join().unwrap();
+
+    let safetensors = minimal_safetensors();
+    let (base, server) = serve_bytes_once(safetensors.clone());
+    let manifest = directory.join("wrong-format.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            safetensors.len(),
+            &sha256_hex(&safetensors),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("extension requires"), "{}", run.stderr);
+    assert!(!cache.join("tiny-llama").exists());
+    server.join().unwrap();
+
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn model_pull_rejects_unsafe_manifests_and_remote_opt_in() {
+    let directory = temp_path("model-pull-unsafe");
+    fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let payload = minimal_gguf();
+
+    let traversal = directory.join("traversal.json");
+    fs::write(
+        &traversal,
+        format!(
+            r#"{{"schema":"vantyx.model-manifest.v1","name":"tiny-llama","license":"Apache-2.0","source":"https://example.com/tiny","files":[{{"path":"../escape.gguf","url":"http://127.0.0.1:1/tiny.gguf","bytes":{},"sha256":"{}"}}]}}"#,
+            payload.len(),
+            sha256_hex(&payload)
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            traversal.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("AI_E_CONFIG"), "{}", run.stderr);
+    assert!(run.stderr.contains("escape.gguf"), "{}", run.stderr);
+    assert!(!directory.join("escape.gguf").exists());
+
+    let remote = directory.join("remote.json");
+    fs::write(
+        &remote,
+        model_manifest(
+            "tiny-llama",
+            "https://example.com/tiny.gguf",
+            payload.len(),
+            &sha256_hex(&payload),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            remote.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+            "--max-bytes",
+            "1",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("above the 1 byte limit"),
+        "{}",
+        run.stderr
+    );
+    assert!(!cache.join("tiny-llama").exists());
+
+    let zero = vantyx(
+        &[
+            "ai",
+            "pull",
+            remote.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+            "--max-bytes",
+            "0",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(zero.status, 64);
+    assert!(zero.stderr.contains("--max-bytes"), "{}", zero.stderr);
+
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            remote.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[("VANTYX_AI_ALLOW_NETWORK", "0")],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("allow-network"), "{}", run.stderr);
+    assert!(!cache.join("tiny-llama").exists());
+
+    fs::create_dir_all(cache.join("tiny-llama")).unwrap();
+    let existing = directory.join("existing.json");
+    fs::write(
+        &existing,
+        model_manifest(
+            "tiny-llama",
+            "http://127.0.0.1:1/tiny.gguf",
+            payload.len(),
+            &sha256_hex(&payload),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            existing.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("already installed"), "{}", run.stderr);
+    assert!(cache.join("tiny-llama").is_dir());
+
+    let missing_name = vantyx(
+        &["ai", "verify", "--cache", cache.to_str().unwrap()],
+        None,
+        &[],
+    );
+    assert_eq!(missing_name.status, 64);
+    assert!(missing_name.stderr.contains("requires --name"));
 
     let _ = fs::remove_dir_all(&directory);
 }

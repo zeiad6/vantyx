@@ -60,6 +60,14 @@ Usage:
                                    Write a deterministic seeded permutation
                                    of a validated JSONL dataset without
                                    overwriting the output file
+  vantyx ai pull <manifest.json> [options]
+                                   Download and install a checksum-verified
+                                   model entry into a local cache; explicit,
+                                   bounded, and never executed
+  vantyx ai verify --cache <dir> --name <name> [options]
+                                   Re-hash an installed model entry offline
+  vantyx ai remove --cache <dir> --name <name> [options]
+                                   Remove a validated model cache entry
 
 Options:
   --provider <name>       mock, echo, hash (embed only), or openai
@@ -116,6 +124,13 @@ Options:
                           (not compatible with --json)
   --json                  Print the response as JSON
   --metadata              Print every metadata entry with `inspect`
+  --cache <dir>           Model cache directory (default:
+                          $VANTYX_AI_MODEL_CACHE, then
+                          $XDG_CACHE_HOME/vantyx/models, then
+                          ~/.cache/vantyx/models)
+  --name <name>           Installed model name for `verify` and `remove`
+  --max-bytes <n>         Maximum total model download, 1 to 64 GiB
+                          (default: 32 GiB)
   -                       Read the prompt from standard input
   -h, --help              Show this help
 
@@ -167,6 +182,9 @@ struct Options {
     json: bool,
     prompt_stdin: bool,
     help: bool,
+    cache: Option<PathBuf>,
+    name: Option<String>,
+    max_bytes: Option<u64>,
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -196,6 +214,9 @@ pub fn run(args: &[String]) -> i32 {
         "split" => dataset_split(rest),
         "dedup" => dataset_dedup(rest),
         "shuffle" => dataset_shuffle(rest),
+        "pull" => model_pull(rest),
+        "verify" => model_verify(rest),
+        "remove" => model_remove(rest),
         other => {
             eprintln!("error: unknown `vantyx ai` command `{other}`");
             eprintln!();
@@ -2127,6 +2148,208 @@ fn inspect(args: &[String]) -> i32 {
     0
 }
 
+fn model_pull(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if options.positional.len() != 1 {
+        eprintln!("error: `vantyx ai pull` takes exactly one manifest path");
+        return 64;
+    }
+    if options.prompt_stdin {
+        eprintln!("error: `vantyx ai pull` does not read a manifest from standard input");
+        return 64;
+    }
+    if options.name.is_some() {
+        eprintln!("error: `vantyx ai pull` takes the model name from the manifest, not --name");
+        return 64;
+    }
+    let cache = match model_cache_path(options.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let config = AiConfig::from_env();
+    let mut pull = ai::PullOptions::new(cache);
+    pull.allow_network = options.allow_network || config.allow_network;
+    pull.timeout = options
+        .timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(120));
+    pull.max_bytes = options.max_bytes.unwrap_or(ai::DEFAULT_MAX_DOWNLOAD_BYTES);
+    let outcome = match ai::pull_model(Path::new(&options.positional[0]), &pull) {
+        Ok(outcome) => outcome,
+        Err(error) => return report_error(&error),
+    };
+    if options.json {
+        println!("{}", outcome.to_json().to_compact_string());
+        return 0;
+    }
+    println!("installed model: {}", outcome.name);
+    println!("license: {}", outcome.license);
+    if let Some(url) = &outcome.license_url {
+        println!("license url: {url}");
+    }
+    println!("source: {}", outcome.source);
+    println!("cache: {}", outcome.cache_path);
+    for file in &outcome.files {
+        println!(
+            "  {}: {} bytes, {}, {} parameter(s), sha256 {}",
+            file.path, file.bytes, file.format, file.parameter_count, file.sha256
+        );
+    }
+    println!("total: {} bytes", outcome.bytes);
+    0
+}
+
+fn model_verify(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if !options.positional.is_empty() {
+        eprintln!("error: `vantyx ai verify` takes no positional arguments");
+        return 64;
+    }
+    let Some(name) = options.name.as_deref() else {
+        eprintln!("error: `vantyx ai verify` requires --name <name>");
+        return 64;
+    };
+    let cache = match model_cache_path(options.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let outcome = match ai::verify_model(&cache, name) {
+        Ok(outcome) => outcome,
+        Err(error) => return report_error(&error),
+    };
+    if options.json {
+        println!("{}", outcome.to_json().to_compact_string());
+        return if outcome.ok { 0 } else { 1 };
+    }
+    println!("model: {}", outcome.name);
+    println!("license: {}", outcome.license);
+    println!("cache: {}", outcome.cache_path);
+    for file in &outcome.files {
+        if file.ok {
+            println!(
+                "  {}: verified ({} bytes, sha256 {})",
+                file.path, file.expected_bytes, file.expected_sha256
+            );
+        } else {
+            println!(
+                "  {}: FAILED ({})",
+                file.path,
+                file.reason.as_deref().unwrap_or("unknown reason")
+            );
+        }
+    }
+    if outcome.ok {
+        println!("status: verified");
+        0
+    } else {
+        eprintln!(
+            "error: integrity verification failed for `{}`",
+            outcome.name
+        );
+        1
+    }
+}
+
+fn model_remove(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if !options.positional.is_empty() {
+        eprintln!("error: `vantyx ai remove` takes no positional arguments");
+        return 64;
+    }
+    let Some(name) = options.name.as_deref() else {
+        eprintln!("error: `vantyx ai remove` requires --name <name>");
+        return 64;
+    };
+    let cache = match model_cache_path(options.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let outcome = match ai::remove_model(&cache, name) {
+        Ok(outcome) => outcome,
+        Err(error) => return report_error(&error),
+    };
+    if options.json {
+        println!("{}", outcome.to_json().to_compact_string());
+        return 0;
+    }
+    println!("removed model: {}", outcome.name);
+    println!("license: {}", outcome.license);
+    println!("cache: {}", outcome.cache_path);
+    println!(
+        "removed: {} file(s), {} bytes",
+        outcome.files, outcome.bytes
+    );
+    0
+}
+
+fn model_cache_path(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+    if let Ok(value) = std::env::var("VANTYX_AI_MODEL_CACHE")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value));
+    }
+    if let Ok(value) = std::env::var("XDG_CACHE_HOME")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value).join("vantyx").join("models"));
+    }
+    if let Ok(value) = std::env::var("HOME")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value)
+            .join(".cache")
+            .join("vantyx")
+            .join("models"));
+    }
+    Err(
+        "cannot determine a model cache directory; pass --cache <dir> or set \
+         VANTYX_AI_MODEL_CACHE"
+            .to_string(),
+    )
+}
+
 fn dataset(args: &[String]) -> i32 {
     let mut json = false;
     let mut path: Option<&str> = None;
@@ -2870,6 +3093,11 @@ fn report_error(error: &ai::AiError) -> i32 {
     if error.code == ai::provider::AI_E_SCHEMA {
         eprintln!("help: tighten the schema or prompt, or raise --repair-attempts (max 3)");
     }
+    if error.code == ai::provider::AI_E_INTEGRITY {
+        eprintln!(
+            "help: the bytes do not match the manifest or the expected model format; check the source and manifest, then retry the pull"
+        );
+    }
     if error.code == ai::provider::AI_E_JSON {
         eprintln!("help: use a model with JSON mode, or raise --repair-attempts (max 3)");
     }
@@ -2984,6 +3212,25 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--out" => {
                 options.out = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?))
+            }
+            "--cache" => {
+                options.cache = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?))
+            }
+            "--name" => options.name = Some(take_value(flag, inline, args, &mut index)?),
+            "--max-bytes" => {
+                let value = take_value(flag, inline, args, &mut index)?;
+                options.max_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|value| (1..=ai::MAX_DOWNLOAD_BYTES).contains(value))
+                        .ok_or_else(|| {
+                            format!(
+                                "--max-bytes requires an integer from 1 to {}",
+                                ai::MAX_DOWNLOAD_BYTES
+                            )
+                        })?,
+                );
             }
             "--index" => {
                 options.index = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?));

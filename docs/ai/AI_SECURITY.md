@@ -1,6 +1,6 @@
 # AI Security Model
 
-Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, bounded metadata-only agent traces, agent checkpoint validation/persistence controls, and provider-neutral chat/media request validation are implemented; later-phase controls are design only
+Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, bounded metadata-only agent traces, agent checkpoint validation/persistence controls, provider-neutral chat/media request validation, and explicit manifest-driven model cache controls are implemented; later-phase controls are design only
 Date: 2026-11-28
 Related: `SECURITY.md`, `AI_ARCHITECTURE.md`, `docs/security-audit-2026-11-22.md`
 
@@ -62,6 +62,17 @@ privilege, and honest documentation of residual risk.
   (`https`, `http`, `data` only), media MIME types, base64 payload shape, image
   `detail` values, and per-part/message/total character caps. Errors never echo
   a media URL, and validation never fetches a URL or decodes a payload.
+- Model weights are never downloaded implicitly. `vantyx ai pull` requires an
+  explicit manifest with a source, license, byte size, and SHA-256 per file;
+  URLs are `http(s)` only, loopback HTTP is allowed, and remote HTTPS requires
+  `--allow-network`. Downloads stream into a private staging directory, abort
+  on the declared size or the 32 GiB default / 64 GiB hard cap, verify the
+  digest and byte count, require a GGUF/Safetensors format matching the file
+  extension, and install by atomic rename. Cache names are single components,
+  and manifest paths are relative, bounded, and free of dot components;
+  symbolic-link entries, unknown directories, and manifests outside the
+  expected shape are refused by `verify` and `remove`.
+  Model files are never executed or extracted.
 - Tool capabilities are explicit and deny by default; path tools canonicalize
   roots and reject traversal; no write, shell, or network tool ships yet.
 - Agent loops enforce step, tool, token, and wall-clock budgets and observe a
@@ -128,6 +139,7 @@ privilege, and honest documentation of residual risk.
 | T-AI-21 | Trace leakage | An agent trace copies a prompt, tool argument, or secret into logs | Metadata-only events; no payload text; bounded model-controlled labels; traces stay in-process unless the caller persists them (ADR-0060) | Tool names and error codes are metadata a caller may still retain |
 | T-AI-22 | Agent checkpoint leakage or tampering | A state file exposes prompts/tool results, or is edited to resume under a different provider, model, or prompt | Strict JSON and structural validation; 4 MiB and per-field caps; atomic `0600` writes; provider/model/system-prompt match checks; no tool execution during load | Not encrypted; a same-user attacker can rewrite a structurally valid checkpoint |
 | T-AI-23 | Media URL or oversized chat payload | A crafted `file:`/`data:` URL, wrong MIME type, or enormous content part reaches a provider or exhausts memory | Scheme allowlist, MIME-to-part checks, base64 shape check, image `detail` allowlist, 1 Mi-character part and 16 Mi-character request caps; errors omit URLs | No fetch or decode; provider-side modality support still varies |
+| T-AI-24 | Malicious or corrupted model download | A manifest points at a `file:` URL, path traversal, an oversized body, a wrong model format, or bytes that do not match the declared digest | Explicit manifest only; `http(s)` scheme and network policy; safe single-component names/paths; declared-size and total caps; streaming SHA-256 and byte-count checks; GGUF/Safetensors inspection; atomic staging; symlink refusal; `verify` and `remove` validate the installed manifest | The manifest itself is trusted; SHA-256 is not a signature; a same-user attacker can rewrite the cache; no TLS pinning, malware scanning, or license enforcement |
 
 ## Capability model
 

@@ -27,6 +27,7 @@ pub mod json;
 pub mod metrics;
 pub mod mock;
 pub mod model;
+pub mod model_store;
 pub mod openai;
 pub mod provider;
 pub mod rag;
@@ -77,6 +78,12 @@ pub use metrics::{MetricEvent, MetricsSink};
 pub use mock::{EchoProvider, MockProvider};
 pub use model::{
     ModelFormat, ModelSummary, Sha256, ShardSummary, TensorTypeSummary, inspect as inspect_model,
+};
+pub use model_store::{
+    DEFAULT_MAX_DOWNLOAD_BYTES, INSTALL_SCHEMA, INSTALLED_MANIFEST, InstalledFile, InstalledModel,
+    MANIFEST_SCHEMA, MAX_DOWNLOAD_BYTES, MAX_MANIFEST_BYTES, MAX_MODEL_FILES, ManifestFile,
+    ModelManifest, PullOptions, PullOutcome, PulledFile, RemoveOutcome, VerifiedFile,
+    VerifyOutcome, pull as pull_model, remove as remove_model, verify as verify_model,
 };
 pub use openai::OpenAiProvider;
 pub use provider::{

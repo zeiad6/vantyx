@@ -12,7 +12,10 @@ evaluation, MMR diversity reranking, structured source/extension filtering,
 opt-in exact-text result deduplication, and grounded answers with verified
 citation targets and exact quotes complete; AI-6 request-side multimodal
 validation, media limits, and capability rejection are implemented offline (no
-live multimodal backend is verified)
+live multimodal backend is verified); an explicit manifest-driven model cache
+with SHA-256/size verification, format inspection, offline verification, and
+validated removal is implemented (no model has been downloaded from the public
+internet or executed)
 Date: 2026-11-28
 Related: `AI_ARCHITECTURE.md`, `AI_RESEARCH.md`, `AI_SECURITY.md`,
 `RESEARCH/HISTORICAL_REQUIREMENTS_AUDIT.md`
@@ -120,10 +123,16 @@ run end-to-end; security tests cover denied capabilities and redaction.
       overwrites, holds the dataset in memory under a 64 MiB input cap and a
       1,000,000-record cap, and reports input/output provenance. A PRNG shuffle
       and external-memory sorting remain future work.
-- [ ] `vantyx ai pull` and `remove` with integrity and license display;
-      downloads remain out of scope until checksums and provenance exist.
-      `inspect` now provides the offline provenance primitive those commands
-      need.
+- [x] `vantyx ai pull`, `verify`, and `remove` with integrity and license
+      display: `pull` requires an explicit `vantyx.model-manifest.v1` JSON file
+      with a source, license, and a byte size plus SHA-256 for every file. It
+      streams over the bounded HTTP transport, rejects paths outside the cache,
+      verifies size and digest, requires a GGUF/Safetensors format that matches
+      the file extension, installs atomically, and never executes model code.
+      `verify` re-hashes an installed entry offline; `remove` deletes only a
+      validated cache entry. Default cap 32 GiB, hard cap 64 GiB, sequential
+      downloads, no resume, no archive extraction, and no tokenizer/config JSON
+      files. See `MODEL_MANAGEMENT.md`.
 - [x] Live tests, opt-in and documented (`tools/live_ai_check.py`); no keys
       in CI.
 - [x] Bounded, provider-neutral retries for chat, streaming, model listing, and

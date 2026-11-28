@@ -1,6 +1,6 @@
 # AI Architecture
 
-Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries, metadata-only agent traces, and checkpoint persistence/resume added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters, opt-in exact-text result deduplication, and grounded answers that verify citation targets and exact quotes (a cloud embedding model was exercised on 2026-11-24; local embedding models pending; semantic entailment is not verified); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
+Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries, metadata-only agent traces, checkpoint persistence/resume, and an opt-in integrity-checked model cache added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters, opt-in exact-text result deduplication, and grounded answers that verify citation targets and exact quotes (a cloud embedding model was exercised on 2026-11-24; local embedding models pending; semantic entailment is not verified); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
 Date: 2026-11-28
 Related: `AI_RESEARCH.md`, `AI_SECURITY.md`, `AI_ROADMAP.md`, ADR-0007,
 ADR-0014, ADR-0015, ADR-0017, ADR-0018, ADR-0024, ADR-0025, ADR-0058
@@ -45,7 +45,7 @@ Rust API while language-level integration remains blocked.
 ├─────────────────────────────────────────────────────────────┤
 │ Transport boundary                                          │
 │   std::net for loopback HTTP · curl for HTTPS (opt-in)      │
-│   No implicit network. No model downloads.                  │
+│   No implicit network. Downloads need an explicit manifest. │
 ├─────────────────────────────────────────────────────────────┤
 │ External providers                                          │
 │   Ollama · llama.cpp · LM Studio · OpenAI-compatible cloud  │
@@ -67,6 +67,7 @@ Rust API while language-level integration remains blocked.
 | `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
 | `ai/model.rs` | Bounded GGUF/Safetensors header inspection, Safetensors shard-index aggregation, tensor-range validation, streaming SHA-256 | Load weights, execute model code, or download anything |
+| `ai/model_store.rs` | Opt-in manifest-driven model downloads, SHA-256/size verification, format inspection, atomic cache install, offline verification, and validated removal | Download implicitly, extract archives, execute model files, or remove unknown directories |
 | `ai/dataset.rs` | Bounded JSONL validation, optional schema validation, top-level field/type summaries, numbered invalid lines, streaming SHA-256, deterministic train/held-out splits, label-stratified splits, exact duplicate-record removal, deterministic seeded shuffling | Tokenize, canonicalize, or modify datasets |
 | `ai/extract.rs` | Strict JSON extraction, schema validation, bounded repair, usage accounting | Return unvalidated model output or exceed the repair limit |
 | `ai/embedding.rs` | Vector math, normalization, in-memory index | Hide O(n) search cost |
@@ -209,7 +210,8 @@ capability check. `AI_E_INVALID_REQUEST` reports a malformed request;
 3. Vantyx calls `http://127.0.0.1:<port>/v1/chat/completions` or the Ollama
    native endpoint.
 4. The model must already be present; Vantyx never downloads weights
-   automatically.
+   automatically. `vantyx ai pull` can install a model only from an explicit
+   manifest with a SHA-256 and byte size for every file.
 5. `vantyx ai doctor` reports endpoint reachability and model availability
    without printing secrets.
 
@@ -241,6 +243,28 @@ remain separate capabilities with their own integrity and license requirements.
 See [MODEL_INSPECTION.md](MODEL_INSPECTION.md),
 [ADR-0041](../decisions/ADR-0041-offline-model-inspection.md), and
 [ADR-0042](../decisions/ADR-0042-safetensors-shard-index-aggregation.md).
+
+## Model cache path
+
+`vantyx ai pull <manifest.json>` is the only path that writes model weights.
+It is explicit, bounded, and provider-independent:
+
+```text
+manifest (strict JSON, 1 MiB cap)
+  → schema, name, license, source, per-file URL/size/SHA-256 validation
+  → network policy check (loopback HTTP allowed; remote HTTPS needs opt-in)
+  → streamed download into a private staging directory with a per-file cap
+  → incremental SHA-256 and exact byte-count verification
+  → GGUF/Safetensors inspection and extension/format agreement
+  → installed manifest with provenance and format metadata
+  → atomic rename into <cache>/<name>
+```
+
+`vantyx ai verify` re-hashes an installed entry offline, and
+`vantyx ai remove` deletes only an entry with a valid installed manifest that
+is a direct, non-symbolic-link child of the cache root. No model file is ever
+executed, no archive is extracted, and no download starts without an explicit
+manifest. See [MODEL_MANAGEMENT.md](MODEL_MANAGEMENT.md).
 
 ## Dataset inspection path
 
