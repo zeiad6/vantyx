@@ -53,6 +53,7 @@ pub const BUILTINS: &[&str] = &[
     "copy_file",
     "copy_dir_all",
     "split",
+    "lines",
     "join",
     "trim",
     "trim_start",
@@ -3022,6 +3023,19 @@ impl<'a> Checker<'a> {
                         Type::List(Box::new(Type::Any))
                     }
                 }
+            }
+            "lines" => {
+                if !arity(self, 1, 1) {
+                    return Type::List(Box::new(Type::Str));
+                }
+                let text_ty = arg_ty(self, 0, Some(&Type::Str));
+                self.expect(
+                    &text_ty,
+                    &Type::Str,
+                    args[0].span,
+                    " as the text for `lines`",
+                );
+                Type::List(Box::new(Type::Str))
             }
             "split" => {
                 if !arity(self, 2, 2) {

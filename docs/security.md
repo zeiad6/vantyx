@@ -169,13 +169,17 @@ Known native limits:
 
 ## Text processing boundary
 
-- `split`, `join`, `trim`, `trim_start`, `trim_end`, `repeat`, `starts_with`,
-  `ends_with`, and `replace` operate only on in-memory strings; they do not
-  touch the filesystem or network.
-- `split`, `join`, `replace`, and `repeat` allocate results proportional to
-  their input and output sizes. There is no streaming API or output-size cap,
-  so a very large input, replacement, or repeat count can exhaust memory.
-  Native allocation failures terminate with exit 2 rather than continuing.
+- `split`, `lines`, `join`, `trim`, `trim_start`, `trim_end`, `repeat`,
+  `starts_with`, `ends_with`, and `replace` operate only on in-memory strings;
+  they do not touch the filesystem or network.
+- `split`, `lines`, `join`, `replace`, and `repeat` allocate results
+  proportional to their input and output sizes. There is no streaming API or
+  output-size cap, so a very large input, replacement, or repeat count can
+  exhaust memory. Native allocation failures terminate with exit 2 rather than
+  continuing.
+- `lines` splits on `\n`, removes one `\r` immediately before a `\n`, adds no
+  final empty element after a trailing newline, and preserves a lone `\r`. It
+  is not a general line-ending normalizer.
 - `trim`, `trim_start`, and `trim_end` remove exactly the Unicode
   `White_Space` set from both ends, the leading end, and the trailing end
   respectively. They do not remove zero-width or format characters, and they

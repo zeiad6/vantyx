@@ -2334,6 +2334,22 @@ impl<'a> Interpreter<'a> {
                 let reversed: Vec<Value> = list.items.borrow().iter().rev().cloned().collect();
                 Ok(Value::list_typed(reversed, elem_ty))
             }
+            "lines" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `lines`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let parts: Vec<Value> = text.lines().map(Value::str).collect();
+                Ok(Value::list_typed(parts, Type::Str))
+            }
             "split" => {
                 self.arity(name, &args, 2, 2, span)?;
                 let text = match &args[0] {

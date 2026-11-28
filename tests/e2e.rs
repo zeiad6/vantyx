@@ -2727,6 +2727,75 @@ fn text_repeat_rejects_static_type_and_arity_errors() {
 }
 
 #[test]
+fn text_lines_boundaries() {
+    let run = run_file(
+        "text-lines",
+        "fn main():\n\
+         \x20   print(lines(\"\"))\n\
+         \x20   print(lines(\"\\n\"))\n\
+         \x20   print(lines(\"a\\n\"))\n\
+         \x20   print(lines(\"a\\n\\n\"))\n\
+         \x20   print(lines(\"a\\r\\nb\"))\n\
+         \x20   print(lines(\"a\\r\"))\n\
+         \x20   print(lines(\"\\r\\n\"))\n\
+         \x20   print(lines(\"\\r\"))\n\
+         \x20   print(lines(\"a\\n\\r\\nb\"))\n\
+         \x20   print(lines(\"a\\r\\nb\\r\\n\"))\n\
+         \x20   print(lines(\"a\\n\\r\"))\n\
+         \x20   print(lines(\"héllo\\n世界\"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[]\n\
+         [\"\"]\n\
+         [\"a\"]\n\
+         [\"a\", \"\"]\n\
+         [\"a\", \"b\"]\n\
+         [\"a\\r\"]\n\
+         [\"\"]\n\
+         [\"\\r\"]\n\
+         [\"a\", \"\", \"b\"]\n\
+         [\"a\", \"b\"]\n\
+         [\"a\", \"\\r\"]\n\
+         [\"héllo\", \"世界\"]\n"
+    );
+}
+
+#[test]
+fn text_lines_rejects_non_str_arguments() {
+    let run = check_file("text-lines-types", "fn main():\n    print(lines(1))\n");
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `lines`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_lines_dynamic_arguments_fail_at_runtime() {
+    let run = run_file(
+        "text-lines-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(lines(echo(\"a\\nb\")))\n\
+         \x20   print(lines(echo(1)))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "[\"a\", \"b\"]\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `lines`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

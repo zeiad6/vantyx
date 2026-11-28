@@ -4135,6 +4135,66 @@ fn dynamic_repeat_is_rejected_with_e0401() {
 }
 
 #[test]
+fn text_lines_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(lines(\"\"))\n\
+                  \x20   print(lines(\"\\n\"))\n\
+                  \x20   print(lines(\"a\\n\"))\n\
+                  \x20   print(lines(\"a\\n\\n\"))\n\
+                  \x20   print(lines(\"a\\r\\nb\"))\n\
+                  \x20   print(lines(\"a\\r\"))\n\
+                  \x20   print(lines(\"\\r\\n\"))\n\
+                  \x20   print(lines(\"\\r\"))\n\
+                  \x20   print(lines(\"a\\n\\r\\nb\"))\n\
+                  \x20   print(lines(\"a\\r\\nb\\r\\n\"))\n\
+                  \x20   print(lines(\"a\\n\\r\"))\n\
+                  \x20   print(lines(\"héllo\\n世界\"))\n";
+    let directory = workspace("text-lines", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-lines", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "[]\n\
+                    [\"\"]\n\
+                    [\"a\"]\n\
+                    [\"a\", \"\"]\n\
+                    [\"a\", \"b\"]\n\
+                    [\"a\\r\"]\n\
+                    [\"\"]\n\
+                    [\"\\r\"]\n\
+                    [\"a\", \"\", \"b\"]\n\
+                    [\"a\", \"b\"]\n\
+                    [\"a\", \"\\r\"]\n\
+                    [\"héllo\", \"世界\"]\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn dynamic_lines_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "lines-any-unsupported",
+        "fn main():\n    let text: Any = \"a\\nb\"\n    print(lines(text))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
 fn text_replace_empty_pattern_matches() {
     let source = "fn main():\n    print(replace(\"abc\", \"\", \"x\"))\n";
     let directory = workspace("text-empty-pattern", source);

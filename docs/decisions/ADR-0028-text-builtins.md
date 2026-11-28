@@ -163,3 +163,31 @@ Adds one builtin to the same family:
   dynamic `Any` tests; native differential boundary and overflow tests; a
   native `E0401` rejection test; and `repeat` coverage in the left-to-right
   argument-evaluation differential test.
+
+## Amendment (T-133, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `lines` | `(Str) -> List[Str]` | Split text into lines using Rust `str::lines` rules |
+
+- Lines end at `\n` or `\r\n`: one `\r` immediately before a `\n` is removed.
+  A lone `\r` is not a terminator and stays in the line.
+- A trailing newline does not add a final empty element. An empty input yields
+  `[]`; `"\n"` yields `[""]`; `"a\n\n"` yields `["a", ""]`; and `"a\r\nb"`
+  yields `["a", "b"]`. `lines(text)` is not the same as `split(text, "\n")`,
+  which preserves every empty field.
+- The checker requires one `Str` argument and returns `List[Str]`; a static
+  non-`Str` argument is `E0301`, wrong arity is `E0302`, a dynamically typed
+  `Any` value of the wrong type raises `R0005`, and the native backend rejects
+  a non-`Str` or `Any` argument with `E0401`.
+- The interpreter uses `str::lines`; the native helper scans with `memchr`,
+  strips the optional `\r`, copies each line, and builds a `List[Str]` with the
+  standard list runtime. Both engines preserve arbitrary UTF-8 content.
+- The result allocates one list plus one copied string per line, proportional
+  to the input size. There is no streaming API or output cap; native allocation
+  failure terminates with exit 2.
+- Verification adds interpreter boundary, static type, and dynamic `Any`
+  tests; native differential boundary and `E0401` tests; and `lines` coverage
+  in the differential fuzz text generator.

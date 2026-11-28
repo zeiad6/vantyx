@@ -2277,6 +2277,10 @@ impl<'a> Emitter<'a> {
                 };
                 format!("vantyx_list_reversed({})", self.expr(&args[0]))
             }
+            "lines" => format!(
+                "vantyx_text_lines({}, {line}, {column})",
+                self.expr(&args[0])
+            ),
             "split" => {
                 let text = self.expr(&args[0]);
                 let separator = self.expr(&args[1]);
@@ -3638,6 +3642,7 @@ static vantyx_str vantyx_text_trim_start(vantyx_str text);
 static vantyx_str vantyx_text_trim_end(vantyx_str text);
 static vantyx_str vantyx_text_repeat(vantyx_str text, int64_t count, int line,
                                      int column);
+static VantyxList* vantyx_text_lines(vantyx_str text, int line, int column);
 
 /* The interpreter trims Unicode whitespace and then uses Rust's strict
    integer/float grammars. `strtoll`/`strtod` alone accept forms Rust rejects
@@ -4036,6 +4041,28 @@ static bool vantyx_text_is_whitespace(uint32_t code) {
         || code == 0x202F
         || code == 0x205F
         || code == 0x3000;
+}
+
+/* Match Rust's `str::lines`: split on `\n`, strip one `\r` that immediately
+   precedes a `\n`, and omit the final empty segment after a trailing newline.
+   A lone `\r` is not a terminator and stays in the line. */
+static VantyxList* vantyx_text_lines(vantyx_str text, int line, int column) {
+    VantyxList* parts = vantyx_list_new(sizeof(vantyx_str), &vantyx_desc_str);
+    const char* cursor = text;
+    const char* end = text + strlen(text);
+    while (cursor < end) {
+        const char* newline = memchr(cursor, '\n', (size_t)(end - cursor));
+        const char* segment_end = newline == NULL ? end : newline;
+        size_t length = (size_t)(segment_end - cursor);
+        if (newline != NULL && length > 0 && cursor[length - 1] == '\r') {
+            length--;
+        }
+        vantyx_str part = vantyx_strndup(cursor, length);
+        vantyx_list_push_raw(parts, &part, line, column);
+        if (newline == NULL) break;
+        cursor = newline + 1;
+    }
+    return parts;
 }
 
 static VantyxList* vantyx_text_split(vantyx_str text, vantyx_str separator,

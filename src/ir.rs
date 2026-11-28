@@ -2672,6 +2672,22 @@ impl<'a> Builder<'a> {
                 };
                 IrType::List(inner.clone())
             }
+            "lines" => {
+                if lowered.len() != 1 {
+                    return Err(IrError::internal("`lines` arity was not validated", span));
+                }
+                if lowered[0].ty != IrType::Str {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `lines` requires a Str text, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "annotate the text as Str or run with `vantyx run`",
+                    ));
+                }
+                IrType::List(Box::new(IrType::Str))
+            }
             "split" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal("`split` arity was not validated", span));
