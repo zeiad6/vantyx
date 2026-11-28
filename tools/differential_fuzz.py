@@ -260,6 +260,7 @@ fn main():
     print(join(words, "-"))
     print(reverse(words))
     print(split("a,b,c", ","))
+    print(split_whitespace("  alpha\\tbeta\\n gamma  "))
     print(replace("banana", "na", "X"))
     print(trim("  padded  "))
     print(starts_with("héllo", "hé"))

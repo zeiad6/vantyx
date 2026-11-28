@@ -1574,6 +1574,57 @@ fn any_sort_is_rejected_with_e0401() {
 }
 
 #[test]
+fn split_whitespace_matches() {
+    assert_same(
+        "split-whitespace",
+        "fn main():\n\
+         \x20   print(split_whitespace(\"  alpha\\tbeta\\n gamma  \"))\n\
+         \x20   print(split_whitespace(\"\"))\n\
+         \x20   print(split_whitespace(\"   \\t\\n\"))\n\
+         \x20   print(split_whitespace(\"one\"))\n\
+         \x20   print(split_whitespace(\"a\u{a0}b\u{2003}c\"))\n\
+         \x20   print(split_whitespace(\"a\u{200b}b\"))\n\
+         \x20   print(split_whitespace(\"é 👋\"))\n",
+    );
+}
+
+#[test]
+fn split_whitespace_evaluation_order_matches() {
+    assert_same(
+        "split-whitespace-order",
+        "fn make() -> Str:\n\
+         \x20   print(\"text\")\n\
+         \x20   return \" a  b \"\n\
+         \n\
+         fn main():\n\
+         \x20   print(split_whitespace(make()))\n",
+    );
+}
+
+#[test]
+fn dynamic_split_whitespace_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "split-whitespace-any-binding",
+            "fn main():\n    let text: Any = \" a \"\n    print(split_whitespace(text))\n",
+        ),
+        (
+            "split-whitespace-any-parameter",
+            "fn fields(text: Any) -> List[Str]:\n    return split_whitespace(text)\n\nfn main():\n    print(fields(\" a \"))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

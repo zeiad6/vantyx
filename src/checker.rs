@@ -60,6 +60,7 @@ pub const BUILTINS: &[&str] = &[
     "copy_file",
     "copy_dir_all",
     "split",
+    "split_whitespace",
     "lines",
     "join",
     "trim",
@@ -3339,6 +3340,19 @@ impl<'a> Checker<'a> {
                     &Type::Str,
                     args[1].span,
                     " as the separator for `split`",
+                );
+                Type::List(Box::new(Type::Str))
+            }
+            "split_whitespace" => {
+                if !arity(self, 1, 1) {
+                    return Type::List(Box::new(Type::Str));
+                }
+                let text_ty = arg_ty(self, 0, Some(&Type::Str));
+                self.expect(
+                    &text_ty,
+                    &Type::Str,
+                    args[0].span,
+                    " as the text for `split_whitespace`",
                 );
                 Type::List(Box::new(Type::Str))
             }

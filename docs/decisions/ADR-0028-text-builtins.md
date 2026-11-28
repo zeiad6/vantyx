@@ -216,3 +216,30 @@ Adds one builtin to the same family:
 - Verification adds interpreter boundary, static type, and dynamic `Any`
   tests; native differential boundary and `E0401` tests; and `index_of`
   coverage in the differential fuzz text generator and string program.
+
+## Amendment (T-142, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `split_whitespace` | `(Str) -> List[Str]` | Split on runs of Unicode `White_Space` |
+
+- It uses exactly the same explicit Unicode `White_Space` table as `trim`,
+  `trim_start`, and `trim_end`: U+0009–U+000D, U+0020, U+0085, U+00A0,
+  U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, and U+3000.
+  Zero-width and format characters such as U+200B stay inside their field.
+- Leading, trailing, and repeated whitespace produce no empty fields, so an
+  empty or all-whitespace input yields `[]` and `split_whitespace(" a  b ")`
+  yields `["a", "b"]`. This differs from `split(text, " ")`, which preserves
+  empty fields.
+- The checker requires one `Str` argument and returns `List[Str]`; a static
+  non-`Str` argument is `E0301`, wrong arity is `E0302`, a dynamically typed
+  `Any` value of the wrong type raises `R0005`, and the native backend rejects
+  `Any` or non-`Str` arguments with `E0401`.
+- The interpreter uses `str::split_whitespace`. The native helper scans with
+  the shared UTF-8 decoder and whitespace table and allocates one string per
+  field, proportional to the input size; it adds no error code or size limit.
+- Verification adds interpreter boundary, static type, and dynamic `Any`
+  tests; native differential boundary, evaluation-order, and `E0401` tests;
+  and `split_whitespace` coverage in the differential fuzz string program.

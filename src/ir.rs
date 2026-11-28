@@ -2903,6 +2903,25 @@ impl<'a> Builder<'a> {
                 }
                 IrType::List(Box::new(IrType::Str))
             }
+            "split_whitespace" => {
+                if lowered.len() != 1 {
+                    return Err(IrError::internal(
+                        "`split_whitespace` arity was not validated",
+                        span,
+                    ));
+                }
+                if lowered[0].ty != IrType::Str {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `split_whitespace` requires a Str text, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "annotate the text as Str or run with `vantyx run`",
+                    ));
+                }
+                IrType::List(Box::new(IrType::Str))
+            }
             "join" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal("`join` arity was not validated", span));

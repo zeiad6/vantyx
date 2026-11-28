@@ -2611,6 +2611,22 @@ impl<'a> Interpreter<'a> {
                 };
                 Ok(Value::list_typed(parts, Type::Str))
             }
+            "split_whitespace" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `split_whitespace`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let parts: Vec<Value> = text.split_whitespace().map(Value::str).collect();
+                Ok(Value::list_typed(parts, Type::Str))
+            }
             "join" => {
                 self.arity(name, &args, 2, 2, span)?;
                 let items = match &args[0] {

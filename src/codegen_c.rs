@@ -2387,6 +2387,10 @@ impl<'a> Emitter<'a> {
                     "({{ vantyx_str {text_name} = {text}; vantyx_str {separator_name} = {separator}; vantyx_text_split({text_name}, {separator_name}, {line}, {column}); }})"
                 )
             }
+            "split_whitespace" => format!(
+                "vantyx_text_split_whitespace({}, {line}, {column})",
+                self.expr(&args[0])
+            ),
             "join" => {
                 let list = self.expr(&args[0]);
                 let separator = self.expr(&args[1]);
@@ -4350,6 +4354,32 @@ static VantyxList* vantyx_text_lines(vantyx_str text, int line, int column) {
         vantyx_list_push_raw(parts, &part, line, column);
         if (newline == NULL) break;
         cursor = newline + 1;
+    }
+    return parts;
+}
+
+/* Split on runs of Unicode White_Space. Leading, trailing, and repeated
+   whitespace produce no empty fields; a zero-width or format character is
+   not whitespace and stays inside its field. */
+static VantyxList* vantyx_text_split_whitespace(vantyx_str text, int line, int column) {
+    VantyxList* parts = vantyx_list_new(sizeof(vantyx_str), &vantyx_desc_str);
+    const char* cursor = text;
+    while (*cursor != '\0') {
+        int bytes = 0;
+        uint32_t code = vantyx_utf8_decode((const unsigned char*)cursor, &bytes);
+        if (vantyx_text_is_whitespace(code)) {
+            cursor += bytes;
+            continue;
+        }
+        const char* start = cursor;
+        while (*cursor != '\0') {
+            bytes = 0;
+            code = vantyx_utf8_decode((const unsigned char*)cursor, &bytes);
+            if (vantyx_text_is_whitespace(code)) break;
+            cursor += bytes;
+        }
+        vantyx_str part = vantyx_strndup(start, (size_t)(cursor - start));
+        vantyx_list_push_raw(parts, &part, line, column);
     }
     return parts;
 }

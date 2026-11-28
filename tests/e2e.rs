@@ -3947,6 +3947,80 @@ fn text_replace_rejects_empty_pattern() {
 }
 
 #[test]
+fn split_whitespace_uses_unicode_white_space() {
+    let run = run_file(
+        "split-whitespace",
+        "fn main():\n\
+         \x20   print(split_whitespace(\"  alpha\\tbeta\\n gamma  \"))\n\
+         \x20   print(split_whitespace(\"\"))\n\
+         \x20   print(split_whitespace(\"   \\t\\n\"))\n\
+         \x20   print(split_whitespace(\"one\"))\n\
+         \x20   print(split_whitespace(\"a\u{a0}b\u{2003}c\"))\n\
+         \x20   print(split_whitespace(\"a\u{200b}b\"))\n\
+         \x20   print(split_whitespace(\"é 👋\"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[\"alpha\", \"beta\", \"gamma\"]\n\
+         []\n\
+         []\n\
+         [\"one\"]\n\
+         [\"a\", \"b\", \"c\"]\n\
+         [\"a\u{200b}b\"]\n\
+         [\"é\", \"👋\"]\n"
+    );
+}
+
+#[test]
+fn split_whitespace_rejects_non_str_arguments() {
+    let run = check_file(
+        "split-whitespace-types",
+        "fn main():\n\
+         \x20   print(split_whitespace(1))\n\
+         \x20   print(split_whitespace(\"a\", \"b\"))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `split_whitespace`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn split_whitespace_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "split-whitespace-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(split_whitespace(echo(\" a  b \")))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[\"a\", \"b\"]\n");
+
+    let bad = run_file(
+        "split-whitespace-dynamic-bad",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(split_whitespace(echo(1)))\n",
+    );
+    assert_eq!(bad.code, 2, "stderr: {}", bad.stderr);
+    assert!(bad.stderr.contains("error[R0005]"), "{}", bad.stderr);
+    assert!(
+        bad.stderr.contains("as the text for `split_whitespace`"),
+        "{}",
+        bad.stderr
+    );
+}
+
+#[test]
 fn sorted_orders_scalar_lists_stably() {
     let run = run_file(
         "sorted",
