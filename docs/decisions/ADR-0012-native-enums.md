@@ -128,9 +128,11 @@ Zero-payload variants take `void`.
 - Display is `Variant` or `Variant(value, ...)`; payload field names are not
   printed. String payloads are quoted, matching the interpreter's nested-value
   display.
-- Equality first checks pointer identity, then `NULL`, then the tag, then every
-  payload field structurally. Container payloads use the existing coinductive
-  equality machinery.
+- Equality checks `NULL`, then the tag, then every payload field structurally;
+  it deliberately does not short-circuit on pointer identity because the
+  interpreter compares enum payloads elementwise. An enum holding NaN is
+  therefore not equal to itself, matching the interpreter. Container payloads
+  use the existing coinductive equality machinery.
 - Enum display does not mark enum pointers in the container cycle set. A finite
   enum value is a tree; cycles can only arise through mutable lists, maps, or
   structs, whose existing display/equality guards terminate the traversal.

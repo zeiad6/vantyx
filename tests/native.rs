@@ -1018,6 +1018,613 @@ fn list_builtins_match() {
 }
 
 #[test]
+fn list_insert_and_remove_at_boundaries_match() {
+    assert_same(
+        "list-insert-remove-at",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   insert(xs, 0, 1)\n\
+         \x20   insert(xs, 0, 0)\n\
+         \x20   insert(xs, 2, 2)\n\
+         \x20   insert(xs, 3, 3)\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 0))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 2))\n\
+         \x20   print(xs)\n\
+         \x20   let ys: List[Str] = [\"b\", \"d\"]\n\
+         \x20   insert(ys, 1, \"c\")\n\
+         \x20   insert(ys, 0, \"a\")\n\
+         \x20   insert(ys, 4, \"e\")\n\
+         \x20   print(ys)\n\
+         \x20   print(remove_at(ys, 4))\n\
+         \x20   print(ys)\n\
+         \x20   let nested: List[List[Int]] = [[1], [3]]\n\
+         \x20   insert(nested, 1, [2])\n\
+         \x20   print(nested)\n\
+         \x20   print(remove_at(nested, 1))\n\
+         \x20   print(nested)\n",
+    );
+}
+
+#[test]
+fn list_positional_mutation_evaluation_order_matches() {
+    assert_same(
+        "list-positional-order",
+        "fn mark(what: Str, n: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return n\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   insert(xs, mark(\"index\", 1), mark(\"value\", 9))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, mark(\"remove-index\", 0)))\n\
+         \x20   print(xs)\n",
+    );
+}
+
+#[test]
+fn slice_list_and_string_matches() {
+    assert_same(
+        "slice-boundaries",
+        "fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   print(slice(xs, 0, 4))\n\
+         \x20   print(slice(xs, 1, 3))\n\
+         \x20   print(slice(xs, 0, 0))\n\
+         \x20   print(slice(xs, 4, 4))\n\
+         \x20   xs[0] = 9\n\
+         \x20   print(slice(xs, 0, 2))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3], []]\n\
+         \x20   let part = slice(nested, 1, 3)\n\
+         \x20   print(part)\n\
+         \x20   insert(part, 0, [0])\n\
+         \x20   print(part)\n\
+         \x20   print(nested)\n\
+         \x20   let text = \"h\u{e9}llo\u{1F44B}\"\n\
+         \x20   print(slice(text, 0, 6))\n\
+         \x20   print(slice(text, 1, 3))\n\
+         \x20   print(slice(text, 0, 0))\n\
+         \x20   print(slice(text, 6, 6))\n\
+         \x20   print(len(slice(text, 1, 4)))\n\
+         \x20   print(slice(\"\", 0, 0))\n",
+    );
+}
+
+#[test]
+fn slice_evaluation_order_matches() {
+    assert_same(
+        "slice-order",
+        "fn mark(what: Str, n: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return n\n\
+         \n\
+         fn make() -> List[Int]:\n\
+         \x20   print(\"target\")\n\
+         \x20   return [1, 2, 3, 4]\n\
+         \n\
+         fn main():\n\
+         \x20   print(slice(make(), mark(\"start\", 1), mark(\"end\", 3)))\n\
+         \x20   print(slice(\"abcd\", mark(\"s2\", 0), mark(\"e2\", 2)))\n",
+    );
+}
+
+#[test]
+fn slice_out_of_range_headlines_match() {
+    assert_error_headlines_match(
+        "slice-list-out-of-range",
+        "fn main():\n    print(slice([1, 2], 1, 3))\n",
+    );
+    assert_error_headlines_match(
+        "slice-string-out-of-range",
+        "fn main():\n    print(slice(\"abc\", 0, 4))\n",
+    );
+}
+
+#[test]
+fn dynamic_slice_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "slice-any-list-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    print(slice(xs, 0, 1))\n",
+        ),
+        (
+            "slice-any-string-unsupported",
+            "fn main():\n    let text: Any = \"abc\"\n    print(slice(text, 0, 1))\n",
+        ),
+        (
+            "slice-empty-list-unsupported",
+            "fn main():\n    print(slice([], 0, 0))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn extend_appends_in_order_matches() {
+    assert_same(
+        "extend-boundaries",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   extend(xs, [1, 2])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [3])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, xs)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   extend(alias, [9])\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\"]\n\
+         \x20   extend(words, [\"b\", \"c\"])\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1]]\n\
+         \x20   extend(nested, [[2], []])\n\
+         \x20   print(nested)\n\
+         \x20   let extra = nested\n\
+         \x20   extend(nested, extra)\n\
+         \x20   print(nested)\n",
+    );
+}
+
+#[test]
+fn extend_evaluation_order_matches() {
+    assert_same(
+        "extend-order",
+        "fn mark(what: Str) -> List[Int]:\n\
+         \x20   print(what)\n\
+         \x20   return [1, 2]\n\
+         \n\
+         fn make() -> List[Int]:\n\
+         \x20   print(\"target\")\n\
+         \x20   return [0]\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = make()\n\
+         \x20   extend(xs, mark(\"source\"))\n\
+         \x20   print(xs)\n",
+    );
+}
+
+#[test]
+fn extend_empty_literal_inference_matches() {
+    assert_same(
+        "extend-empty-literals",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   extend(xs, [1, 2])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [])\n\
+         \x20   print(xs)\n\
+         \x20   extend([], [3, 4])\n\
+         \x20   let ys: List[Str] = [\"a\"]\n\
+         \x20   extend(ys, [])\n\
+         \x20   print(ys)\n",
+    );
+}
+
+#[test]
+fn dynamic_extend_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "extend-any-target-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    extend(xs, [2])\n",
+        ),
+        (
+            "extend-any-source-unsupported",
+            "fn main():\n    let xs: List[Int] = [1]\n    let ys: Any = [2]\n    extend(xs, ys)\n",
+        ),
+        (
+            "extend-empty-literals-unsupported",
+            "fn main():\n    extend([], [])\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn list_index_of_matches() {
+    assert_same(
+        "list-index-of",
+        "fn main():\n\
+         \x20   let xs = [10, 20, 30, 20]\n\
+         \x20   print(index_of(xs, 10))\n\
+         \x20   print(index_of(xs, 20))\n\
+         \x20   print(index_of(xs, 30))\n\
+         \x20   print(index_of(xs, 40))\n\
+         \x20   print(index_of([], 1))\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"a\"]\n\
+         \x20   print(index_of(words, \"a\"))\n\
+         \x20   print(index_of(words, \"c\"))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3]]\n\
+         \x20   print(index_of(nested, [2, 3]))\n\
+         \x20   print(index_of(nested, []))\n",
+    );
+}
+
+#[test]
+fn list_index_of_evaluation_order_matches() {
+    assert_same(
+        "list-index-of-order",
+        "fn mark(what: Str, n: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return n\n\
+         \n\
+         fn make() -> List[Int]:\n\
+         \x20   print(\"target\")\n\
+         \x20   return [1, 2, 3]\n\
+         \n\
+         fn main():\n\
+         \x20   print(index_of(make(), mark(\"needle\", 2)))\n",
+    );
+}
+
+#[test]
+fn list_index_of_empty_literal_inference_matches() {
+    assert_same(
+        "list-index-of-empty",
+        "fn main():\n\
+         \x20   print(index_of([], 1))\n\
+         \x20   print(index_of([], \"x\"))\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   print(index_of(xs, 1))\n",
+    );
+}
+
+#[test]
+fn dynamic_list_index_of_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "list-index-of-any-target",
+            "fn main():\n    let xs: Any = [1]\n    print(index_of(xs, 1))\n",
+        ),
+        (
+            "list-index-of-any-needle",
+            "fn main():\n    let xs: List[Int] = [1]\n    let n: Any = 1\n    print(index_of(xs, n))\n",
+        ),
+        (
+            "list-index-of-any-elements",
+            "fn main():\n    let xs: List[Any] = [1, \"two\"]\n    print(index_of(xs, 1))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn swap_matches() {
+    assert_same(
+        "swap-boundaries",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   swap(xs, 0, 3)\n\
+         \x20   print(xs)\n\
+         \x20   swap(xs, 1, 1)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   swap(alias, 0, 2)\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"c\"]\n\
+         \x20   swap(words, 0, 2)\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1], [2], [3]]\n\
+         \x20   swap(nested, 0, 1)\n\
+         \x20   print(nested)\n\
+         \x20   let ps = [Point(1, 1), Point(2, 2), Point(3, 3)]\n\
+         \x20   swap(ps, 0, 2)\n\
+         \x20   print(ps)\n\
+         \x20   let single: List[Int] = [7]\n\
+         \x20   swap(single, 0, 0)\n\
+         \x20   print(single)\n",
+    );
+}
+
+#[test]
+fn swap_evaluation_order_matches() {
+    assert_same(
+        "swap-order",
+        "fn make() -> List[Int]:\n\
+         \x20   print(\"list\")\n\
+         \x20   return [1, 2, 3]\n\
+         \n\
+         fn mark(what: Str, index: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return index\n\
+         \n\
+         fn main():\n\
+         \x20   swap(make(), mark(\"first\", 0), mark(\"second\", 2))\n",
+    );
+}
+
+#[test]
+fn swap_out_of_range_headlines_match() {
+    assert_error_headlines_match(
+        "swap-first-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1, 2]\n    swap(xs, 2, 0)\n",
+    );
+    assert_error_headlines_match(
+        "swap-second-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1, 2]\n    swap(xs, 0, -1)\n",
+    );
+    assert_error_headlines_match(
+        "swap-both-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1, 2]\n    swap(xs, 5, 5)\n",
+    );
+}
+
+#[test]
+fn dynamic_swap_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "swap-any-target-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    swap(xs, 0, 0)\n",
+        ),
+        (
+            "swap-any-first-unsupported",
+            "fn main():\n    let xs: List[Int] = [1]\n    let i: Any = 0\n    swap(xs, i, 0)\n",
+        ),
+        (
+            "swap-any-second-unsupported",
+            "fn main():\n    let xs: List[Int] = [1]\n    let i: Any = 0\n    swap(xs, 0, i)\n",
+        ),
+        (
+            "swap-empty-literal-unsupported",
+            "fn main():\n    swap([], 0, 0)\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn get_or_matches() {
+    assert_same(
+        "get-or-boundaries",
+        "fn note() -> Int:\n\
+         \x20   print(\"default\")\n\
+         \x20   return -1\n\
+         \n\
+         fn main():\n\
+         \x20   let scores: Map[Str, Int] = {\"a\": 1, \"b\": 2}\n\
+         \x20   print(get_or(scores, \"a\", 0))\n\
+         \x20   print(get_or(scores, \"b\", 0))\n\
+         \x20   print(get_or(scores, \"missing\", -1))\n\
+         \x20   print(get_or({}, \"x\", 7))\n\
+         \x20   print(get_or({}, true, \"v\"))\n\
+         \x20   let nested: Map[Str, List[Int]] = {\"xs\": [1, 2]}\n\
+         \x20   print(get_or(nested, \"xs\", []))\n\
+         \x20   print(get_or(nested, \"missing\", [9]))\n\
+         \x20   let by_key: Map[List[Int], Str] = {[1, 2]: \"pair\"}\n\
+         \x20   print(get_or(by_key, [1, 2], \"none\"))\n\
+         \x20   print(get_or(by_key, [2], \"none\"))\n\
+         \x20   print(get_or(scores, \"a\", note()))\n",
+    );
+}
+
+#[test]
+fn get_or_evaluation_order_matches() {
+    assert_same(
+        "get-or-order",
+        "fn make() -> Map[Str, Int]:\n\
+         \x20   print(\"map\")\n\
+         \x20   return {\"a\": 1}\n\
+         \n\
+         fn mark_key(what: Str, value: Str) -> Str:\n\
+         \x20   print(what)\n\
+         \x20   return value\n\
+         \n\
+         fn mark_value(what: Str, value: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(get_or(make(), mark_key(\"key\", \"a\"), mark_value(\"default\", 9)))\n\
+         \x20   print(get_or(make(), \"a\", mark_value(\"default2\", 9)))\n",
+    );
+}
+
+#[test]
+fn get_or_empty_map_inference_matches() {
+    assert_same(
+        "get-or-empty-maps",
+        "fn main():\n\
+         \x20   print(get_or({}, \"x\", 7))\n\
+         \x20   print(get_or({}, true, \"v\"))\n\
+         \x20   print(get_or({}, 1, 2.5))\n",
+    );
+}
+
+#[test]
+fn dynamic_get_or_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "get-or-any-target-unsupported",
+            "fn main():\n    let m: Any = {\"a\": 1}\n    print(get_or(m, \"a\", 0))\n",
+        ),
+        (
+            "get-or-any-key-unsupported",
+            "fn main():\n    let m: Map[Str, Int] = {\"a\": 1}\n    let k: Any = \"a\"\n    print(get_or(m, k, 0))\n",
+        ),
+        (
+            "get-or-any-default-unsupported",
+            "fn main():\n    let m: Map[Str, Int] = {\"a\": 1}\n    let d: Any = 0\n    print(get_or(m, \"a\", d))\n",
+        ),
+        (
+            "get-or-any-map-unsupported",
+            "fn main():\n    let m: Map[Any, Any] = {}\n    print(get_or(m, 1, 2))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn sort_matches() {
+    assert_same(
+        "sort-boundaries",
+        "fn main():\n\
+         \x20   let ints = [3, -1, 2, 0, -1]\n\
+         \x20   sort(ints)\n\
+         \x20   print(ints)\n\
+         \x20   let alias = ints\n\
+         \x20   sort(alias)\n\
+         \x20   print(ints)\n\
+         \x20   let strings: List[Str] = [\"b\", \"a\", \"aa\", \"\", \"A\", \"z\", \"é\"]\n\
+         \x20   sort(strings)\n\
+         \x20   print(strings)\n\
+         \x20   let flags: List[Bool] = [true, false, true]\n\
+         \x20   sort(flags)\n\
+         \x20   print(flags)\n\
+         \x20   let floats: List[Float] = [2.5, -0.0, 0.0, 1.5, float(\"NaN\"), -1.0, float(\"NaN\")]\n\
+         \x20   sort(floats)\n\
+         \x20   print(floats)\n\
+         \x20   let zeros: List[Float] = [0.0, -0.0]\n\
+         \x20   sort(zeros)\n\
+         \x20   print(zeros)\n\
+         \x20   let empty: List[Int] = []\n\
+         \x20   sort(empty)\n\
+         \x20   print(empty)\n\
+         \x20   let one: List[Int] = [7]\n\
+         \x20   sort(one)\n\
+         \x20   print(one)\n\
+         \x20   print(sort(one))\n",
+    );
+}
+
+#[test]
+fn sort_evaluation_order_matches() {
+    assert_same(
+        "sort-order",
+        "fn make() -> List[Int]:\n\
+         \x20   print(\"list\")\n\
+         \x20   return [2, 1]\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = make()\n\
+         \x20   sort(xs)\n\
+         \x20   print(xs)\n",
+    );
+}
+
+#[test]
+fn any_sort_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "sort-any-target-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    sort(xs)\n",
+        ),
+        (
+            "sort-any-parameter-unsupported",
+            "fn order(xs: Any) -> Unit:\n    sort(xs)\n\nfn main():\n    order([1])\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn split_whitespace_matches() {
+    assert_same(
+        "split-whitespace",
+        "fn main():\n\
+         \x20   print(split_whitespace(\"  alpha\\tbeta\\n gamma  \"))\n\
+         \x20   print(split_whitespace(\"\"))\n\
+         \x20   print(split_whitespace(\"   \\t\\n\"))\n\
+         \x20   print(split_whitespace(\"one\"))\n\
+         \x20   print(split_whitespace(\"a\u{a0}b\u{2003}c\"))\n\
+         \x20   print(split_whitespace(\"a\u{200b}b\"))\n\
+         \x20   print(split_whitespace(\"é 👋\"))\n",
+    );
+}
+
+#[test]
+fn split_whitespace_evaluation_order_matches() {
+    assert_same(
+        "split-whitespace-order",
+        "fn make() -> Str:\n\
+         \x20   print(\"text\")\n\
+         \x20   return \" a  b \"\n\
+         \n\
+         fn main():\n\
+         \x20   print(split_whitespace(make()))\n",
+    );
+}
+
+#[test]
+fn dynamic_split_whitespace_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "split-whitespace-any-binding",
+            "fn main():\n    let text: Any = \" a \"\n    print(split_whitespace(text))\n",
+        ),
+        (
+            "split-whitespace-any-parameter",
+            "fn fields(text: Any) -> List[Str]:\n    return split_whitespace(text)\n\nfn main():\n    print(fields(\" a \"))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",
@@ -1140,6 +1747,82 @@ fn dynamic_reverse_is_rejected_with_e0401() {
     let Some(engines) = run_engines(
         "reverse-any-unsupported",
         "fn main():\n    let value: Any = [1, 2, 3]\n    print(reverse(value))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn enumerate_lists_match() {
+    assert_same(
+        "enumerate",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   label: Str\n\
+         \n\
+         enum Item:\n\
+         \x20   Num(value: Int)\n\
+         \x20   Text(text: Str)\n\
+         \x20   Empty\n\
+         \n\
+         fn note(label: Str, value: Int) -> Int:\n\
+         \x20   print(label)\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let names = [\"a\", \"b\", \"c\"]\n\
+         \x20   let pairs = enumerate(names)\n\
+         \x20   print(pairs)\n\
+         \x20   print(pairs[1].0, pairs[1].1)\n\
+         \x20   for (index, name) in enumerate(names):\n\
+         \x20       print(index, name)\n\
+         \x20   print(enumerate(range(3)))\n\
+         \x20   let flags: List[Bool] = [true, false]\n\
+         \x20   print(enumerate(flags))\n\
+         \x20   let floats: List[Float] = [1.5, -0.0, float(\"NaN\")]\n\
+         \x20   print(enumerate(floats))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3], []]\n\
+         \x20   let enumerated_nested = enumerate(nested)\n\
+         \x20   print(enumerated_nested)\n\
+         \x20   push(nested[0], 9)\n\
+         \x20   print(enumerated_nested[0].1)\n\
+         \x20   let points: List[Point] = [Point(x=1, label=\"a\"), Point(x=2, label=\"b\")]\n\
+         \x20   print(enumerate(points))\n\
+         \x20   let items: List[Item] = [Num(1), Text(\"x\"), Empty()]\n\
+         \x20   let enumerated_items = enumerate(items)\n\
+         \x20   print(enumerated_items[1].1 == Text(\"x\"))\n\
+         \x20   let tuples: List[(Int, Str)] = [(1, \"x\"), (2, \"y\")]\n\
+         \x20   print(enumerate(tuples))\n\
+         \x20   print(enumerate([5, 6])[1] == (1, 6))\n\
+         \x20   let empty: List[Int] = []\n\
+         \x20   print(enumerate(empty))\n\
+         \x20   print(enumerate([note(\"left\", 1), note(\"right\", 2)]))\n",
+    );
+}
+
+#[test]
+fn dynamic_enumerate_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "enumerate-any-unsupported",
+        "fn main():\n    let value: Any = [1, 2, 3]\n    print(enumerate(value))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn untyped_empty_enumerate_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "enumerate-empty-unsupported",
+        "fn main():\n    print(enumerate([]))\n",
     ) else {
         return;
     };
@@ -1400,6 +2083,18 @@ fn pop_empty_list_exits_two() {
 }
 
 #[test]
+fn list_positional_mutation_out_of_range_headlines_match() {
+    assert_error_headlines_match(
+        "list-insert-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1]\n    insert(xs, 2, 3)\n",
+    );
+    assert_error_headlines_match(
+        "list-remove-at-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1]\n    print(remove_at(xs, 1))\n",
+    );
+}
+
+#[test]
 fn untyped_empty_list_is_rejected_with_e0401() {
     let Some(engines) = run_engines(
         "empty-list-unsupported",
@@ -1418,6 +2113,34 @@ fn list_of_any_is_rejected_with_e0401() {
     let Some(engines) = run_engines(
         "list-any-unsupported",
         "fn main():\n    let xs: List[Any] = [1, \"two\"]\n    print(xs)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn dynamic_insert_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "insert-any-unsupported",
+        "fn main():\n    let xs: Any = [1]\n    insert(xs, 0, 2)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn dynamic_remove_at_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "remove-at-any-unsupported",
+        "fn main():\n    let xs: Any = [1]\n    print(remove_at(xs, 0))\n",
     ) else {
         return;
     };
@@ -3964,6 +4687,16 @@ fn text_builtins_match() {
                   \x20   print(trim(\" \\t\\n\u{a0}héllo\u{3000} \"))\n\
                   \x20   print(len(trim(\"\u{200b}x\u{200b}\")))\n\
                   \x20   print(len(trim(\"\u{1c}z\u{1f}\")))\n\
+                  \x20   print(trim_start(\" \\t\u{a0}héllo\u{3000} \"))\n\
+                  \x20   print(len(trim_end(\" \\t\u{a0}héllo\u{3000} \")))\n\
+                  \x20   print(trim_start(\"  abc  \"))\n\
+                  \x20   print(trim_end(\"  abc  \"))\n\
+                  \x20   print(len(trim_start(\"\u{200b}x \")))\n\
+                  \x20   print(len(trim_end(\" \u{200b}x\")))\n\
+                  \x20   print(len(trim_start(\" \\t\u{a0}\")))\n\
+                  \x20   print(len(trim_end(\" \\t\u{a0}\")))\n\
+                  \x20   print(len(trim_start(\"\")))\n\
+                  \x20   print(len(trim_end(\"\")))\n\
                   \x20   print(starts_with(\"hello\", \"he\"))\n\
                   \x20   print(starts_with(\"hello\", \"lo\"))\n\
                   \x20   print(ends_with(\"hello\", \"lo\"))\n\
@@ -3994,6 +4727,16 @@ fn text_builtins_match() {
                     héllo\n\
                     3\n\
                     3\n\
+                    héllo\u{3000} \n\
+                    8\n\
+                    abc  \n\
+                    \x20\x20abc\n\
+                    3\n\
+                    3\n\
+                    0\n\
+                    0\n\
+                    0\n\
+                    0\n\
                     true\n\
                     false\n\
                     true\n\
@@ -4010,6 +4753,324 @@ fn text_builtins_match() {
         expected
     );
     assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn trim_start_and_trim_end_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(len(trim_start(\" \\t\u{a0}\")))\n\
+                  \x20   print(len(trim_end(\" \\t\u{a0}\")))\n\
+                  \x20   print(len(trim_start(\"\")))\n\
+                  \x20   print(len(trim_end(\"\")))\n\
+                  \x20   print(len(trim_start(\"\u{200b} x \")))\n\
+                  \x20   print(len(trim_end(\" x \u{200b}\")))\n\
+                  \x20   print(len(trim_start(\" \u{200b}x\")))\n\
+                  \x20   print(len(trim_end(\"x\u{200b} \")))\n\
+                  \x20   print(trim_start(\"  abc  \"))\n\
+                  \x20   print(trim_end(\"  abc  \"))\n";
+    let directory = workspace("trim-boundaries", source);
+    let Some(engines) = run_engines_in_mode(directory, "trim-boundaries", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "0\n0\n0\n0\n4\n4\n2\n2\nabc  \n\x20\x20abc\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn text_repeat_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(repeat(\"ab\", 3))\n\
+                  \x20   print(repeat(\"é\", 2))\n\
+                  \x20   print(len(repeat(\"é\", 2)))\n\
+                  \x20   print(len(repeat(\"ab\", 0)))\n\
+                  \x20   print(len(repeat(\"ab\", -5)))\n\
+                  \x20   print(len(repeat(\"\", 100)))\n\
+                  \x20   print(repeat(\"a\", 1))\n\
+                  \x20   print(len(repeat(\"a\", 1)))\n";
+    let directory = workspace("text-repeat", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-repeat", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "ababab\néé\n2\n0\n0\n0\na\n1\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn text_repeat_overflow_matches() {
+    let source = "fn main():\n    print(repeat(\"abc\", 9223372036854775807))\n";
+    let directory = workspace("text-repeat-overflow", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-repeat-overflow", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(2));
+    assert_eq!(native.status.code(), Some(2));
+    for stderr in [&engines.interpreter.stderr, &native.stderr] {
+        let stderr = String::from_utf8_lossy(stderr);
+        assert!(stderr.contains("error[R0016]"), "{stderr}");
+        assert!(stderr.contains("`repeat` result is too large"), "{stderr}");
+    }
+    assert!(engines.interpreter.stdout.is_empty());
+    assert!(native.stdout.is_empty());
+}
+
+#[test]
+fn text_ord_chr_match() {
+    assert_same(
+        "text-ord-chr",
+        "fn mark(text: Str) -> Str:\n\
+         \x20   print(\"mark\")\n\
+         \x20   return text\n\
+         \n\
+         fn main():\n\
+         \x20   print(ord(\"A\"))\n\
+         \x20   print(ord(\"é\"))\n\
+         \x20   print(ord(\"€\"))\n\
+         \x20   print(ord(\"😀\"))\n\
+         \x20   print(chr(65))\n\
+         \x20   print(chr(233))\n\
+         \x20   print(chr(8364))\n\
+         \x20   print(chr(128512))\n\
+         \x20   print(chr(ord(\"é\")))\n\
+         \x20   print(len(chr(128512)))\n\
+         \x20   print(ord(mark(\"z\")))\n",
+    );
+}
+
+#[test]
+fn text_ord_chr_domain_errors_match() {
+    for (name, source, message) in [
+        (
+            "text-ord-empty",
+            "fn main():\n    print(ord(\"\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 0",
+        ),
+        (
+            "text-ord-multiple",
+            "fn main():\n    print(ord(\"éé\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 2",
+        ),
+        (
+            "text-chr-negative",
+            "fn main():\n    print(chr(-1))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found -1",
+        ),
+        (
+            "text-chr-nul",
+            "fn main():\n    print(chr(0))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 0",
+        ),
+        (
+            "text-chr-surrogate",
+            "fn main():\n    print(chr(55296))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 55296",
+        ),
+        (
+            "text-chr-too-large",
+            "fn main():\n    print(chr(1114112))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 1114112",
+        ),
+    ] {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert!(
+            engines.build.status.success(),
+            "{name}: build failed: {}",
+            String::from_utf8_lossy(&engines.build.stderr)
+        );
+        let native = engines.native.expect("native output");
+        assert_eq!(engines.interpreter.status.code(), Some(2), "{name}");
+        assert_eq!(native.status.code(), Some(2), "{name}");
+        assert_eq!(
+            first_error_line(&engines.interpreter),
+            first_error_line(&native),
+            "{name}"
+        );
+        for stderr in [&engines.interpreter.stderr, &native.stderr] {
+            let stderr = String::from_utf8_lossy(stderr);
+            assert!(stderr.contains("error[R0016]"), "{name}: {stderr}");
+            assert!(stderr.contains(message), "{name}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn any_ord_chr_arguments_are_rejected_with_e0401() {
+    for (name, source) in [
+        (
+            "ord-any-unsupported",
+            "fn main():\n\
+             \x20   let text: Any = \"a\"\n\
+             \x20   print(ord(text))\n",
+        ),
+        (
+            "chr-any-unsupported",
+            "fn main():\n\
+             \x20   let code: Any = 65\n\
+             \x20   print(chr(code))\n",
+        ),
+    ] {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn dynamic_repeat_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "repeat-any-unsupported",
+        "fn main():\n    let text: Any = \"ab\"\n    print(repeat(text, 2))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn text_lines_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(lines(\"\"))\n\
+                  \x20   print(lines(\"\\n\"))\n\
+                  \x20   print(lines(\"a\\n\"))\n\
+                  \x20   print(lines(\"a\\n\\n\"))\n\
+                  \x20   print(lines(\"a\\r\\nb\"))\n\
+                  \x20   print(lines(\"a\\r\"))\n\
+                  \x20   print(lines(\"\\r\\n\"))\n\
+                  \x20   print(lines(\"\\r\"))\n\
+                  \x20   print(lines(\"a\\n\\r\\nb\"))\n\
+                  \x20   print(lines(\"a\\r\\nb\\r\\n\"))\n\
+                  \x20   print(lines(\"a\\n\\r\"))\n\
+                  \x20   print(lines(\"héllo\\n世界\"))\n";
+    let directory = workspace("text-lines", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-lines", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "[]\n\
+                    [\"\"]\n\
+                    [\"a\"]\n\
+                    [\"a\", \"\"]\n\
+                    [\"a\", \"b\"]\n\
+                    [\"a\\r\"]\n\
+                    [\"\"]\n\
+                    [\"\\r\"]\n\
+                    [\"a\", \"\", \"b\"]\n\
+                    [\"a\", \"b\"]\n\
+                    [\"a\", \"\\r\"]\n\
+                    [\"héllo\", \"世界\"]\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn dynamic_lines_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "lines-any-unsupported",
+        "fn main():\n    let text: Any = \"a\\nb\"\n    print(lines(text))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn text_index_of_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(index_of(\"banana\", \"na\"))\n\
+                  \x20   print(index_of(\"banana\", \"x\"))\n\
+                  \x20   print(index_of(\"\", \"\"))\n\
+                  \x20   print(index_of(\"abc\", \"\"))\n\
+                  \x20   print(index_of(\"\", \"a\"))\n\
+                  \x20   print(index_of(\"héllo\", \"llo\"))\n\
+                  \x20   print(index_of(\"héllo\", \"é\"))\n\
+                  \x20   print(index_of(\"世界x\", \"x\"))\n\
+                  \x20   print(index_of(\"aaa\", \"aa\"))\n\
+                  \x20   print(index_of(\"abc\", \"abcd\"))\n\
+                  \x20   print(index_of(\"abc\", \"c\"))\n\
+                  \x20   print(index_of(\"a\\nb\", \"b\"))\n";
+    let directory = workspace("text-index-of", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-index-of", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "2\n-1\n0\n0\n-1\n2\n1\n2\n0\n-1\n2\n2\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn dynamic_index_of_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "index-of-any-unsupported",
+        "fn main():\n    let text: Any = \"abc\"\n    print(index_of(text, \"b\"))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
 }
 
 #[test]
@@ -4044,13 +5105,18 @@ fn text_builtins_evaluate_arguments_left_to_right() {
                   \x20   print(label)\n\
                   \x20   return label\n\
                   \n\
+                  fn number(label: Int) -> Int:\n\
+                  \x20   print(label)\n\
+                  \x20   return label\n\
+                  \n\
                   fn main():\n\
                   \x20   print(split(note(\"a-b\"), note(\"-\")))\n\
                   \x20   print(join([note(\"x\"), note(\"y\")], note(\":\")))\n\
                   \x20   print(replace(note(\"a-b\"), note(\"a\"), note(\"c\")))\n\
                   \x20   print(contains(note(\"banana\"), note(\"ana\")))\n\
                   \x20   print(starts_with(note(\"hello\"), note(\"he\")))\n\
-                  \x20   print(ends_with(note(\"hello\"), note(\"lo\")))\n";
+                  \x20   print(ends_with(note(\"hello\"), note(\"lo\")))\n\
+                  \x20   print(repeat(note(\"xy\"), number(2)))\n";
     let directory = workspace("text-argument-order", source);
     let Some(engines) = run_engines_in_mode(directory, "text-argument-order", true) else {
         return;
@@ -4063,7 +5129,7 @@ fn text_builtins_evaluate_arguments_left_to_right() {
     let native = engines.native.expect("native output");
     assert_eq!(engines.interpreter.status.code(), Some(0));
     assert_eq!(native.status.code(), Some(0));
-    let expected = "a-b\n-\n[\"a\", \"b\"]\nx\ny\n:\nx:y\na-b\na\nc\nc-b\nbanana\nana\ntrue\nhello\nhe\ntrue\nhello\nlo\ntrue\n";
+    let expected = "a-b\n-\n[\"a\", \"b\"]\nx\ny\n:\nx:y\na-b\na\nc\nc-b\nbanana\nana\ntrue\nhello\nhe\ntrue\nhello\nlo\ntrue\nxy\n2\nxyxy\n";
     assert_eq!(
         String::from_utf8_lossy(&engines.interpreter.stdout),
         expected
@@ -5228,7 +6294,9 @@ fn recursive_copy_special_files_match_in_both_engines() {
     let source = "fn main():\n    copy_dir_all(\"tree\", \"copy\")\n";
     let needle = "not a regular file or directory";
 
-    let interpreter_directory = workspace("copy-special-interpreter", source);
+    // Unix domain socket paths are limited to roughly 100 bytes, so keep the
+    // workspace names short even when the repository lives under a long path.
+    let interpreter_directory = workspace("sock-i", source);
     fs::create_dir(interpreter_directory.join("tree")).expect("create special tree");
     let interpreter_socket = UnixListener::bind(interpreter_directory.join("tree/sock"))
         .expect("bind interpreter socket");
@@ -5246,7 +6314,7 @@ fn recursive_copy_special_files_match_in_both_engines() {
         String::from_utf8_lossy(&interpreter.stderr)
     );
 
-    let native_directory = workspace("copy-special-native", source);
+    let native_directory = workspace("sock-n", source);
     fs::create_dir(native_directory.join("tree")).expect("create native special tree");
     let native_socket =
         UnixListener::bind(native_directory.join("tree/sock")).expect("bind native socket");
@@ -5841,39 +6909,657 @@ fn file_error_headlines_match_interpreter() {
 }
 
 #[test]
-fn tuple_constructs_are_rejected_with_e0401() {
-    for (name, source) in [
-        (
-            "tuple-literal-unsupported",
-            "fn main():\n    let pair = (1, 2)\n    print(pair.0)\n",
-        ),
-        (
-            "tuple-annotation-unsupported",
-            "fn main():\n    let pair: (Int, Int) = (1, 2)\n    print(pair.0)\n",
-        ),
-        (
-            "tuple-destructure-unsupported",
-            "fn main():\n    let (a, b) = (1, 2)\n    print(a, b)\n",
-        ),
-        (
-            "tuple-parameter-unsupported",
-            "fn first(pair: (Int, Int)) -> Int:\n    return pair.0\n\nfn main():\n    print(first((1, 2)))\n",
-        ),
-        (
-            "tuple-return-unsupported",
-            "fn pair() -> (Int, Int):\n    return (1, 2)\n\nfn main():\n    print(pair())\n",
-        ),
-        (
-            "tuple-global-destructure-unsupported",
-            "let (a, b) = (1, 2)\n\nfn main():\n    print(a, b)\n",
-        ),
-    ] {
-        let Some(engines) = run_engines(name, source) else {
-            return;
-        };
-        assert_eq!(engines.build.status.code(), Some(1), "{name}");
-        let stderr = String::from_utf8_lossy(&engines.build.stderr);
-        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
-        assert!(stderr.contains("tuple"), "{name}: {stderr}");
-    }
+fn tuple_programs_match() {
+    assert_same(
+        "tuple-program",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         enum Shape:\n\
+         \x20   Circle(radius: Int)\n\
+         \x20   Rect(w: Int, h: Int)\n\
+         \n\
+         fn make() -> (Int, (Str, Bool)):\n\
+         \x20   print(\"make\")\n\
+         \x20   return (7, (\"seven\", true))\n\
+         \n\
+         fn sum_pair(pair: (Int, Int)) -> Int:\n\
+         \x20   let (a, b) = pair\n\
+         \x20   return a + b\n\
+         \n\
+         fn main():\n\
+         \x20   let nested = (1, (\"a\", false))\n\
+         \x20   print(nested)\n\
+         \x20   let (n, (s, b)) = nested\n\
+         \x20   print(n)\n\
+         \x20   print(s)\n\
+         \x20   print(b)\n\
+         \x20   print(make())\n\
+         \x20   let m = make()\n\
+         \x20   print(m.1.0)\n\
+         \x20   print(sum_pair((3, 4)))\n\
+         \x20   let xs: List[(Int, Str)] = [(2, \"b\"), (1, \"a\")]\n\
+         \x20   print(xs)\n\
+         \x20   print(xs[0] == (2, \"b\"))\n\
+         \x20   print(xs == [(2, \"b\"), (1, \"a\")])\n\
+         \x20   let counts: Map[(Int, Str), Int] = {(1, \"a\"): 2}\n\
+         \x20   print(counts)\n\
+         \x20   print(counts[(1, \"a\")])\n\
+         \x20   let p = Point(3, 4)\n\
+         \x20   print(p)\n\
+         \x20   let shape = Rect(5, 6)\n\
+         \x20   print(shape)\n\
+         \x20   print((p.x, shape))\n\
+         \x20   let t = (1,)\n\
+         \x20   print(t)\n\
+         \x20   print(t == (1,))\n\
+         \x20   let u = t\n\
+         \x20   print(u == t)\n\
+         \x20   let table: Map[Int, (Int, Str)] = {1: (8, \"m\")}\n\
+         \x20   print(table[1].0)\n\
+         \x20   print(table[1].1)\n\
+         \x20   print(type(nested))\n\
+         \x20   print(str(nested))\n\
+         \x20   match nested:\n\
+         \x20       _:\n\
+         \x20           print(\"wildcard\", nested.1.1)\n\
+         \x20   let tup = (print(\"a\"), print(\"b\"))\n\
+         \x20   print(tup)\n",
+    );
+}
+
+#[test]
+fn tuple_let_globals_and_collection_ops_match() {
+    assert_same(
+        "tuple-ops",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         let global_pair: (Int, Str) = (9, \"g\")\n\
+         \n\
+         fn main():\n\
+         \x20   print(global_pair)\n\
+         \x20   print(global_pair.0)\n\
+         \x20   let xs: List[(Int, Str)] = [(1, \"a\"), (2, \"b\")]\n\
+         \x20   print(contains(xs, (2, \"b\")))\n\
+         \x20   print(index_of(xs, (2, \"b\")))\n\
+         \x20   print(index_of(xs, (3, \"c\")))\n\
+         \x20   for item in xs:\n\
+         \x20       print(item.0)\n\
+         \x20   print(reverse(xs))\n\
+         \x20   print(slice(xs, 0, 1))\n\
+         \x20   swap(xs, 0, 1)\n\
+         \x20   print(xs)\n\
+         \x20   let (a, _) = (5, \"ignored\")\n\
+         \x20   print(a)\n\
+         \x20   var (v, w) = (1, 2)\n\
+         \x20   v = 10\n\
+         \x20   print(v)\n\
+         \x20   print(w)\n\
+         \x20   let one = (print(\"side\"),)\n\
+         \x20   print(one)\n\
+         \x20   let lists = ([1, 2], {\"k\": 3})\n\
+         \x20   print(lists)\n\
+         \x20   print(lists == ([1, 2], {\"k\": 3}))\n\
+         \x20   print(lists.0[1])\n\
+         \x20   let p = (Point(1, 2),)\n\
+         \x20   print(p)\n\
+         \x20   print(p == (Point(1, 2),))\n\
+         \x20   let unit_pair = (print(\"u\"), 1)\n\
+         \x20   print(unit_pair)\n\
+         \x20   let (x,) = (42,)\n\
+         \x20   print(x)\n\
+         \n\
+         main()\n",
+    );
+}
+
+#[test]
+fn tuple_nested_in_structs_enums_and_keys_match() {
+    assert_same(
+        "tuple-nested",
+        "struct PairBox:\n\
+         \x20   pair: (Int, Str)\n\
+         \x20   items: List[(Int, Int)]\n\
+         \n\
+         enum Wrapped:\n\
+         \x20   One(value: (Int, Str))\n\
+         \x20   None\n\
+         \n\
+         fn main():\n\
+         \x20   let box = PairBox((3, \"x\"), [(1, 2)])\n\
+         \x20   print(box)\n\
+         \x20   print(box.pair.1)\n\
+         \x20   print(box == PairBox((3, \"x\"), [(1, 2)]))\n\
+         \x20   let w = One((4, \"y\"))\n\
+         \x20   print(w)\n\
+         \x20   print(w == One((4, \"y\")))\n\
+         \x20   match w:\n\
+         \x20       One(payload):\n\
+         \x20           print(payload.0, payload.1)\n\
+         \x20       None:\n\
+         \x20           print(\"none\")\n\
+         \x20   let table: Map[(Int, Int), Str] = {(1, 2): \"a\"}\n\
+         \x20   print(table[(1, 2)])\n\
+         \x20   print(\"pair={box.pair} wrapped={w}\")\n\
+         \x20   let nan_pair = (float(\"nan\"),)\n\
+         \x20   print(nan_pair == nan_pair)\n\
+         \x20   print(nan_pair != nan_pair)\n\
+         \x20   let nested_keys: Map[(Int, (Str, Bool)), Int] = {}\n\
+         \x20   nested_keys[(1, (\"a\", true))] = 7\n\
+         \x20   print(nested_keys)\n\
+         \x20   print(nested_keys[(1, (\"a\", true))])\n",
+    );
+}
+
+#[test]
+fn enum_and_tuple_nan_equality_match() {
+    assert_same(
+        "enum-nan-equality",
+        "enum Box:\n\
+         \x20   Value(value: Float)\n\
+         \x20   Empty\n\
+         \n\
+         fn main():\n\
+         \x20   let e = Value(float(\"nan\"))\n\
+         \x20   print(e == e)\n\
+         \x20   print(e != e)\n\
+         \x20   print(e == Value(float(\"nan\")))\n\
+         \x20   let t = (e,)\n\
+         \x20   print(t == t)\n\
+         \x20   print(Value(1.5) == Value(1.5))\n",
+    );
+}
+
+#[test]
+fn tuple_evaluation_order_matches() {
+    assert_same(
+        "tuple-order",
+        "fn make(label: Str, value: Int) -> Int:\n\
+         \x20   print(label)\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let pair = (make(\"first\", 1), make(\"second\", 2))\n\
+         \x20   print(pair)\n\
+         \x20   let (a, b) = (make(\"third\", 3), make(\"fourth\", 4))\n\
+         \x20   print(a + b)\n",
+    );
+}
+
+#[test]
+fn tuple_runtime_error_matches() {
+    let Some(engines) = run_engines(
+        "tuple-runtime-error",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let pair = (xs[3], 2)\n\
+         \x20   print(pair)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn tuple_patterns_match() {
+    assert_same(
+        "tuple-patterns",
+        "enum Shape:\n\
+         \x20   Circle(radius: Int)\n\
+         \x20   Rect(w: Int, h: Int)\n\
+         \n\
+         fn pair() -> (Int, Str):\n\
+         \x20   return (2, \"two\")\n\
+         \n\
+         fn main():\n\
+         \x20   match (1, \"a\"):\n\
+         \x20       (1, text):\n\
+         \x20           print(\"one\", text)\n\
+         \x20       (n, _):\n\
+         \x20           print(\"other\", n)\n\
+         \x20   match (2, (3, true)):\n\
+         \x20       (a, (b, flag)):\n\
+         \x20           print(a, b, flag)\n\
+         \x20   match (Circle(5), \"c\"):\n\
+         \x20       (Circle(radius), label):\n\
+         \x20           print(\"circle\", radius, label)\n\
+         \x20       (Rect(w, h), label):\n\
+         \x20           print(\"rect\", w, h, label)\n\
+         \x20   match (5, \"r\"):\n\
+         \x20       (0..3, text):\n\
+         \x20           print(\"low\", text)\n\
+         \x20       (3..=5, text):\n\
+         \x20           print(\"high\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"out\")\n\
+         \x20   match pair():\n\
+         \x20       (1, _):\n\
+         \x20           print(\"one\")\n\
+         \x20       (2, text):\n\
+         \x20           print(\"call\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"other\")\n\
+         \x20   let result = match pair():\n\
+         \x20       (a, b): a + len(b)\n\
+         \x20   print(result)\n\
+         \x20   match (true, \"x\"):\n\
+         \x20       (true, text):\n\
+         \x20           print(\"yes\", text)\n\
+         \x20       (false, _):\n\
+         \x20           print(\"no\")\n",
+    );
+}
+
+#[test]
+fn tuple_pattern_guards_and_or_patterns_match() {
+    assert_same(
+        "tuple-pattern-guards",
+        "fn main():\n\
+         \x20   match (3, \"x\"):\n\
+         \x20       (n, text) if n > 2:\n\
+         \x20           print(\"guard\", n, text)\n\
+         \x20       _:\n\
+         \x20           print(\"no guard\")\n\
+         \x20   match (1, (true, \"z\")):\n\
+         \x20       (n, (flag, text)) if flag and n == 1:\n\
+         \x20           print(\"nested guard\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"nested no\")\n\
+         \x20   match (1, (true, \"z\")):\n\
+         \x20       (1, (flag, text)) if flag:\n\
+         \x20           print(\"refutable guard\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"refutable no\")\n\
+         \x20   match (1, 2):\n\
+         \x20       (1, b) | (2, b):\n\
+         \x20           print(\"or\", b)\n\
+         \x20       _:\n\
+         \x20           print(\"or other\")\n\
+         \x20   let value = match (4, 5):\n\
+         \x20       (a, b) if a < b: a + b\n\
+         \x20       (a, b): a - b\n\
+         \x20   print(value)\n",
+    );
+}
+
+#[test]
+fn tuple_pattern_bindings_keep_value_semantics() {
+    assert_same(
+        "tuple-pattern-bindings",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn main():\n\
+         \x20   let pair = (Point(1, 2), (3, \"z\"))\n\
+         \x20   match pair:\n\
+         \x20       (point, (n, text)):\n\
+         \x20           print(point.x, n, text)\n\
+         \x20   let table: Map[(Int, Str), Int] = {(1, \"a\"): 2}\n\
+         \x20   match (table, 1):\n\
+         \x20       (m, key):\n\
+         \x20           print(m[(1, \"a\")], key)\n\
+         \x20   match ((\"nested\", true), 4):\n\
+         \x20       (inner, _):\n\
+         \x20           print(inner.0, inner.1)\n",
+    );
+}
+
+#[test]
+fn tuple_pattern_guard_runtime_error_matches() {
+    let Some(engines) = run_engines(
+        "tuple-pattern-guard-error",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   match (1, 2):\n\
+         \x20       (a, b) if xs[3] == a:\n\
+         \x20           print(\"matched\", b)\n\
+         \x20       _:\n\
+         \x20           print(\"fallback\")\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn tuple_with_any_elements_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "tuple-any-unsupported",
+        "fn main():\n    let pair: (Any, Int) = (1, 2)\n    print(pair)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn top_level_tuple_destructuring_matches() {
+    assert_same(
+        "tuple-global-destructure",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         enum Shape:\n\
+         \x20   Circle(radius: Int)\n\
+         \x20   Rect(w: Int, h: Int)\n\
+         \n\
+         fn pair() -> (Int, Str):\n\
+         \x20   return (7, \"seven\")\n\
+         \n\
+         fn side() -> (Int, Int):\n\
+         \x20   print(\"init\")\n\
+         \x20   return (10, 20)\n\
+         \n\
+         fn total() -> Int:\n\
+         \x20   return a + f\n\
+         \n\
+         let (a, b) = (1, \"one\")\n\
+         let (c, (d, e)) = (2, (true, \"two\"))\n\
+         var (f, _) = (4, 99)\n\
+         let (single,) = (8,)\n\
+         let (p, s) = (Point(3, 4), Circle(5))\n\
+         let (g, h) = pair()\n\
+         let table: Map[(Int, Str), Int] = {(1, \"a\"): 9}\n\
+         let (k, v) = ((1, \"a\"), table)\n\
+         let (m, n) = side()\n\
+         let (_, unit_ignored) = (print(\"side\"), 1)\n\
+         let (ann_a, ann_b): (Int, Str) = (11, \"eleven\")\n\
+         \n\
+         print(a, b)\n\
+         print(c, d, e)\n\
+         print(f)\n\
+         f = f + 1\n\
+         print(f)\n\
+         print(single)\n\
+         print(p.x, p.y)\n\
+         print(s)\n\
+         print(g, h)\n\
+         print(k, v[(1, \"a\")])\n\
+         print(m, n)\n\
+         print(unit_ignored)\n\
+         print(ann_a, ann_b)\n\
+         print(total())\n\
+         print(b == \"one\")\n",
+    );
+}
+
+#[test]
+fn top_level_tuple_destructuring_errors_match() {
+    let Some(engines) = run_engines(
+        "tuple-global-destructure-error",
+        "fn fail() -> (Int, Int):\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   return (xs[3], 2)\n\
+         \n\
+         let (q, r) = fail()\n\
+         print(q, r)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn top_level_tuple_destructuring_keeps_global_init_order() {
+    let Some(engines) = run_engines(
+        "tuple-global-destructure-order",
+        "fn read_later() -> Int:\n\
+         \x20   return later\n\
+         \n\
+         let (early, _) = (read_later(), 1)\n\
+         let later = 5\n\
+         print(early)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn top_level_tuple_unit_binding_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "tuple-global-destructure-unit",
+        "let (u, x) = (print(\"side\"), 1)\nprint(x)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Unit"), "{stderr}");
+}
+
+#[test]
+fn for_loop_tuple_destructuring_matches() {
+    assert_same(
+        "for-tuples",
+        "struct Pair:\n\
+         \x20   left: Int\n\
+         \x20   right: Str\n\
+         \n\
+         fn pairs() -> List[(Int, Str)]:\n\
+         \x20   print(\"source\")\n\
+         \x20   return [(1, \"a\"), (2, \"b\")]\n\
+         \n\
+         fn side() -> Unit:\n\
+         \x20   print(\"side\")\n\
+         \n\
+         fn main():\n\
+         \x20   var total = 0\n\
+         \x20   var text = \"\"\n\
+         \x20   for (n, s) in pairs():\n\
+         \x20       total = total + n\n\
+         \x20       text = text + s\n\
+         \x20   print(total, text)\n\
+         \x20   for (a, (b, c)) in [(1, (2, \"x\")), (3, (4, \"y\"))]:\n\
+         \x20       print(a, b, c)\n\
+         \x20   for (single,) in [(9,), (10,)]:\n\
+         \x20       print(single)\n\
+         \x20   for (_, v) in [(1, 2), (3, 4)]:\n\
+         \x20       print(v)\n\
+         \x20   for _ in range(2):\n\
+         \x20       print(\"tick\")\n\
+         \x20   let table: Map[(Int, Str), Bool] = {(1, \"a\"): true, (2, \"b\"): false}\n\
+         \x20   for (k, tag) in table:\n\
+         \x20       print(k, tag)\n\
+         \x20   let outer = 100\n\
+         \x20   for (outer, inner) in [(5, 6)]:\n\
+         \x20       print(outer, inner)\n\
+         \x20   print(outer)\n\
+         \x20   for (p, n) in [(Pair(7, \"p\"), 8)]:\n\
+         \x20       print(p.left, p.right, n)\n\
+         \x20   for (n, s) in [(1, \"skip\"), (2, \"keep\"), (3, \"stop\")]:\n\
+         \x20       if n == 1:\n\
+         \x20           continue\n\
+         \x20       if n == 3:\n\
+         \x20           break\n\
+         \x20       print(n, s)\n\
+         \x20   for (u, x) in [(side(), 7)]:\n\
+         \x20       print(u, x)\n",
+    );
+}
+
+#[test]
+fn for_loop_tuple_destructuring_runtime_errors_match() {
+    let Some(engines) = run_engines(
+        "for-tuples-runtime-error",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   for (a, b) in [(1, 2), (3, 4)]:\n\
+         \x20       print(xs[a + 1], b)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn for_loop_over_dynamic_tuple_elements_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "for-tuples-any-elements",
+        "fn main():\n\
+         \x20   let rows: List[(Any, Int)] = [(1, 2)]\n\
+         \x20   for (a, b) in rows:\n\
+         \x20       print(a, b)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn parameter_tuple_destructuring_matches() {
+    assert_same(
+        "parameter-tuples",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn add((a, b): (Int, Int)) -> Int:\n\
+         \x20   return a + b\n\
+         \n\
+         fn nested((a, (b, c)): (Int, (Str, Bool))) -> Str:\n\
+         \x20   if c:\n\
+         \x20       return b + str(a)\n\
+         \x20   return b\n\
+         \n\
+         fn one((x,): (Int,)) -> Int:\n\
+         \x20   return x\n\
+         \n\
+         fn ignore(_: Int, (_, value): (Int, Str)) -> Str:\n\
+         \x20   return value\n\
+         \n\
+         fn pair_point((p, n): (Point, Int)) -> Int:\n\
+         \x20   return p.x + p.y + n\n\
+         \n\
+         fn recursive((n, acc): (Int, Int)) -> Int:\n\
+         \x20   if n == 0:\n\
+         \x20       return acc\n\
+         \x20   return recursive((n - 1, acc + n))\n\
+         \n\
+         fn main():\n\
+         \x20   print(add((2, 3)))\n\
+         \x20   print(nested((1, (\"x\", true))))\n\
+         \x20   print(nested((2, (\"y\", false))))\n\
+         \x20   print(one((9,)))\n\
+         \x20   print(ignore(0, (1, \"ok\")))\n\
+         \x20   print(pair_point((Point(1, 2), 3)))\n\
+         \x20   print(recursive((5, 0)))\n",
+    );
+}
+
+#[test]
+fn parameter_tuple_unit_element_and_evaluation_order_match() {
+    assert_same(
+        "parameter-tuples-unit-order",
+        "fn side() -> Unit:\n\
+         \x20   print(\"side\")\n\
+         \n\
+         fn mark(name: Str, value: Int) -> Int:\n\
+         \x20   print(name)\n\
+         \x20   return value\n\
+         \n\
+         fn take((u, n): (Unit, Int)) -> Int:\n\
+         \x20   return n\n\
+         \n\
+         fn sum((a, b): (Int, Int)) -> Int:\n\
+         \x20   return a + b\n\
+         \n\
+         fn main():\n\
+         \x20   print(take((side(), 7)))\n\
+         \x20   print(sum((mark(\"a\", 1), mark(\"b\", 2))))\n",
+    );
+}
+
+#[test]
+fn parameter_tuple_body_runtime_errors_match() {
+    let Some(engines) = run_engines(
+        "parameter-tuples-runtime-error",
+        "fn at((a, b): (Int, Int)) -> Int:\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   return xs[a + b]\n\
+         \n\
+         fn main():\n\
+         \x20   print(at((0, 1)))\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn parameter_tuple_with_any_type_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "parameter-tuples-any",
+        "fn pair((a, b)):\n\
+         \x20   print(a, b)\n\
+         \n\
+         fn main():\n\
+         \x20   pair((1, 2))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
 }

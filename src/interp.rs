@@ -99,7 +99,8 @@ fn sort_scalar_values(values: &mut [Value]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Unicode `White_Space` code points, shared by `trim` in both engines.
+/// Unicode `White_Space` code points, shared by `trim`, `trim_start`, and
+/// `trim_end` in both engines.
 fn is_text_whitespace(c: char) -> bool {
     matches!(
         c,
@@ -846,11 +847,10 @@ impl<'a> Interpreter<'a> {
                 Ok(Flow::Normal)
             }
             StmtKind::For {
-                name,
-                name_span,
+                pattern,
                 iter,
                 body,
-            } => self.exec_for(name, *name_span, iter, body),
+            } => self.exec_for(pattern, iter, body),
             StmtKind::Match { scrutinee, arms } => self.exec_match_stmt(scrutinee, arms, stmt.span),
             StmtKind::Return(value) => {
                 let value = match value {
@@ -866,8 +866,7 @@ impl<'a> Interpreter<'a> {
 
     fn exec_for(
         &mut self,
-        name: &str,
-        name_span: Span,
+        pattern: &LetPattern,
         iter: &Expr,
         body: &Block,
     ) -> Result<Flow, RuntimeError> {
@@ -885,7 +884,7 @@ impl<'a> Interpreter<'a> {
                             None => break,
                         }
                     };
-                    match self.exec_for_iteration(name, name_span, item, body)? {
+                    match self.exec_for_iteration(pattern, item, body)? {
                         Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -897,7 +896,7 @@ impl<'a> Interpreter<'a> {
                 let characters: Vec<Value> =
                     text.chars().map(|c| Value::str(c.to_string())).collect();
                 for character in characters {
-                    match self.exec_for_iteration(name, name_span, character, body)? {
+                    match self.exec_for_iteration(pattern, character, body)? {
                         Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -913,7 +912,7 @@ impl<'a> Interpreter<'a> {
                     .map(|(key, _)| key.clone())
                     .collect();
                 for key in keys {
-                    match self.exec_for_iteration(name, name_span, key, body)? {
+                    match self.exec_for_iteration(pattern, key, body)? {
                         Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -932,13 +931,20 @@ impl<'a> Interpreter<'a> {
 
     fn exec_for_iteration(
         &mut self,
-        name: &str,
-        name_span: Span,
+        pattern: &LetPattern,
         value: Value,
         body: &Block,
     ) -> Result<Flow, RuntimeError> {
         self.scopes.push(HashMap::new());
-        self.bind(name, value, false, Type::Any, name_span)?;
+        // The checker has already validated the element shape for static
+        // iterables. An `Any` iterable can still deliver a non-tuple or a
+        // tuple of the wrong arity, which `collect_let_bindings` reports as
+        // `R0005` before the body runs.
+        let mut bindings = Vec::new();
+        self.collect_let_bindings(pattern, &value, &Type::Any, &mut bindings)?;
+        for (name, value, ty, span) in bindings {
+            self.bind(&name, value, false, ty, span)?;
+        }
         let result = self.exec_block(body);
         self.scopes.pop();
         result
@@ -1997,14 +2003,22 @@ impl<'a> Interpreter<'a> {
         sig: &FnSig,
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
-        for (param, value) in sig.params.iter().zip(args) {
+        for ((decl_param, param), value) in body.params.iter().zip(sig.params.iter()).zip(args) {
             self.validate(
                 &value,
                 &param.ty,
                 param.span,
                 &format!(" for parameter `{}`", param.name),
             )?;
-            self.bind(&param.name, value, false, param.ty.clone(), param.span)?;
+            if let LetPattern::Name { name, .. } = &decl_param.pattern {
+                self.bind(name, value, false, param.ty.clone(), param.span)?;
+            } else {
+                let mut bindings = Vec::new();
+                self.collect_let_bindings(&decl_param.pattern, &value, &param.ty, &mut bindings)?;
+                for (name, value, ty, span) in bindings {
+                    self.bind(&name, value, false, ty, span)?;
+                }
+            }
         }
         let flow = self.exec_stmts(&body.body.stmts)?;
         let value = match flow {
@@ -2260,6 +2274,124 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `push`", "`List`", other, span)),
                 }
             }
+            "insert" => {
+                self.arity(name, &args, 3, 3, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let index = match &args[1] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the index for `insert`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let len = list.items.borrow().len() as i64;
+                        if index < 0 || index > len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {index} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        let elem_ty = list.elem_ty.borrow().clone();
+                        self.validate(&args[2], &elem_ty, span, " in `insert`")?;
+                        list.items
+                            .borrow_mut()
+                            .insert(index as usize, args[2].clone());
+                        Ok(Value::Unit)
+                    }
+                    other => Err(self.type_error(" in `insert`", "`List`", other, span)),
+                }
+            }
+            "swap" => {
+                self.arity(name, &args, 3, 3, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let first = match &args[1] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the first index for `swap`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let second = match &args[2] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the second index for `swap`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let len = list.items.borrow().len() as i64;
+                        if first < 0 || first >= len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {first} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        if second < 0 || second >= len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {second} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        if first != second {
+                            list.items
+                                .borrow_mut()
+                                .swap(first as usize, second as usize);
+                        }
+                        Ok(Value::Unit)
+                    }
+                    other => Err(self.type_error(" in `swap`", "`List`", other, span)),
+                }
+            }
+            "extend" => {
+                self.arity(name, &args, 2, 2, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let Value::List(source) = &args[1] else {
+                            return Err(self.type_error(
+                                " as the second argument for `extend`",
+                                "`List`",
+                                &args[1],
+                                span,
+                            ));
+                        };
+                        // Snapshot the source so `extend(xs, xs)` doubles the
+                        // list and so no RefCell borrow is held across the
+                        // destination mutation.
+                        let incoming: Vec<Value> = source.items.borrow().clone();
+                        let elem_ty = list.elem_ty.borrow().clone();
+                        // Validate every value before mutating: a contract
+                        // failure leaves the destination unchanged.
+                        for value in &incoming {
+                            self.validate(value, &elem_ty, span, " in `extend`")?;
+                        }
+                        list.items.borrow_mut().extend(incoming);
+                        Ok(Value::Unit)
+                    }
+                    other => Err(self.type_error(" in `extend`", "`List`", other, span)),
+                }
+            }
             "pop" => {
                 self.arity(name, &args, 1, 1, span)?;
                 match &args[0] {
@@ -2269,6 +2401,94 @@ impl<'a> Interpreter<'a> {
                         .pop()
                         .ok_or_else(|| self.rt("R0003", "`pop` on an empty list", span)),
                     other => Err(self.type_error(" in `pop`", "`List`", other, span)),
+                }
+            }
+            "remove_at" => {
+                self.arity(name, &args, 2, 2, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let index = match &args[1] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the index for `remove_at`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let len = list.items.borrow().len() as i64;
+                        if index < 0 || index >= len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {index} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        Ok(list.items.borrow_mut().remove(index as usize))
+                    }
+                    other => Err(self.type_error(" in `remove_at`", "`List`", other, span)),
+                }
+            }
+            "slice" => {
+                self.arity(name, &args, 3, 3, span)?;
+                let start = match &args[1] {
+                    Value::Int(start) => *start,
+                    other => {
+                        return Err(self.type_error(
+                            " as the start index for `slice`",
+                            "`Int`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let end = match &args[2] {
+                    Value::Int(end) => *end,
+                    other => {
+                        return Err(self.type_error(
+                            " as the end index for `slice`",
+                            "`Int`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                match &args[0] {
+                    Value::List(list) => {
+                        let len = list.items.borrow().len() as i64;
+                        if start < 0 || start > end || end > len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "slice range {start}..{end} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        let elem_ty = list.elem_ty.borrow().clone();
+                        let items = list.items.borrow()[start as usize..end as usize].to_vec();
+                        Ok(Value::list_typed(items, elem_ty))
+                    }
+                    Value::Str(text) => {
+                        let chars: Vec<char> = text.chars().collect();
+                        let len = chars.len() as i64;
+                        if start < 0 || start > end || end > len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "slice range {start}..{end} is out of bounds for a string of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        let sliced: String = chars[start as usize..end as usize].iter().collect();
+                        Ok(Value::str(sliced))
+                    }
+                    other => Err(self.type_error(" in `slice`", "`List` or `Str`", other, span)),
                 }
             }
             "contains" => {
@@ -2312,6 +2532,19 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `remove`", "`Map`", other, span)),
                 }
             }
+            "get_or" => {
+                self.arity(name, &args, 3, 3, span)?;
+                match &args[0] {
+                    Value::Map(map) => {
+                        let entries = map.entries.borrow();
+                        match entries.iter().find(|(key, _)| key.equals(&args[1])) {
+                            Some((_, value)) => Ok(value.clone()),
+                            None => Ok(args[2].clone()),
+                        }
+                    }
+                    other => Err(self.type_error(" in `get_or`", "`Map`", other, span)),
+                }
+            }
             "sorted" => {
                 self.arity(name, &args, 1, 1, span)?;
                 let Value::List(list) = &args[0] else {
@@ -2324,6 +2557,17 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Value::list_typed(sorted, elem_ty))
             }
+            "sort" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::List(list) = &args[0] else {
+                    return Err(self.type_error(" in `sort`", "`List`", &args[0], span));
+                };
+                let mut items = list.items.borrow_mut();
+                if let Err(expected) = sort_scalar_values(items.as_mut_slice()) {
+                    return Err(self.type_error(" in `sort`", expected, &args[0], span));
+                }
+                Ok(Value::Unit)
+            }
             "reverse" => {
                 self.arity(name, &args, 1, 1, span)?;
                 let Value::List(list) = &args[0] else {
@@ -2332,6 +2576,41 @@ impl<'a> Interpreter<'a> {
                 let elem_ty = list.elem_ty.borrow().clone();
                 let reversed: Vec<Value> = list.items.borrow().iter().rev().cloned().collect();
                 Ok(Value::list_typed(reversed, elem_ty))
+            }
+            "enumerate" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::List(list) = &args[0] else {
+                    return Err(self.type_error(" in `enumerate`", "`List`", &args[0], span));
+                };
+                let elem_ty = list.elem_ty.borrow().clone();
+                let items = list.items.borrow();
+                let pairs: Vec<Value> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| {
+                        Value::Tuple(vec![Value::Int(index as i64), value.clone()])
+                    })
+                    .collect();
+                Ok(Value::list_typed(
+                    pairs,
+                    Type::Tuple(vec![Type::Int, elem_ty]),
+                ))
+            }
+            "lines" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `lines`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let parts: Vec<Value> = text.lines().map(Value::str).collect();
+                Ok(Value::list_typed(parts, Type::Str))
             }
             "split" => {
                 self.arity(name, &args, 2, 2, span)?;
@@ -2362,6 +2641,22 @@ impl<'a> Interpreter<'a> {
                 } else {
                     text.split(&**separator).map(Value::str).collect()
                 };
+                Ok(Value::list_typed(parts, Type::Str))
+            }
+            "split_whitespace" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `split_whitespace`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let parts: Vec<Value> = text.split_whitespace().map(Value::str).collect();
                 Ok(Value::list_typed(parts, Type::Str))
             }
             "join" => {
@@ -2399,11 +2694,134 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Value::str(parts.join(&**separator)))
             }
-            "trim" => {
+            "trim" | "trim_start" | "trim_end" => {
                 self.arity(name, &args, 1, 1, span)?;
                 match &args[0] {
-                    Value::Str(text) => Ok(Value::str(text.trim_matches(is_text_whitespace))),
-                    other => Err(self.type_error(" in `trim`", "`Str`", other, span)),
+                    Value::Str(text) => {
+                        let trimmed = match name {
+                            "trim" => text.trim_matches(is_text_whitespace),
+                            "trim_start" => text.trim_start_matches(is_text_whitespace),
+                            _ => text.trim_end_matches(is_text_whitespace),
+                        };
+                        Ok(Value::str(trimmed))
+                    }
+                    other => Err(self.type_error(&format!(" in `{name}`"), "`Str`", other, span)),
+                }
+            }
+            "ord" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::Str(text) = &args[0] else {
+                    return Err(self.type_error(" in `ord`", "`Str`", &args[0], span));
+                };
+                let mut chars = text.chars();
+                let Some(value) = chars.next() else {
+                    return Err(self.rt(
+                        "R0016",
+                        "`ord` requires exactly one Unicode scalar value, found 0",
+                        span,
+                    ));
+                };
+                if chars.next().is_some() {
+                    return Err(self.rt(
+                        "R0016",
+                        format!(
+                            "`ord` requires exactly one Unicode scalar value, found {}",
+                            text.chars().count()
+                        ),
+                        span,
+                    ));
+                }
+                Ok(Value::Int(value as i64))
+            }
+            "chr" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::Int(code) = &args[0] else {
+                    return Err(self.type_error(" in `chr`", "`Int`", &args[0], span));
+                };
+                let value = u32::try_from(*code)
+                    .ok()
+                    .filter(|value| *value != 0)
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        self.rt(
+                            "R0016",
+                            format!("`chr` requires a non-NUL Unicode scalar value, found {code}"),
+                            span,
+                        )
+                    })?;
+                Ok(Value::str(value.to_string()))
+            }
+            "repeat" => {
+                self.arity(name, &args, 2, 2, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `repeat`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let count = match &args[1] {
+                    Value::Int(count) => *count,
+                    other => {
+                        return Err(self.type_error(
+                            " as the count for `repeat`",
+                            "`Int`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                if count <= 0 || text.is_empty() {
+                    return Ok(Value::str(""));
+                }
+                let count = usize::try_from(count)
+                    .map_err(|_| self.rt("R0016", "`repeat` result is too large", span))?;
+                let total = text
+                    .len()
+                    .checked_mul(count)
+                    .ok_or_else(|| self.rt("R0016", "`repeat` result is too large", span))?;
+                let mut result = String::with_capacity(total);
+                for _ in 0..count {
+                    result.push_str(text);
+                }
+                Ok(Value::str(result))
+            }
+            "index_of" => {
+                self.arity(name, &args, 2, 2, span)?;
+                match &args[0] {
+                    Value::Str(text) => {
+                        let needle = match &args[1] {
+                            Value::Str(needle) => needle,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the needle for `index_of`",
+                                    "`Str`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let index = text
+                            .find(&needle[..])
+                            .map(|byte| text[..byte].chars().count() as i64)
+                            .unwrap_or(-1);
+                        Ok(Value::Int(index))
+                    }
+                    Value::List(list) => {
+                        let index = list
+                            .items
+                            .borrow()
+                            .iter()
+                            .position(|item| item.equals(&args[1]))
+                            .map(|index| index as i64)
+                            .unwrap_or(-1);
+                        Ok(Value::Int(index))
+                    }
+                    other => Err(self.type_error(" in `index_of`", "`Str` or `List`", other, span)),
                 }
             }
             "starts_with" | "ends_with" => {
