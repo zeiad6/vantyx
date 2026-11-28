@@ -1523,7 +1523,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-151 — Reclaim provably fresh string `print` renderings
 - Priority: P1 (native memory reclamation)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-28; commit `c000563`; CI pending
 - Description: T-121 freed top-level `print` renderings whose static type always allocates (`Int`, `Float`, `List`, `Map`, `Tuple`, `Struct`, `Enum`). `Str` stayed borrowed because a literal, binding, or index can be static or aliased. T-151 adds a conservative typed-IR ownership fact, `ownership::string_owned`, and frees a `Str` print argument only when its runtime contract guarantees a new heap allocation owned by that temporary.
 - Acceptance: Concatenation, multi-part interpolation, `str` of a non-`Str`/`Bool`/`Unit` value, `chr`, `slice`, `replace`, `join`, `read_file`, the lexical `path_*` helpers, and `trim`/`trim_start`/`trim_end` whose input is itself provably fresh use `vantyx_print_owned`; literals, bindings, globals, fields, list/map indices, string indices, calls, match results, `repeat` (which can return its input or a static empty string), `str(Str)`, `str(Bool)`, `str(Unit)`, and trims of borrowed input keep `vantyx_print_text`. Output, exit codes, evaluation order, and runtime diagnostics are unchanged, and every reclaimed pointer is heap-allocated by the same malloc-compatible allocator.
 - Dependencies: ADR-0056 Stage 2, T-121, T-122.
