@@ -59,10 +59,10 @@ checker accepted. There is no new syntax and no new error code.
   implemented by T-145; see `INTEGRATION_TOP_LEVEL_TUPLE_DESTRUCTURING.md`.
 - `Any`-typed tuple elements, tuple types containing `Any`, and `match` on
   `Any` remain rejected because the native backend has no `Any` representation.
-- There is still no tuple mutation, tuple iteration, tuple spread, named tuple
-  fields, or tuple destructuring in function parameters. `for` binding
-  destructuring was implemented by T-146; see
-  `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
+- There is still no tuple mutation, tuple iteration, tuple spread, or named
+  tuple fields. `for` binding destructuring was implemented by T-146; parameter
+  destructuring by T-147; see `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md` and
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`.
 - A tuple pattern cannot be used where the checker requires a single expression
   body in a match expression; that is the existing match-expression grammar,
   not a tuple restriction.
@@ -170,8 +170,8 @@ coordinator should add, after applying the T-128 through T-143 proposals:
 
 - Native top-level tuple destructuring was implemented by T-145; see
   `INTEGRATION_TOP_LEVEL_TUPLE_DESTRUCTURING.md`.
-- Tuple destructuring in function parameters is not implemented in either
-  engine. `for` binding destructuring was implemented by T-146; see
-  `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
+- Tuple destructuring in function parameters was implemented by T-147; see
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`. `for` binding destructuring
+  was implemented by T-146; see `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
 - Tuple reclamation is part of the staged ADR-0056 work and is not attempted
   here.

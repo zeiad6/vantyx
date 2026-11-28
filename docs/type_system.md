@@ -34,6 +34,7 @@ A tuple type is structural and fixed-arity. `(T,)` is a one-element tuple; the e
 - Match-expression arms must agree on one type; otherwise `E0301`.
 - Tuple literals infer one type per position and adopt an expected tuple type element by element. A mismatched arity is `E0301`. Tuple element access `.N` yields the `N`-th element type; an out-of-range or non-numeric field is `E0304`.
 - `let`/`var` destructuring requires a tuple initializer of the same arity, or `Any`. Each name receives its element type, and nested tuple patterns destructure recursively. A non-tuple initializer is `E0301`; an `Any` initializer is checked at runtime and raises `R0005` on a shape mismatch.
+- A function parameter may use the same tuple pattern. The parameter type is still one positional argument: an annotated tuple type gives each bound name its element type, while an unannotated parameter is `Any` and is shape-checked at runtime. A pattern/type arity mismatch or a non-tuple annotated parameter is `E0301`. Duplicate names across the whole parameter list are `E0202`, and the bound names are immutable. Function calls remain positional; a destructured parameter has no named-argument form.
 - Tuple patterns are checked position by position against the matched tuple type. A tuple type has one fixed-arity constructor, so an all-binding/all-wildcard tuple pattern is irrefutable; a tuple pattern containing a literal or range is refutable and must be covered by later arms or `_` (`E0316`). See [ADR-0059](decisions/ADR-0059-tuple-types-and-destructuring.md).
 - Indexing: `List[T] → T`, `Str → Str`, `Map[K,V] → V`. Tuples use `.N`, not `[]`.
 - Field access requires a struct or tuple type; on `Any` it is dynamic. Enum values have no fields; use `match`.
@@ -48,14 +49,14 @@ Lists and maps also carry element, key, and value contracts. A successful valida
 
 - `let` freezes the binding, not the referenced value.
 - `var` allows rebinding.
-- Function parameters are immutable bindings.
+- Function parameters are immutable bindings. A tuple-pattern parameter binds its names immutably; assigning to any of them is `E0203`.
 - Struct fields and collection contents are mutable through any binding; this is documented reference semantics. A typed container's element, key, and value contract still applies to writes through dynamic aliases (ADR-0057).
 - Enum values are immutable: variant and payload slots cannot be reassigned. Payload values that are references keep their normal mutability and aliasing.
 - Tuple values are immutable: element slots cannot be reassigned (`E0306`; runtime `R0010` through `Any`). Element values that are references keep their normal mutability and aliasing, and `var` only permits rebinding the whole tuple.
 
 ## Native subset
 
-The native backend only accepts statically known types it can represent: `Unit`, `Int`, `Float`, `Bool`, `Str`, `List[T]`, `Map[K, V]`, structural tuples, nominal structs, and nominal enums. `Any`, `List[Any]`, `Map[Any, *]`, `Any` enum payloads, `match` on `Any`, and unannotated value-returning functions are rejected with `E0401` rather than dynamically checked. Tuple types, literals, element access, local and top-level `let`/`var` destructuring, `for` binding destructuring, tuple patterns, display, equality, and nesting in other types are supported natively (ADR-0059). List/string indexing, map indexing, key iteration, and `match` over closed enums, tuples, and scalar literals or integer ranges with nested payload and tuple patterns, top-level or-patterns, and optional guards are supported for the static subset. Gradual programs that need `Any` must run under the interpreter. See [ADR-0020](decisions/ADR-0020-native-nested-patterns.md) and [ADR-0021](decisions/ADR-0021-native-or-patterns.md).
+The native backend only accepts statically known types it can represent: `Unit`, `Int`, `Float`, `Bool`, `Str`, `List[T]`, `Map[K, V]`, structural tuples, nominal structs, and nominal enums. `Any`, `List[Any]`, `Map[Any, *]`, `Any` enum payloads, `match` on `Any`, and unannotated value-returning functions are rejected with `E0401` rather than dynamically checked. Tuple types, literals, element access, local and top-level `let`/`var` destructuring, parameter destructuring, `for` binding destructuring, tuple patterns, display, equality, and nesting in other types are supported natively (ADR-0059). List/string indexing, map indexing, key iteration, and `match` over closed enums, tuples, and scalar literals or integer ranges with nested payload and tuple patterns, top-level or-patterns, and optional guards are supported for the static subset. Gradual programs that need `Any` must run under the interpreter. See [ADR-0020](decisions/ADR-0020-native-nested-patterns.md) and [ADR-0021](decisions/ADR-0021-native-or-patterns.md).
 
 ## Planned
 

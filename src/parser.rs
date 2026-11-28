@@ -378,20 +378,14 @@ impl<'a> Parser<'a> {
         if !self.check(&TokenKind::RParen) {
             loop {
                 let param_start = self.peek().span;
-                let (param_name, param_name_span) = self.expect_ident("a parameter")?;
+                let pattern = self.parse_let_pattern_element()?;
                 let ty = if self.eat(&TokenKind::Colon) {
                     Some(self.parse_type()?)
                 } else {
                     None
                 };
-                let span =
-                    param_start.merge(ty.as_ref().map(|t| t.span).unwrap_or(param_name_span));
-                params.push(Param {
-                    name: param_name,
-                    name_span: param_name_span,
-                    ty,
-                    span,
-                });
+                let span = param_start.merge(ty.as_ref().map(|t| t.span).unwrap_or(pattern.span()));
+                params.push(Param { pattern, ty, span });
                 if self.eat(&TokenKind::Comma) {
                     if self.check(&TokenKind::RParen) {
                         break;
@@ -2632,6 +2626,35 @@ mod tests {
         assert_eq!(elements.len(), 2);
         assert!(matches!(elements[0], LetPattern::Name { .. }));
         assert!(matches!(elements[1], LetPattern::Tuple { .. }));
+    }
+
+    #[test]
+    fn parses_tuple_parameter_patterns() {
+        let program = parse_ok(
+            "fn f((a, (b, c)): (Int, (Str, Bool)), _: Int, (only,): (Int,)) -> Int:\n    return a\n",
+        );
+        let Item::Fn(function) = &program.items[0] else {
+            panic!()
+        };
+        assert_eq!(function.params.len(), 3);
+        let LetPattern::Tuple { elements, .. } = &function.params[0].pattern else {
+            panic!()
+        };
+        assert_eq!(elements.len(), 2);
+        assert!(matches!(elements[0], LetPattern::Name { .. }));
+        assert!(matches!(elements[1], LetPattern::Tuple { .. }));
+        assert!(matches!(
+            &function.params[1].pattern,
+            LetPattern::Wildcard { .. }
+        ));
+        assert!(
+            matches!(&function.params[2].pattern, LetPattern::Tuple { elements, .. } if elements.len() == 1)
+        );
+        assert_eq!(
+            function.params[0].pattern.names().len(),
+            3,
+            "nested names are reported in source order"
+        );
     }
 
     #[test]

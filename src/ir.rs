@@ -789,20 +789,28 @@ impl<'a> Builder<'a> {
             let Item::Fn(decl) = item else {
                 continue;
             };
-            let Some(sig) = self.model.functions.get(&decl.name) else {
+            let Some(sig) = self.model.functions.get(&decl.name).cloned() else {
                 return Err(IrError::internal(
                     format!("missing signature for `{}`", decl.name),
                     decl.span,
                 ));
             };
             let mut params = Vec::with_capacity(sig.params.len());
-            for param in &sig.params {
+            let mut destructure = Vec::new();
+            for (decl_param, param) in decl.params.iter().zip(sig.params.iter()) {
                 let ty = self.native_type(&param.ty, param.span, "parameter")?;
+                let name = match &decl_param.pattern {
+                    LetPattern::Name { name, .. } => name.clone(),
+                    _ => self.fresh_temp(),
+                };
                 params.push(IrParam {
-                    name: param.name.clone(),
-                    ty,
+                    name: name.clone(),
+                    ty: ty.clone(),
                     span: param.span,
                 });
+                if !matches!(decl_param.pattern, LetPattern::Name { .. }) {
+                    destructure.push((decl_param.pattern.clone(), name, ty, param.span));
+                }
             }
             let ret = self
                 .function_returns
@@ -820,7 +828,14 @@ impl<'a> Builder<'a> {
             for param in &params {
                 self.declare_local(&param.name, param.ty.clone());
             }
-            let body = self.lower_block_contents(&decl.body)?;
+            // A destructured parameter arrives as one positional argument.
+            // Bind its fields before the user body so later locals can shadow
+            // them exactly as they do in the interpreter.
+            let mut body = Vec::new();
+            for (pattern, name, ty, span) in destructure {
+                self.lower_let_pattern(&pattern, &name, &ty, span, &mut body)?;
+            }
+            body.extend(self.lower_block_contents(&decl.body)?);
             self.local_scopes.pop();
 
             functions.push(IrFunction {

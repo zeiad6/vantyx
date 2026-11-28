@@ -81,10 +81,10 @@ pointer-identity shortcut.
   representation. Programs that need them must use `vantyx run`. A `Unit`
   binding is rejected like any other `Unit` global, while a `Unit` wildcard
   position is allowed.
-- There is still no tuple mutation, tuple iteration, tuple spread, named tuple
-  fields, or tuple destructuring in function parameters. `for` binding
-  destructuring was implemented by T-146; see
-  `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
+- There is still no tuple mutation, tuple iteration, tuple spread, or named
+  tuple fields. `for` binding destructuring was implemented by T-146; parameter
+  destructuring by T-147; see `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md` and
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`.
 
 ## 4. Implementation
 

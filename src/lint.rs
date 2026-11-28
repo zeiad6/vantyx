@@ -203,8 +203,12 @@ impl Linter {
         for parameter in &function.params {
             // Parameters are reported as `L0004` when unused, distinct from
             // unused locals so callers can tell an interface gap from a dead
-            // binding. A leading underscore still marks intent.
-            self.declare(&parameter.name, parameter.name_span, false, true, true);
+            // binding. A leading underscore still marks intent. Destructured
+            // parameter names are reported individually so an unused tuple
+            // element can be replaced by `_`.
+            for (name, span) in parameter.pattern.names() {
+                self.declare(name, span, false, true, true);
+            }
         }
         self.block(&function.body);
         self.pop_scope();

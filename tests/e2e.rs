@@ -5588,3 +5588,172 @@ fn for_loop_bindings_are_not_linted_as_unused() {
     assert_eq!(run.code, 0, "stderr: {}", run.stderr);
     assert!(!run.stderr.contains("unused binding"), "{}", run.stderr);
 }
+
+#[test]
+fn parameter_tuple_destructuring_works() {
+    let run = run_file(
+        "parameter-tuples",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn add((a, b): (Int, Int)) -> Int:\n\
+         \x20   return a + b\n\
+         \n\
+         fn nested((a, (b, c)): (Int, (Str, Bool))) -> Str:\n\
+         \x20   if c:\n\
+         \x20       return b + str(a)\n\
+         \x20   return b\n\
+         \n\
+         fn one((x,): (Int,)) -> Int:\n\
+         \x20   return x\n\
+         \n\
+         fn ignore(_: Int, (_, value): (Int, Str)) -> Str:\n\
+         \x20   return value\n\
+         \n\
+         fn dynamic((a, b)):\n\
+         \x20   return str(a) + b\n\
+         \n\
+         fn pair_point((p, n): (Point, Int)) -> Int:\n\
+         \x20   return p.x + p.y + n\n\
+         \n\
+         fn recursive((n, acc): (Int, Int)) -> Int:\n\
+         \x20   if n == 0:\n\
+         \x20       return acc\n\
+         \x20   return recursive((n - 1, acc + n))\n\
+         \n\
+         fn main():\n\
+         \x20   print(add((2, 3)))\n\
+         \x20   print(nested((1, (\"x\", true))))\n\
+         \x20   print(nested((2, (\"y\", false))))\n\
+         \x20   print(one((9,)))\n\
+         \x20   print(ignore(0, (1, \"ok\")))\n\
+         \x20   print(dynamic((4, \"!\")))\n\
+         \x20   print(pair_point((Point(1, 2), 3)))\n\
+         \x20   print(recursive((5, 0)))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "5\nx1\ny\n9\nok\n4!\n6\n15\n");
+}
+
+#[test]
+fn parameter_tuple_static_errors_are_rejected() {
+    for (name, source, code, message) in [
+        (
+            "parameter-tuple-arity",
+            "fn f((a, b): (Int, Int, Int)) -> Int:\n    return a\n",
+            "E0301",
+            "parameter pattern has 2 element(s), but the parameter has type `(Int, Int, Int)`",
+        ),
+        (
+            "parameter-tuple-nontuple",
+            "fn f((a, b): Int) -> Int:\n    return a\n",
+            "E0301",
+            "cannot destructure a parameter of type `Int`",
+        ),
+        (
+            "parameter-tuple-duplicate",
+            "fn f((a, a): (Int, Int)) -> Int:\n    return a\n",
+            "E0202",
+            "duplicate parameter `a`",
+        ),
+        (
+            "parameter-tuple-cross-duplicate",
+            "fn f((a, b): (Int, Int), a: Int) -> Int:\n    return a\n",
+            "E0202",
+            "duplicate parameter `a`",
+        ),
+        (
+            "parameter-tuple-builtin",
+            "fn f((print, b): (Int, Int)) -> Int:\n    return b\n",
+            "E0202",
+            "cannot shadow built-in function `print`",
+        ),
+        (
+            "parameter-tuple-main",
+            "fn main((a, b): (Int, Int)):\n    print(a)\n",
+            "E0308",
+            "`main` must not take parameters",
+        ),
+        (
+            "parameter-tuple-immutable",
+            "fn f((a, b): (Int, Int)) -> Int:\n    a = 1\n    return a\n",
+            "E0203",
+            "cannot assign to immutable binding `a`",
+        ),
+    ] {
+        let run = check_file(name, source);
+        assert_eq!(run.code, 1, "{name}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&format!("error[{code}]")),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn parameter_tuple_shapes_are_checked_at_runtime() {
+    let run = run_file(
+        "parameter-tuples-any",
+        "fn pair((a, b)):\n\
+         \x20   print(a, b)\n\
+         \n\
+         fn main():\n\
+         \x20   pair((1, 2))\n\
+         \x20   pair((3, 4, 5))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "1 2\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("expected a 2-element tuple"),
+        "{}",
+        run.stderr
+    );
+
+    let run = run_file(
+        "parameter-tuples-any-nontuple",
+        "fn pair((a, b)):\n\
+         \x20   print(a, b)\n\
+         \n\
+         fn main():\n\
+         \x20   pair(7)\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+}
+
+#[test]
+fn parameter_tuple_bindings_are_linted_individually() {
+    let run = lint_file(
+        "lint-parameter-tuples",
+        "fn f((used, unused): (Int, Int), (_, ignored): (Int, Int)) -> Int:\n\
+         \x20   return used\n\
+         \n\
+         fn main():\n\
+         \x20   print(f((1, 2), (3, 4)))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(
+        run.stderr.contains("unused parameter `unused`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("unused parameter `ignored`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("unused parameter `used`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("unused parameter `_`"),
+        "{}",
+        run.stderr
+    );
+}

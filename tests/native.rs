@@ -7272,3 +7272,109 @@ fn for_loop_over_dynamic_tuple_elements_is_rejected_with_e0401() {
     assert!(stderr.contains("error[E0401]"), "{stderr}");
     assert!(stderr.contains("Any"), "{stderr}");
 }
+
+#[test]
+fn parameter_tuple_destructuring_matches() {
+    assert_same(
+        "parameter-tuples",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn add((a, b): (Int, Int)) -> Int:\n\
+         \x20   return a + b\n\
+         \n\
+         fn nested((a, (b, c)): (Int, (Str, Bool))) -> Str:\n\
+         \x20   if c:\n\
+         \x20       return b + str(a)\n\
+         \x20   return b\n\
+         \n\
+         fn one((x,): (Int,)) -> Int:\n\
+         \x20   return x\n\
+         \n\
+         fn ignore(_: Int, (_, value): (Int, Str)) -> Str:\n\
+         \x20   return value\n\
+         \n\
+         fn pair_point((p, n): (Point, Int)) -> Int:\n\
+         \x20   return p.x + p.y + n\n\
+         \n\
+         fn recursive((n, acc): (Int, Int)) -> Int:\n\
+         \x20   if n == 0:\n\
+         \x20       return acc\n\
+         \x20   return recursive((n - 1, acc + n))\n\
+         \n\
+         fn main():\n\
+         \x20   print(add((2, 3)))\n\
+         \x20   print(nested((1, (\"x\", true))))\n\
+         \x20   print(nested((2, (\"y\", false))))\n\
+         \x20   print(one((9,)))\n\
+         \x20   print(ignore(0, (1, \"ok\")))\n\
+         \x20   print(pair_point((Point(1, 2), 3)))\n\
+         \x20   print(recursive((5, 0)))\n",
+    );
+}
+
+#[test]
+fn parameter_tuple_unit_element_and_evaluation_order_match() {
+    assert_same(
+        "parameter-tuples-unit-order",
+        "fn side() -> Unit:\n\
+         \x20   print(\"side\")\n\
+         \n\
+         fn mark(name: Str, value: Int) -> Int:\n\
+         \x20   print(name)\n\
+         \x20   return value\n\
+         \n\
+         fn take((u, n): (Unit, Int)) -> Int:\n\
+         \x20   return n\n\
+         \n\
+         fn sum((a, b): (Int, Int)) -> Int:\n\
+         \x20   return a + b\n\
+         \n\
+         fn main():\n\
+         \x20   print(take((side(), 7)))\n\
+         \x20   print(sum((mark(\"a\", 1), mark(\"b\", 2))))\n",
+    );
+}
+
+#[test]
+fn parameter_tuple_body_runtime_errors_match() {
+    let Some(engines) = run_engines(
+        "parameter-tuples-runtime-error",
+        "fn at((a, b): (Int, Int)) -> Int:\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   return xs[a + b]\n\
+         \n\
+         fn main():\n\
+         \x20   print(at((0, 1)))\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn parameter_tuple_with_any_type_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "parameter-tuples-any",
+        "fn pair((a, b)):\n\
+         \x20   print(a, b)\n\
+         \n\
+         fn main():\n\
+         \x20   pair((1, 2))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}

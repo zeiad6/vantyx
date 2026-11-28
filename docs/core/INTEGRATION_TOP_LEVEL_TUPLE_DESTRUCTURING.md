@@ -64,9 +64,9 @@ syntax and no new error code.
   allowed because it binds nothing.
 - `Any`-typed initializers, tuple elements of type `Any`, and `match` on `Any`
   remain rejected because the native backend has no `Any` representation.
-- Tuple destructuring in function parameters is not implemented. `for` binding
-  destructuring was implemented by T-146; see
-  `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
+- Tuple destructuring in function parameters was implemented by T-147; see
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`. `for` binding destructuring
+  was implemented by T-146; see `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
 - There is still no tuple mutation, tuple iteration, tuple spread, or named
   tuple fields.
 
@@ -161,8 +161,8 @@ coordinator should add, after applying the T-128 through T-144 proposals:
 - `AGENTS.md`: update the baseline test counts and the native support/rejection
   bullets the same way.
 - `ROADMAP.md` / `TASK_QUEUE.md`: mark top-level tuple destructuring complete
-  and leave tuple reclamation and tuple parameter destructuring as remaining
-  work (`for` bindings are complete after T-146).
+  and leave tuple reclamation as the remaining tuple item (`for` bindings are
+  complete after T-146 and parameter patterns after T-147).
 
 ## 8. Platform and performance
 
@@ -176,9 +176,9 @@ coordinator should add, after applying the T-128 through T-144 proposals:
 
 ## 9. Remaining work
 
-- Tuple destructuring in function parameters is not implemented in either
-  engine. `for` binding destructuring was implemented by T-146; see
-  `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
+- Tuple destructuring in function parameters was implemented by T-147; see
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`. `for` binding destructuring
+  was implemented by T-146; see `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
 - Tuple reclamation is part of the staged ADR-0056 work and is not attempted
   here.
 - Named `Unit` globals remain rejected; supporting them would require a

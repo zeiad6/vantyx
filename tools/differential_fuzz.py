@@ -13,11 +13,11 @@ string escapes/interpolation/UTF-8 builtins, numeric formatting and
 conversions, result-enum `?` propagation, runtime-error agreement, loop-heavy
 control flow with `break`/`continue`, match statements, map iteration, and
 guard side effects, global initialization order, recursive/cyclic display
-with structural map keys, and tuple construction, destructuring, display,
-equality, and nesting in structs, enums, lists, and maps. Every generated
-program is designed to run
-to completion or fail at the same point in both engines; a program that only
-prints its prefix before a runtime error has little differential value.
+with structural map keys, and tuple construction, destructuring, parameter
+patterns, display, equality, and nesting in structs, enums, lists, and maps.
+Every generated program is designed to run to completion or fail at the same
+point in both engines; a program that only prints its prefix before a runtime
+error has little differential value.
 
 The generator is deterministic for a given seed, so CI failures are
 reproducible:
@@ -1067,6 +1067,7 @@ def tuple_program(rng: random.Random) -> str:
     text = rng.choice(["alpha", "beta", "gamma"])
     flag = rng.choice(["true", "false"])
     index = rng.randrange(2)
+    steps = rng.randint(0, 5)
     return f"""struct PairBox:
     pair: (Int, Str)
     items: List[(Int, Int)]
@@ -1079,9 +1080,21 @@ fn make_pair(value: Int) -> (Int, Str):
     print("make", value)
     return (value, "{text}")
 
-fn sum_pair(pair: (Int, Int)) -> Int:
-    let (left, right) = pair
+fn sum_pair((left, right): (Int, Int)) -> Int:
     return left + right
+
+fn describe_param((value, (text, flag)): (Int, (Str, Bool))) -> Str:
+    if flag:
+        return text
+    return str(value)
+
+fn ignore_param(_: Int, (_, value): (Int, Str)) -> Str:
+    return value
+
+fn recurse_param((n, acc): (Int, Int)) -> Int:
+    if n <= 0:
+        return acc
+    return recurse_param((n - 1, acc + n))
 
 let (global_a, global_b) = ({a}, "{text}")
 var (global_c, _) = ({b}, 0)
@@ -1103,6 +1116,9 @@ fn main():
     print(make_pair({a + b}))
     print(make_pair({a - b}).1)
     print(sum_pair(({a}, {b})))
+    print(describe_param(({a}, ("{text}", {flag}))))
+    print(ignore_param(0, ({a}, "{text}")))
+    print(recurse_param(({steps}, 0)))
     var loop_total = 0
     for (left, right) in [(1, 2), ({a}, {b})]:
         loop_total = loop_total + left + right

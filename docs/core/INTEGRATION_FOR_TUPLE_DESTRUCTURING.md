@@ -56,8 +56,8 @@ statements. There is no new syntax, type, or error code.
 
 ## 3. Remaining `E0401` boundaries
 
-- Tuple destructuring in function parameters is not implemented in either
-  engine.
+- Tuple destructuring in function parameters was implemented by T-147; see
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`.
 - `Any`-typed tuple elements, tuple types containing `Any`, and `match` on
   `Any` remain rejected because the native backend has no `Any` representation.
 - There is still no tuple mutation, tuple iteration, tuple spread, or named
@@ -165,8 +165,8 @@ coordinator should add, after applying the T-128 through T-145 proposals:
 - `AGENTS.md`: update the baseline test counts and the native support/rejection
   bullets the same way.
 - `ROADMAP.md` / `TASK_QUEUE.md`: mark tuple destructuring in `for` bindings
-  complete and leave tuple parameter destructuring and tuple reclamation as
-  remaining work.
+  complete and leave tuple reclamation as the remaining tuple item (parameter
+  destructuring is completed by T-147).
 
 ## 8. Platform and performance
 
@@ -180,8 +180,8 @@ coordinator should add, after applying the T-128 through T-145 proposals:
 
 ## 9. Remaining work
 
-- Tuple destructuring in function parameters is not implemented in either
-  engine.
+- Tuple destructuring in function parameters was implemented by T-147; see
+  `INTEGRATION_PARAMETER_TUPLE_DESTRUCTURING.md`.
 - Tuple reclamation is part of the staged ADR-0056 work and is not attempted
   here.
 - Named `Unit` globals remain rejected; `Unit` tuple elements in loop bindings

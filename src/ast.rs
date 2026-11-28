@@ -56,8 +56,10 @@ pub struct FnDecl {
 
 #[derive(Debug, Clone)]
 pub struct Param {
-    pub name: String,
-    pub name_span: Span,
+    /// A plain name, `_`, or a tuple destructuring pattern. Each parameter is
+    /// still one positional argument; the pattern only binds names inside the
+    /// function body.
+    pub pattern: LetPattern,
     pub ty: Option<TypeExpr>,
     pub span: Span,
 }
@@ -335,6 +337,48 @@ impl LetPattern {
         match self {
             LetPattern::Name { name_span, .. } => *name_span,
             LetPattern::Wildcard { span } | LetPattern::Tuple { span, .. } => *span,
+        }
+    }
+
+    /// Every readable name bound by this pattern, in source order.
+    pub fn names(&self) -> Vec<(&str, Span)> {
+        let mut names = Vec::new();
+        self.collect_names(&mut names);
+        names
+    }
+
+    fn collect_names<'a>(&'a self, names: &mut Vec<(&'a str, Span)>) {
+        match self {
+            LetPattern::Name { name, name_span } => names.push((name, *name_span)),
+            LetPattern::Wildcard { .. } => {}
+            LetPattern::Tuple { elements, .. } => {
+                for element in elements {
+                    element.collect_names(names);
+                }
+            }
+        }
+    }
+
+    /// A source-shaped label for diagnostics. A one-element tuple keeps its
+    /// trailing comma so the label is not mistaken for a parenthesized name.
+    pub fn label(&self) -> String {
+        match self {
+            LetPattern::Name { name, .. } => name.clone(),
+            LetPattern::Wildcard { .. } => "_".to_string(),
+            LetPattern::Tuple { elements, .. } => {
+                let mut text = String::from("(");
+                for (index, element) in elements.iter().enumerate() {
+                    if index > 0 {
+                        text.push_str(", ");
+                    }
+                    text.push_str(&element.label());
+                }
+                if elements.len() == 1 {
+                    text.push(',');
+                }
+                text.push(')');
+                text
+            }
         }
     }
 }

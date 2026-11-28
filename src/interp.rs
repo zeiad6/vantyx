@@ -2003,14 +2003,22 @@ impl<'a> Interpreter<'a> {
         sig: &FnSig,
         args: Vec<Value>,
     ) -> Result<Value, RuntimeError> {
-        for (param, value) in sig.params.iter().zip(args) {
+        for ((decl_param, param), value) in body.params.iter().zip(sig.params.iter()).zip(args) {
             self.validate(
                 &value,
                 &param.ty,
                 param.span,
                 &format!(" for parameter `{}`", param.name),
             )?;
-            self.bind(&param.name, value, false, param.ty.clone(), param.span)?;
+            if let LetPattern::Name { name, .. } = &decl_param.pattern {
+                self.bind(name, value, false, param.ty.clone(), param.span)?;
+            } else {
+                let mut bindings = Vec::new();
+                self.collect_let_bindings(&decl_param.pattern, &value, &param.ty, &mut bindings)?;
+                for (name, value, ty, span) in bindings {
+                    self.bind(&name, value, false, ty, span)?;
+                }
+            }
         }
         let flow = self.exec_stmts(&body.body.stmts)?;
         let value = match flow {

@@ -1,9 +1,9 @@
 # ADR-0059: Structural tuple types, destructuring, and tuple patterns
 
-- Status: Accepted; interpreter and native backend Stage 1 through Stage 4
+- Status: Accepted; interpreter and native backend Stage 1 through Stage 5
   implemented. Native supports tuple types, literals, field access, local and
-  top-level `let`/`var` destructuring, `for` binding destructuring, tuple
-  patterns, display, equality, and nesting.
+  top-level `let`/`var` destructuring, parameter destructuring, `for` binding
+  destructuring, tuple patterns, display, equality, and nesting.
 - Date: 2026-11-28
 - Related: ADR-0003 (gradual typing), ADR-0019 (nested patterns), ADR-0037
   (lints), ADR-0057 (container element contracts)
@@ -147,6 +147,21 @@ destructuring statements at the start of the body. A plain name takes the
 original single-variable path, so existing native output is unchanged. Loop
 bindings remain immutable, and `for _ in ...` binds nothing.
 
+Stage 5 (T-147) accepts the same `LetPattern` grammar in function parameters.
+A parameter is still one positional argument of its annotated type; the
+pattern only changes the names bound inside the callee. The checker walks every
+pattern name for builtin-shadow and duplicate checks, then declares each name
+with its element type. An annotated non-tuple parameter or an arity mismatch is
+`E0301`; an unannotated parameter has type `Any` and is shape-checked at
+runtime with `R0005` before any name is bound. Bound names are immutable and
+are reported individually by `L0004` when unread. Function calls remain
+positional, so a destructured parameter has no named-argument form. The
+interpreter validates the argument once and reuses `collect_let_bindings`. The
+native backend keeps the single C parameter under a hidden local name and
+prepends the existing ordered field reads at function entry; a plain-name
+parameter keeps its original C name, so the ABI and existing output are
+unchanged. `main` still takes no parameters.
+
 ## Alternatives considered
 
 1. **Nominal record syntax without declarations**, e.g. `{a: 1, b: 2}`. This
@@ -174,11 +189,11 @@ bindings remain immutable, and `for _ in ...` binds nothing.
   equality, conformance, and lint traversal. Every exhaustive match over `Type`
   must handle `Tuple`; the compiler enforces this, which is why the change is
   larger than the syntax suggests.
-- Tuple programs now build natively for the Stage 1 through Stage 4 subsets,
-  including tuple patterns, top-level destructuring, and `for` binding
-  destructuring. A named `Unit` file-scope binding remains a visible `E0401`
-  boundary shared with ordinary globals, documented in the specification and
-  covered by tests rather than silently compiled.
+- Tuple programs now build natively for the Stage 1 through Stage 5 subsets,
+  including tuple patterns, top-level destructuring, parameter destructuring,
+  and `for` binding destructuring. A named `Unit` file-scope binding remains a
+  visible `E0401` boundary shared with ordinary globals, documented in the
+  specification and covered by tests rather than silently compiled.
 - The lexer change (digits after `.` lex as an integer) is observable only in
   expressions that previously failed to lex or parsed as floats. `1.5` and
   `1.0` still lex as floats because the dot is followed by a digit at the start
@@ -186,7 +201,9 @@ bindings remain immutable, and `for _ in ...` binds nothing.
   expression.
 - No reclamation change: interpreter tuple values use `Value::Tuple`, and native
   tuple values are heap-allocated aggregates that are intentionally leaked like
-  other native aggregates. No new reclamation path is introduced.
+  other native aggregates. A destructured parameter reuses the argument's
+  existing tuple value and only reads its fields; no new allocation, copy, or
+  ownership transfer is introduced. No new reclamation path is introduced.
 
 ## Reversibility
 
@@ -196,8 +213,7 @@ and checker paths are additive. Keeping the syntax while changing representation
 
 ## Reconsideration criteria
 
-Revisit if tuple mutation, named tuple fields, or tuple destructuring in
-function parameters becomes a common request; if native `Unit` global bindings
-become representable; or if generics make variadic tuples tractable.
-Any further native implementation must keep the interpreter as the oracle and
-extend the differential behavior tests.
+Revisit if tuple mutation, named tuple fields, or tuple reclamation becomes a
+common request; if native `Unit` global bindings become representable; or if
+generics make variadic tuples tractable. Any further native implementation must
+keep the interpreter as the oracle and extend the differential behavior tests.

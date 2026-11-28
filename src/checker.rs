@@ -20,6 +20,7 @@ fn literal_key(value: &LiteralPattern) -> String {
 enum PatternContext {
     Initializer,
     ForElement,
+    Parameter,
 }
 
 pub const BUILTINS: &[&str] = &[
@@ -105,7 +106,11 @@ fn is_builtin_type(name: &str) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct ParamSig {
+    /// A source-shaped label for diagnostics: the plain name, `_`, or a tuple
+    /// pattern such as `(a, b)`.
     pub name: String,
+    /// The binding shape applied to the argument inside the function body.
+    pub pattern: LetPattern,
     pub ty: Type,
     pub span: Span,
 }
@@ -607,19 +612,21 @@ impl<'a> Checker<'a> {
             let mut params = Vec::new();
             let mut seen = HashSet::new();
             for param in &decl.params {
-                if is_builtin(&param.name) {
-                    self.diagnostics.push(Diagnostic::error(
-                        "E0202",
-                        format!("cannot shadow built-in function `{}`", param.name),
-                        param.name_span,
-                    ));
-                }
-                if !seen.insert(param.name.clone()) {
-                    self.diagnostics.push(Diagnostic::error(
-                        "E0202",
-                        format!("duplicate parameter `{}`", param.name),
-                        param.name_span,
-                    ));
+                for (name, name_span) in param.pattern.names() {
+                    if is_builtin(name) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0202",
+                            format!("cannot shadow built-in function `{name}`"),
+                            name_span,
+                        ));
+                    }
+                    if !seen.insert(name.to_string()) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0202",
+                            format!("duplicate parameter `{name}`"),
+                            name_span,
+                        ));
+                    }
                 }
                 let ty = param
                     .ty
@@ -627,7 +634,8 @@ impl<'a> Checker<'a> {
                     .map(|t| self.resolve_type(t))
                     .unwrap_or(Type::Any);
                 params.push(ParamSig {
-                    name: param.name.clone(),
+                    name: param.pattern.label(),
+                    pattern: param.pattern.clone(),
                     ty,
                     span: param.span,
                 });
@@ -688,7 +696,12 @@ impl<'a> Checker<'a> {
         });
         self.scopes.push(HashMap::new());
         for (param, param_sig) in decl.params.iter().zip(sig.params.iter()) {
-            self.declare(&param.name, param_sig.ty.clone(), false, param.name_span);
+            self.check_let_pattern(
+                &param.pattern,
+                &param_sig.ty,
+                false,
+                PatternContext::Parameter,
+            );
         }
         self.check_stmts(&decl.body.stmts);
         self.scopes.pop();
@@ -826,6 +839,10 @@ impl<'a> Checker<'a> {
                             "binding pattern has {} element(s), but each iterated value has type `{ty}`",
                             elements.len()
                         ),
+                        PatternContext::Parameter => format!(
+                            "parameter pattern has {} element(s), but the parameter has type `{ty}`",
+                            elements.len()
+                        ),
                     };
                     self.diagnostics.push(
                         Diagnostic::error("E0301", message, *span)
@@ -849,6 +866,10 @@ impl<'a> Checker<'a> {
                         PatternContext::ForElement => (
                             format!("cannot destructure an iterated value of type `{other}`"),
                             "each iterated value must be a tuple of the same arity",
+                        ),
+                        PatternContext::Parameter => (
+                            format!("cannot destructure a parameter of type `{other}`"),
+                            "annotate the parameter with a tuple type of the same arity",
                         ),
                     };
                     self.diagnostics
