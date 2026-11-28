@@ -17,7 +17,11 @@ use super::provider::{
 use super::redact;
 use super::retry::retry_after_from_header;
 use super::sse::{SseEvent, SseParser};
-use super::stream::{CancellationToken, StreamEvent, ToolCallAssembler, ToolCallDelta};
+use super::stream::{
+    CancellationToken, MAX_TOOL_CALL_ARGUMENT_BYTES, MAX_TOOL_CALL_ARGUMENTS_TOTAL_BYTES,
+    MAX_TOOL_CALL_ID_BYTES, MAX_TOOL_CALL_NAME_BYTES, MAX_TOOL_CALLS_PER_RESPONSE, StreamEvent,
+    ToolCallAssembler, ToolCallDelta,
+};
 use super::tokens::{
     check_context_limit, estimate_embedding_tokens, estimate_request_tokens, estimate_tokens,
 };
@@ -268,18 +272,14 @@ impl<'a> ChatStreamState<'a> {
             self.model = model.to_string();
         }
         if let Some(usage) = value.get("usage").filter(|usage| !usage.is_null()) {
-            let prompt_tokens = usage
-                .get("prompt_tokens")
-                .and_then(Json::as_u64)
-                .unwrap_or(0);
-            let completion_tokens = usage
-                .get("completion_tokens")
-                .and_then(Json::as_u64)
-                .unwrap_or(0);
-            let total_tokens = usage
-                .get("total_tokens")
-                .and_then(Json::as_u64)
-                .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
+            let reported_prompt = usage.get("prompt_tokens").and_then(Json::as_u64);
+            let reported_completion = usage.get("completion_tokens").and_then(Json::as_u64);
+            let reported_total = usage.get("total_tokens").and_then(Json::as_u64);
+            check_reported_usage(reported_prompt, reported_completion, reported_total)?;
+            let prompt_tokens = reported_prompt.unwrap_or(0);
+            let completion_tokens = reported_completion.unwrap_or(0);
+            let total_tokens =
+                reported_total.unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
             self.usage = Some(Usage {
                 prompt_tokens,
                 completion_tokens,
@@ -414,22 +414,25 @@ impl Provider for OpenAiProvider {
             .get("message")
             .ok_or_else(|| AiError::new(AI_E_PROVIDER, "provider response is missing `message`"))?;
         let text = parse_content(message.get("content"));
-        let tool_calls = parse_tool_calls(message.get("tool_calls"));
-        let prompt_tokens = value
-            .get("usage")
+        let finish_reason =
+            FinishReason::from_wire(choice.get("finish_reason").and_then(Json::as_str));
+        let tool_calls = parse_tool_calls(message.get("tool_calls"), &finish_reason)?;
+        let reported = value.get("usage").filter(|usage| !usage.is_null());
+        let reported_prompt = reported
             .and_then(|usage| usage.get("prompt_tokens"))
-            .and_then(Json::as_u64)
-            .unwrap_or(prompt_estimate);
-        let completion_tokens = value
-            .get("usage")
+            .and_then(Json::as_u64);
+        let reported_completion = reported
             .and_then(|usage| usage.get("completion_tokens"))
-            .and_then(Json::as_u64)
-            .unwrap_or_else(|| estimate_tokens(&text) as u64);
-        let total_tokens = value
-            .get("usage")
+            .and_then(Json::as_u64);
+        let reported_total = reported
             .and_then(|usage| usage.get("total_tokens"))
-            .and_then(Json::as_u64)
-            .unwrap_or(prompt_tokens.saturating_add(completion_tokens));
+            .and_then(Json::as_u64);
+        check_reported_usage(reported_prompt, reported_completion, reported_total)?;
+        let prompt_tokens = reported_prompt.unwrap_or(prompt_estimate);
+        let completion_tokens =
+            reported_completion.unwrap_or_else(|| estimate_tokens(&text) as u64);
+        let total_tokens =
+            reported_total.unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
         budget.record_tokens(total_tokens)?;
 
         Ok(ChatResponse {
@@ -453,9 +456,7 @@ impl Provider for OpenAiProvider {
                 tool_call_id: None,
                 tool_calls,
             },
-            finish_reason: FinishReason::from_wire(
-                choice.get("finish_reason").and_then(Json::as_str),
-            ),
+            finish_reason,
             usage: Usage {
                 prompt_tokens,
                 completion_tokens,
@@ -766,16 +767,17 @@ impl Provider for OpenAiProvider {
             ));
         }
 
-        let prompt_tokens = value
+        let reported_prompt = value
             .get("usage")
             .and_then(|usage| usage.get("prompt_tokens"))
-            .and_then(Json::as_u64)
-            .unwrap_or(estimate);
-        let total_tokens = value
+            .and_then(Json::as_u64);
+        let reported_total = value
             .get("usage")
             .and_then(|usage| usage.get("total_tokens"))
-            .and_then(Json::as_u64)
-            .unwrap_or(prompt_tokens);
+            .and_then(Json::as_u64);
+        check_embedding_usage(reported_prompt, reported_total)?;
+        let prompt_tokens = reported_prompt.unwrap_or(estimate);
+        let total_tokens = reported_total.unwrap_or(prompt_tokens);
         let usage = EmbeddingUsage {
             prompt_tokens,
             total_tokens,
@@ -1037,35 +1039,191 @@ fn parse_content(value: Option<&Json>) -> String {
     }
 }
 
-fn parse_tool_calls(value: Option<&Json>) -> Vec<ToolCall> {
-    let Some(calls) = value.and_then(Json::as_array) else {
-        return Vec::new();
+/// Rejects provider-reported usage that is internally inconsistent. Only
+/// fields the provider actually reported are compared, so an omitted field
+/// falls back to a local estimate without producing a false mismatch.
+fn check_reported_usage(
+    prompt: Option<u64>,
+    completion: Option<u64>,
+    total: Option<u64>,
+) -> Result<(), AiError> {
+    let Some(total) = total else {
+        return Ok(());
     };
-    calls
-        .iter()
-        .enumerate()
-        .filter_map(|(index, call)| {
-            let function = call.get("function")?;
-            let name = function.get("name").and_then(Json::as_str)?;
-            let arguments = function
-                .get("arguments")
-                .map_or_else(String::new, |arguments| {
-                    arguments
-                        .as_str()
-                        .map_or_else(|| arguments.to_compact_string(), ToString::to_string)
-                });
-            let id = call
-                .get("id")
-                .and_then(Json::as_str)
-                .filter(|id| !id.is_empty())
-                .map_or_else(|| format!("call-{index}"), ToString::to_string);
-            Some(ToolCall {
-                id,
-                name: name.to_string(),
-                arguments,
-            })
-        })
-        .collect()
+    if let Some(prompt) = prompt
+        && total < prompt
+    {
+        return Err(inconsistent_usage(total, Some(prompt), completion));
+    }
+    if let Some(completion) = completion
+        && total < completion
+    {
+        return Err(inconsistent_usage(total, prompt, Some(completion)));
+    }
+    if let (Some(prompt), Some(completion)) = (prompt, completion)
+        && total < prompt.saturating_add(completion)
+    {
+        return Err(inconsistent_usage(total, Some(prompt), Some(completion)));
+    }
+    Ok(())
+}
+
+fn inconsistent_usage(total: u64, prompt: Option<u64>, completion: Option<u64>) -> AiError {
+    let mut reported = Vec::new();
+    if let Some(prompt) = prompt {
+        reported.push(format!("prompt_tokens {prompt}"));
+    }
+    if let Some(completion) = completion {
+        reported.push(format!("completion_tokens {completion}"));
+    }
+    AiError::new(
+        AI_E_PROVIDER,
+        format!(
+            "provider usage is inconsistent: total_tokens {total} is less than {}",
+            reported.join(" plus ")
+        ),
+    )
+}
+
+fn check_embedding_usage(prompt: Option<u64>, total: Option<u64>) -> Result<(), AiError> {
+    if let (Some(prompt), Some(total)) = (prompt, total)
+        && total < prompt
+    {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            format!(
+                "provider usage is inconsistent: total_tokens {total} is less than prompt_tokens {prompt}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Parses non-streamed tool calls. Malformed calls are a provider protocol
+/// error, never silently dropped: dropping one can execute an incomplete
+/// batch, and synthesizing ids can collide with real provider ids.
+fn parse_tool_calls(
+    value: Option<&Json>,
+    finish_reason: &FinishReason,
+) -> Result<Vec<ToolCall>, AiError> {
+    let calls: &[Json] = match value {
+        None | Some(Json::Null) => &[],
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| AiError::new(AI_E_PROVIDER, "provider `tool_calls` must be an array"))?,
+    };
+    if calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            format!(
+                "provider returned {} tool calls; the limit is {MAX_TOOL_CALLS_PER_RESPONSE}",
+                calls.len()
+            ),
+        ));
+    }
+    let mut parsed = Vec::with_capacity(calls.len());
+    let mut ids: Vec<&str> = Vec::with_capacity(calls.len());
+    let mut total_arguments = 0usize;
+    for (index, call) in calls.iter().enumerate() {
+        if call.as_object().is_none() {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} must be an object"),
+            ));
+        }
+        let function = call.get("function").ok_or_else(|| {
+            AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} is missing `function`"),
+            )
+        })?;
+        if function.as_object().is_none() {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} `function` must be an object"),
+            ));
+        }
+        let name = function
+            .get("name")
+            .and_then(Json::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| {
+                AiError::new(
+                    AI_E_PROVIDER,
+                    format!("provider tool call {index} is missing a non-empty name"),
+                )
+            })?;
+        if name.len() > MAX_TOOL_CALL_NAME_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} name exceeds {MAX_TOOL_CALL_NAME_BYTES} bytes"),
+            ));
+        }
+        let id = call
+            .get("id")
+            .and_then(Json::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| {
+                AiError::new(
+                    AI_E_PROVIDER,
+                    format!("provider tool call {index} is missing a non-empty id"),
+                )
+            })?;
+        if id.len() > MAX_TOOL_CALL_ID_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} id exceeds {MAX_TOOL_CALL_ID_BYTES} bytes"),
+            ));
+        }
+        if ids.contains(&id) {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} repeats an earlier id"),
+            ));
+        }
+        ids.push(id);
+        let arguments = match function.get("arguments") {
+            None | Some(Json::Null) => "{}".to_string(),
+            Some(Json::String(text)) if text.trim().is_empty() => "{}".to_string(),
+            Some(Json::String(text)) => text.clone(),
+            Some(other) => other.to_compact_string(),
+        };
+        if arguments.len() > MAX_TOOL_CALL_ARGUMENT_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!(
+                    "provider tool call {index} arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
+                ),
+            ));
+        }
+        total_arguments = total_arguments.saturating_add(arguments.len());
+        if total_arguments > MAX_TOOL_CALL_ARGUMENTS_TOTAL_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!(
+                    "provider tool-call arguments exceed the {MAX_TOOL_CALL_ARGUMENTS_TOTAL_BYTES} byte total limit"
+                ),
+            ));
+        }
+        json::parse(&arguments).map_err(|error| {
+            AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} has invalid JSON arguments: {error}"),
+            )
+        })?;
+        parsed.push(ToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments,
+        });
+    }
+    if parsed.is_empty() && *finish_reason == FinishReason::ToolCalls {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            "provider finished with `tool_calls` but returned no tool calls",
+        ));
+    }
+    Ok(parsed)
 }
 
 fn provider_detail(body: &str) -> String {
@@ -1608,6 +1766,140 @@ mod tests {
             r#"{"text":"a b"}"#
         );
         assert_eq!(response.finish_reason, FinishReason::ToolCalls);
+    }
+
+    fn tool_call_response_body(tool_calls: &str, finish_reason: &str, usage: &str) -> String {
+        format!(
+            r#"{{"model":"m","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":{tool_calls}}},"finish_reason":"{finish_reason}"}}],"usage":{usage}}}"#
+        )
+    }
+
+    fn chat_with_tool_calls(
+        tool_calls: &str,
+        finish_reason: &str,
+    ) -> Result<ChatResponse, AiError> {
+        let provider = make_provider(
+            200,
+            tool_call_response_body(
+                tool_calls,
+                finish_reason,
+                r#"{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}"#,
+            ),
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("count")]);
+        provider.chat(&request, &mut budget)
+    }
+
+    #[test]
+    fn rejects_malformed_tool_calls_instead_of_dropping_them() {
+        let cases = [
+            r#"[{"type":"function","function":{"name":"word_count","arguments":"{}"}}]"#,
+            r#"[{"id":"","function":{"name":"word_count","arguments":"{}"}}]"#,
+            r#"[{"id":"call-1","function":{"arguments":"{}"}}]"#,
+            r#"[{"id":"call-1","function":{"name":"","arguments":"{}"}}]"#,
+            r#"[{"id":"call-1","function":{"name":"a","arguments":"{}"}},{"id":"call-1","function":{"name":"b","arguments":"{}"}}]"#,
+            r#"[{"id":"call-1","function":{"name":"a","arguments":"{\"text\":"}}]"#,
+            r#"{}"#,
+        ];
+        for calls in cases {
+            let error = chat_with_tool_calls(calls, "tool_calls").unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER, "case: {calls}");
+        }
+    }
+
+    #[test]
+    fn rejects_finish_reason_without_tool_calls_and_oversized_batches() {
+        let error = chat_with_tool_calls("[]", "tool_calls").unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("returned no tool calls"));
+
+        let calls = (0..=MAX_TOOL_CALLS_PER_RESPONSE)
+            .map(|index| {
+                format!(
+                    r#"{{"id":"call-{index}","function":{{"name":"tool","arguments":"{{}}"}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let error = chat_with_tool_calls(&format!("[{calls}]"), "tool_calls").unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("the limit is"));
+    }
+
+    #[test]
+    fn normalizes_omitted_tool_arguments_to_an_empty_object() {
+        let response = chat_with_tool_calls(
+            r#"[{"id":"call-1","function":{"name":"no_args"}},{"id":"call-2","function":{"name":"object_args","arguments":{"n":1}}}]"#,
+            "tool_calls",
+        )
+        .unwrap();
+        assert_eq!(response.message.tool_calls[0].arguments, "{}");
+        assert_eq!(response.message.tool_calls[1].arguments, r#"{"n":1}"#);
+    }
+
+    #[test]
+    fn rejects_inconsistent_provider_usage() {
+        for usage in [
+            r#"{"prompt_tokens":4,"completion_tokens":3,"total_tokens":5}"#,
+            r#"{"prompt_tokens":5,"completion_tokens":3,"total_tokens":4}"#,
+            r#"{"prompt_tokens":4,"completion_tokens":5,"total_tokens":4}"#,
+        ] {
+            let provider = make_provider(
+                200,
+                format!(
+                    r#"{{"model":"m","choices":[{{"message":{{"role":"assistant","content":"hi"}},"finish_reason":"stop"}}],"usage":{usage}}}"#
+                ),
+            );
+            let mut budget = Budget::default();
+            let request = ChatRequest::new("m", vec![Message::user("hi")]);
+            let error = provider.chat(&request, &mut budget).unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER, "usage: {usage}");
+            assert_eq!(budget.used_tokens(), 0);
+        }
+
+        let provider = make_provider(
+            200,
+            r#"{"model":"m","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":20}}"#
+                .to_string(),
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let response = provider.chat(&request, &mut budget).unwrap();
+        assert_eq!(response.usage.total_tokens, 20);
+        assert_eq!(budget.used_tokens(), 20);
+    }
+
+    #[test]
+    fn rejects_inconsistent_streamed_usage() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(r#"{"choices":[{"delta":{"content":"hi"},"finish_reason":null}]}"#),
+                sse(
+                    r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":12}}"#,
+                ),
+                sse("[DONE]"),
+            ],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let error = provider
+            .chat_stream(&request, &mut budget, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert_eq!(budget.used_tokens(), 0);
+    }
+
+    #[test]
+    fn rejects_inconsistent_embedding_usage() {
+        let body = r#"{"model":"embed-demo","data":[{"index":0,"embedding":[1.0,0.0]}],"usage":{"prompt_tokens":10,"total_tokens":5}}"#;
+        let provider = make_provider(200, body.to_string());
+        let mut budget = Budget::default();
+        let request = EmbeddingRequest::new("embed-demo", vec!["hello".into()]);
+        let error = provider.embed(&request, &mut budget).unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert_eq!(budget.used_tokens(), 0);
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub const AI_E_BUDGET: &str = "AI_E_BUDGET";
 pub const AI_E_CAPABILITY: &str = "AI_E_CAPABILITY";
 pub const AI_E_STEPS: &str = "AI_E_STEPS";
 pub const AI_E_PROVIDER: &str = "AI_E_PROVIDER";
+pub const AI_E_LOOP: &str = "AI_E_LOOP";
 pub const AI_E_RESPONSE_TOO_LARGE: &str = "AI_E_RESPONSE_TOO_LARGE";
 pub const AI_E_CANCELLED: &str = "AI_E_CANCELLED";
 pub const AI_E_IO: &str = "AI_E_IO";

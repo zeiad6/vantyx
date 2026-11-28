@@ -25,6 +25,14 @@ pub const MAX_STREAM_TOOL_ARGUMENTS_TOTAL_BYTES: usize = 256 * 1024;
 /// Maximum number of tool-call delta frames in one streamed response.
 pub const MAX_STREAM_TOOL_DELTAS: usize = 4096;
 
+/// Limits shared by streamed and non-streamed tool-call parsing. They are
+/// aliases so the two paths cannot silently accept different sizes.
+pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = MAX_STREAM_TOOL_CALLS;
+pub const MAX_TOOL_CALL_ID_BYTES: usize = MAX_STREAM_TOOL_ID_BYTES;
+pub const MAX_TOOL_CALL_NAME_BYTES: usize = MAX_STREAM_TOOL_NAME_BYTES;
+pub const MAX_TOOL_CALL_ARGUMENT_BYTES: usize = MAX_STREAM_TOOL_ARGUMENT_BYTES;
+pub const MAX_TOOL_CALL_ARGUMENTS_TOTAL_BYTES: usize = MAX_STREAM_TOOL_ARGUMENTS_TOTAL_BYTES;
+
 /// One provider-neutral streaming event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
