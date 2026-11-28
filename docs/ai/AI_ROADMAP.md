@@ -48,7 +48,8 @@ Implemented in `src/ai/`:
 - [x] Provider trait, request/response types, capabilities, stable errors.
 - [x] Mock and echo providers with deterministic responses and failure injection.
 - [x] Token estimate and deterministic budget.
-- [x] Embedding vector math, normalization, cosine/dot.
+- [x] Embedding vector math, normalization, cosine/dot with `f64`
+      accumulation so large finite values cannot overflow into NaN scores.
 - [x] In-memory vector index.
 - [x] BM25 lexical retrieval.
 - [x] JSON Schema subset validation.
@@ -288,7 +289,7 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
-Verification (2026-11-28): the full suite passed with 923 tests (533 library
+Verification (2026-11-28): the full suite passed with 924 tests (534 library
 unit + 16 CLI unit + 63 AI integration + 145 end-to-end + 166 native), with
 `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
 clean. The new guardrails and provider validation were exercised offline with
