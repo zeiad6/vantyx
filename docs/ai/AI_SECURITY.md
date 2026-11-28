@@ -75,8 +75,16 @@ privilege, and honest documentation of residual risk.
   Model files are never executed or extracted.
 - Tool capabilities are explicit and deny by default; path tools canonicalize
   roots and reject traversal; no write, shell, or network tool ships yet.
-- Agent loops enforce step, tool, token, and wall-clock budgets and observe a
-  cancellation flag.
+- Provider responses are validated before use: non-streamed tool calls require
+  unique non-empty ids and names, bounded sizes, and valid JSON arguments, and
+  a `tool_calls` finish reason without calls is an error; reported usage may not
+  understate `prompt_tokens + completion_tokens`. The agent validates every
+  provider batch again before executing any tool.
+- Agent loops enforce step, tool, token, and wall-clock budgets, observe a
+  cancellation flag, stop after a configurable number of identical consecutive
+  tool batches with `AI_E_LOOP`, and replace a tool result above 256 KiB with
+  an explicit `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
+  conversation context.
 - Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
   before use, written atomically with mode `0600` on Unix, and accepted for
   resume only when the provider, model, and system prompt match. They contain
@@ -123,8 +131,8 @@ privilege, and honest documentation of residual risk.
 | T-AI-05 | Shell execution | Model runs `rm -rf` | Shell tool disabled by default; explicit capability and approval; no shell interpolation | An approved shell is powerful by design |
 | T-AI-06 | Secret leakage | API key appears in logs or errors | Env/keyring only, redaction, no payload logging by default, error sanitization | Process inspection by the same user |
 | T-AI-07 | Data exfiltration via prompts | Secrets pasted into a cloud prompt | Local-first default, explicit provider choice, payload preview, no automatic context upload | User can still choose to send data |
-| T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, bounded provider retries (max 8) | A long but bounded run can still cost money |
-| T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, concurrency limit, backpressure | Local model may still consume host memory |
+| T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, repeated-batch detection (`AI_E_LOOP`), bounded provider retries (max 8) | A long but bounded run can still cost money |
+| T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, tool-result cap (256 KiB), concurrency limit, backpressure | Local model may still consume host memory |
 | T-AI-10 | Malicious model file | Crafted GGUF exploits the loader | No automatic download; checksum/size; trusted source; never execute model files as code | A loader bug remains possible |
 | T-AI-11 | Tool-result manipulation | Retrieved text claims a successful action | Tool results are data; state changes only through validated tools; log the call and result | Model may misreport what happened |
 | T-AI-12 | Privilege escalation | Tool spawns a process with broader rights | No inherited capabilities; process sandbox future; deny by default | Host process rights are the ceiling |

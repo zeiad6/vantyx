@@ -61,9 +61,9 @@ Rust API while language-level integration remains blocked.
 | `ai/provider.rs` | Typed chat and embedding requests/responses, roles, content parts, bounded request validation, usage, capabilities, errors, default `embed` | Pretend all providers support all fields |
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
-| `ai/openai.rs` | OpenAI-compatible request/response mapping | Log secrets or prompts by default |
-| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl) | Follow arbitrary redirects or exceed limits |
-| `ai/sse.rs` | Incremental server-sent-events parser | Buffer without bound |
+| `ai/openai.rs` | OpenAI-compatible request/response mapping, strict non-streamed tool-call and usage validation | Log secrets or prompts by default, or silently drop malformed calls |
+| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl), per-request timeout clamp, HTTPS status/header parsing, 1xx and proxy CONNECT skipping | Follow arbitrary redirects or exceed limits |
+| `ai/sse.rs` | Incremental server-sent-events parser with per-event and per-line size limits | Buffer without bound |
 | `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
 | `ai/model.rs` | Bounded GGUF/Safetensors header inspection, Safetensors shard-index aggregation, tensor-range validation, streaming SHA-256 | Load weights, execute model code, or download anything |
@@ -75,7 +75,7 @@ Rust API while language-level integration remains blocked.
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, exact-text result deduplication, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
 | `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
-| `ai/agent.rs` | Bounded plan/act loop, cancellation, checkpoint persistence and resume | Run without step/token/time limits |
+| `ai/agent.rs` | Bounded plan/act loop, cancellation, provider-batch validation, repeated-batch detection, tool-result cap, checkpoint persistence and resume | Run without step/token/time limits |
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
 | `ai/metrics.rs` | Opt-in JSONL metrics, redaction | Capture prompts by default |
 | `ai/retry.rs` | Provider-neutral bounded retries, `Retry-After`, streaming safety | Retry non-retryable errors or after emitted events |
@@ -546,9 +546,16 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   output type, and required capabilities.
 - The model receives only the tools in the current policy.
 - Tool arguments are validated before execution.
-- Tool results are untrusted text and are labelled as such.
+- Tool results are untrusted text and are labelled as such. A compact result
+  above 256 KiB is replaced with an explicit `AI_E_RESPONSE_TOO_LARGE` error so
+  a single tool cannot exhaust the conversation context.
+- Every provider response is validated before any tool executes: assistant
+  role, unique non-empty tool-call ids, non-empty names, bounded
+  id/name/argument sizes, and finish-reason consistency.
 - The agent loop enforces max steps, max tool calls, token budget, wall-clock
-  deadline, and cancellation. Cancellation is cooperative: the flag is checked
+  deadline, and cancellation. It also stops with `AI_E_LOOP` after
+  `AgentConfig::max_repeated_tool_batches` identical consecutive batches
+  (default 3; zero disables detection). Cancellation is cooperative: the flag is checked
   before each step and each tool, and a streaming run shares the flag with the
   provider so an in-flight response can be abandoned. A cancelled run returns
   `AI_E_CANCELLED` without executing another tool.
@@ -603,6 +610,9 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 | Budget exhausted | `AI_E_BUDGET` naming the limit; retries stop |
 | Tool denied | `AI_E_CAPABILITY` naming the missing capability |
 | Agent step limit | `AI_E_STEPS` with partial state |
+| Repeated agent tool batch | `AI_E_LOOP` after `max_repeated_tool_batches` identical consecutive batches |
+| Oversized tool result | `AI_E_RESPONSE_TOO_LARGE`; the result is replaced by an error message before entering the conversation |
+| Inconsistent provider usage | `AI_E_PROVIDER` when `total_tokens` understates reported prompt and completion tokens |
 | Checkpoint mismatch | `AI_E_INVALID_REQUEST` naming the provider, model, or prompt mismatch |
 | Checkpoint I/O or format | `AI_E_IO` for filesystem failures; `AI_E_JSON` or `AI_E_INVALID_REQUEST` for malformed or oversized state |
 | Stream cancelled | `AI_E_CANCELLED`; not retried, no further tools execute |

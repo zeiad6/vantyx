@@ -2,8 +2,8 @@
 
 Status: AI-0 and AI-1 complete; AI-2 compatible adapters implemented and the
 cloud path verified live on 2026-11-24, with bounded provider retries,
-metadata-only agent traces, and checkpoint persistence/resume added on
-2026-11-28; local-model evidence remains
+strict provider response validation, metadata-only agent traces, and
+checkpoint persistence/resume added on 2026-11-28; local-model evidence remains
 blocked; AI-3 structured extraction, streamed text chat, cancellable streams,
 and bounded streamed tool-call assembly complete, with opt-in streamed agent
 turns (an interactive CLI cancellation keybinding is open; cloud live evidence
@@ -71,6 +71,15 @@ run end-to-end; security tests cover denied capabilities and redaction.
 
 - [x] OpenAI-compatible adapter (chat, model list, usage; streaming text via
       AI-3).
+- [x] Provider response validation: non-streamed tool calls require unique
+      non-empty ids and names, valid JSON arguments, bounded id/name/argument
+      sizes, and at least one call when `finish_reason` is `tool_calls`;
+      malformed calls are a provider error instead of being silently dropped or
+      given synthesized ids. Reported usage must not understate
+      `prompt_tokens + completion_tokens`, for chat, streamed chat, and
+      embeddings. Per-request timeouts can only shorten the transport limit,
+      and HTTPS responses preserve status, headers, interim 1xx blocks, proxy
+      CONNECT preambles, and `Retry-After`.
 - [x] llama.cpp/LM Studio and Ollama compatibility through the same
       OpenAI-compatible endpoint path.
 - [x] Explicit `--allow-network`; loopback default.
@@ -247,6 +256,11 @@ been evaluated for answer quality on a licensed corpus.
 - [x] Capability policy, path roots, host allowlists.
 - [x] Approval policy for write, shell, and network capabilities.
 - [x] Agent loop, cancellation flag, and step/tool/token/time limits.
+- [x] Agent execution guardrails: provider tool calls are validated before any
+      tool runs, repeated identical tool batches stop with `AI_E_LOOP` after
+      `AgentConfig::max_repeated_tool_batches`, and a tool result above 256 KiB
+      is replaced by an explicit `AI_E_RESPONSE_TOO_LARGE` error instead of
+      entering the conversation.
 - [x] Optional streamed agent turns: `AgentConfig::stream` uses the
       cancellable provider event API, `Agent::run_with_events` forwards events,
       and the loop executes only fully assembled calls. Cancellation before or
@@ -273,6 +287,11 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
+Verification (2026-11-28): the full suite passed with 921 tests (531 library
+unit + 16 CLI unit + 63 AI integration + 145 end-to-end + 166 native), with
+`cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
+clean. The new guardrails and provider validation were exercised offline with
+scripted and loopback fixtures; no local model is installed.
 
 ## Phase AI-6 — Multimodal
 

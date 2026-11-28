@@ -133,6 +133,8 @@ does not serialize tool implementations, credentials, or provider configuration.
   the provider.
 - There is no encryption, multi-agent state, cross-process locking, state
   migration beyond version rejection, or automatic cleanup.
+- Repeated-tool-batch detection is in-memory only; a resumed run starts the
+  counter fresh, so step and tool-call limits remain the hard bound.
 - The trace in a checkpoint remains metadata-only, but the message history
   contains prompts, tool arguments, tool results, and content-part URLs.
 
