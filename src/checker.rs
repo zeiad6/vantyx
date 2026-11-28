@@ -20,6 +20,7 @@ pub const BUILTINS: &[&str] = &[
     "range",
     "push",
     "insert",
+    "swap",
     "extend",
     "pop",
     "remove_at",
@@ -2915,6 +2916,34 @@ impl<'a> Checker<'a> {
                 if let Some(element_ty) = &element_ty {
                     self.expect(&value_ty, element_ty, args[2].span, " for `insert`");
                 }
+                Type::Unit
+            }
+            "swap" => {
+                if !arity(self, 3, 3) {
+                    return Type::Unit;
+                }
+                let list_ty = arg_ty(self, 0, None);
+                if !matches!(&list_ty, Type::List(_) | Type::Any) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0301",
+                        format!("`swap` expects a List as its first argument, found `{list_ty}`"),
+                        args[0].span,
+                    ));
+                }
+                let first_ty = arg_ty(self, 1, Some(&Type::Int));
+                self.expect(
+                    &first_ty,
+                    &Type::Int,
+                    args[1].span,
+                    " as the first index for `swap`",
+                );
+                let second_ty = arg_ty(self, 2, Some(&Type::Int));
+                self.expect(
+                    &second_ty,
+                    &Type::Int,
+                    args[2].span,
+                    " as the second index for `swap`",
+                );
                 Type::Unit
             }
             "extend" => {

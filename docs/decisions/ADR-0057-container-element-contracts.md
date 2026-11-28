@@ -150,3 +150,11 @@ contracts.
 element contract before mutating, so a wrong-typed value through a dynamic
 alias raises `R0005` and leaves the destination unchanged. The check does not
 strengthen the contract: the destination keeps the contract it already had.
+
+## Update (T-139, 2026-11-28)
+
+`swap(list, first, second)` exchanges two elements inside one list. Every
+element was already validated against the list's contract, so the operation
+cannot introduce a wrong-typed value, does not strengthen or weaken the
+contract, and needs no runtime contract check. A failed bounds check leaves the
+list unchanged.

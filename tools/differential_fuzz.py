@@ -249,6 +249,10 @@ fn main():
     print(xs)
     print(index_of(xs, {values[-1]}))
     print(index_of(xs, 99))
+    swap(xs, 0, len(xs) - 1)
+    print(xs)
+    swap(xs, 1, len(xs) - 2)
+    print(xs)
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))
@@ -983,6 +987,8 @@ def error_program(rng: random.Random) -> str:
         '    print(int("1_0"))',
         '    print(int("9223372036854775808"))',
         "    let empty: List[Int] = []\n    print(pop(empty))",
+        "    swap(xs, 9, 0)",
+        "    swap(xs, 0, -1)",
         "    assert(false)",
         "    print(type(assert(false)))",
         "    print(bool(bool_side_int()))",

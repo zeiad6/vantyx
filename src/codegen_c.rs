@@ -2213,6 +2213,17 @@ impl<'a> Emitter<'a> {
                     "({{ VantyxList* {list_name} = {list_text}; int64_t {index_name} = {index_text}; {ctype} {value_name} = {value_text}; vantyx_list_insert_raw({list_name}, {index_name}, &{value_name}, {line}, {column}); (vantyx_unit)0; }})"
                 )
             }
+            "swap" => {
+                let list_text = self.expr(&args[0]);
+                let first_text = self.expr(&args[1]);
+                let second_text = self.expr(&args[2]);
+                let list_name = self.fresh("list");
+                let first_name = self.fresh("first");
+                let second_name = self.fresh("second");
+                format!(
+                    "({{ VantyxList* {list_name} = {list_text}; int64_t {first_name} = {first_text}; int64_t {second_name} = {second_text}; vantyx_list_swap_raw({list_name}, {first_name}, {second_name}, {line}, {column}); (vantyx_unit)0; }})"
+                )
+            }
             "extend" => {
                 let list_text = self.expr(&args[0]);
                 let source_text = self.expr(&args[1]);
@@ -3979,6 +3990,35 @@ static void vantyx_list_remove_at_raw(VantyxList* list, int64_t index, void* out
             base + (index + 1) * list->elem_size,
             (size_t)(list->len - index - 1) * (size_t)list->elem_size);
     list->len--;
+}
+
+/* Swap two elements after checking both indexes in argument order. The
+   byte-wise exchange uses no temporary allocation and works for any element
+   size; equal indexes are a no-op. */
+static void vantyx_list_swap_raw(VantyxList* list, int64_t first, int64_t second,
+                                 int line, int column) {
+    if (first < 0 || first >= list->len) {
+        char message[192];
+        snprintf(message, sizeof message,
+                 "index %" PRId64 " is out of bounds for a list of length %" PRId64,
+                 first, list->len);
+        vantyx_rt_error("R0003", message, line, column);
+    }
+    if (second < 0 || second >= list->len) {
+        char message[192];
+        snprintf(message, sizeof message,
+                 "index %" PRId64 " is out of bounds for a list of length %" PRId64,
+                 second, list->len);
+        vantyx_rt_error("R0003", message, line, column);
+    }
+    if (first == second) return;
+    char* left = (char*)list->items + first * list->elem_size;
+    char* right = (char*)list->items + second * list->elem_size;
+    for (int64_t offset = 0; offset < list->elem_size; offset++) {
+        char temporary = left[offset];
+        left[offset] = right[offset];
+        right[offset] = temporary;
+    }
 }
 
 /* Append every element of `source` to `list`. The source length is captured

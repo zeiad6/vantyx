@@ -3573,6 +3573,226 @@ fn list_index_of_dynamic_values_work_or_fail_at_runtime() {
 }
 
 #[test]
+fn swap_reorders_elements_in_place() {
+    let run = run_file(
+        "swap-boundaries",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   swap(xs, 0, 3)\n\
+         \x20   print(xs)\n\
+         \x20   swap(xs, 1, 1)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   swap(alias, 0, 2)\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"c\"]\n\
+         \x20   swap(words, 0, 2)\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1], [2], [3]]\n\
+         \x20   swap(nested, 0, 1)\n\
+         \x20   print(nested)\n\
+         \x20   let ps = [Point(1, 1), Point(2, 2), Point(3, 3)]\n\
+         \x20   swap(ps, 0, 2)\n\
+         \x20   print(ps)\n\
+         \x20   let single: List[Int] = [7]\n\
+         \x20   swap(single, 0, 0)\n\
+         \x20   print(single)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[4, 2, 3, 1]\n\
+         [4, 2, 3, 1]\n\
+         [3, 2, 4, 1]\n\
+         [\"c\", \"b\", \"a\"]\n\
+         [[2], [1], [3]]\n\
+         [Point(x=3, y=3), Point(x=2, y=2), Point(x=1, y=1)]\n\
+         [7]\n"
+    );
+}
+
+#[test]
+fn swap_rejects_static_errors() {
+    let run = check_file(
+        "swap-static",
+        "fn main():\n\
+         \x20   swap(1, 0, 0)\n\
+         \x20   swap([1], \"a\", 0)\n\
+         \x20   swap([1], 0, \"b\")\n\
+         \x20   swap([1], 0)\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("`swap` expects a List as its first argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the first index for `swap`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the second index for `swap`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn swap_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "swap-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2, 3]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   swap(alias, 0, 2)\n\
+         \x20   print(xs)\n\
+         \x20   swap(xs, echo(0), echo(1))\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[3, 2, 1]\n[2, 3, 1]\n");
+
+    let bad_target = run_file(
+        "swap-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   swap(bad, 0, 0)\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `swap`"),
+        "{}",
+        bad_target.stderr
+    );
+
+    let bad_first = run_file(
+        "swap-dynamic-bad-first",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, echo(\"x\"), 0)\n",
+    );
+    assert_eq!(bad_first.code, 2, "stderr: {}", bad_first.stderr);
+    assert!(
+        bad_first.stderr.contains("error[R0005]"),
+        "{}",
+        bad_first.stderr
+    );
+    assert!(
+        bad_first.stderr.contains("as the first index for `swap`"),
+        "{}",
+        bad_first.stderr
+    );
+
+    let bad_second = run_file(
+        "swap-dynamic-bad-second",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 0, echo(\"x\"))\n",
+    );
+    assert_eq!(bad_second.code, 2, "stderr: {}", bad_second.stderr);
+    assert!(
+        bad_second.stderr.contains("error[R0005]"),
+        "{}",
+        bad_second.stderr
+    );
+    assert!(
+        bad_second.stderr.contains("as the second index for `swap`"),
+        "{}",
+        bad_second.stderr
+    );
+
+    let first_out_of_range = run_file(
+        "swap-dynamic-first-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 2, 0)\n",
+    );
+    assert_eq!(
+        first_out_of_range.code, 2,
+        "stderr: {}",
+        first_out_of_range.stderr
+    );
+    assert!(
+        first_out_of_range.stderr.contains("error[R0003]"),
+        "{}",
+        first_out_of_range.stderr
+    );
+    assert!(
+        first_out_of_range
+            .stderr
+            .contains("index 2 is out of bounds for a list of length 2"),
+        "{}",
+        first_out_of_range.stderr
+    );
+
+    let second_out_of_range = run_file(
+        "swap-dynamic-second-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 0, -1)\n",
+    );
+    assert_eq!(
+        second_out_of_range.code, 2,
+        "stderr: {}",
+        second_out_of_range.stderr
+    );
+    assert!(
+        second_out_of_range.stderr.contains("error[R0003]"),
+        "{}",
+        second_out_of_range.stderr
+    );
+    assert!(
+        second_out_of_range
+            .stderr
+            .contains("index -1 is out of bounds for a list of length 2"),
+        "{}",
+        second_out_of_range.stderr
+    );
+
+    let both_out_of_range = run_file(
+        "swap-dynamic-both-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 5, 5)\n",
+    );
+    assert_eq!(
+        both_out_of_range.code, 2,
+        "stderr: {}",
+        both_out_of_range.stderr
+    );
+    assert!(
+        both_out_of_range
+            .stderr
+            .contains("index 5 is out of bounds for a list of length 2"),
+        "{}",
+        both_out_of_range.stderr
+    );
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

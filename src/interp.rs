@@ -2296,6 +2296,61 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `insert`", "`List`", other, span)),
                 }
             }
+            "swap" => {
+                self.arity(name, &args, 3, 3, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let first = match &args[1] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the first index for `swap`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let second = match &args[2] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the second index for `swap`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let len = list.items.borrow().len() as i64;
+                        if first < 0 || first >= len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {first} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        if second < 0 || second >= len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {second} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        if first != second {
+                            list.items
+                                .borrow_mut()
+                                .swap(first as usize, second as usize);
+                        }
+                        Ok(Value::Unit)
+                    }
+                    other => Err(self.type_error(" in `swap`", "`List`", other, span)),
+                }
+            }
             "extend" => {
                 self.arity(name, &args, 2, 2, span)?;
                 match &args[0] {

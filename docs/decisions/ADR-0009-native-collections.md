@@ -202,3 +202,19 @@ Extends `index_of` to lists:
   other target raises `R0005` naming `index_of`.
 - A direct empty list literal takes its element type from the value, matching
   `contains`; `index_of([], 1)` builds natively as `List[Int]`.
+
+## Update (T-139, 2026-11-28)
+
+Adds in-place list swapping:
+
+- `swap(list, first, second)` checks both indexes in argument order against
+  `0 <= index < len(list)` and raises `R0003` with the offending index and the
+  list length. Equal indexes are a no-op.
+- Native lowering requires a statically typed list and two `Int` indexes;
+  `Any` and `List[Any]` arguments are rejected with `E0401`.
+- The native helper exchanges the two elements byte by byte, so it works for
+  any element size and allocates no temporary buffer.
+- The interpreter borrows the list mutably only after both indexes are
+  validated and uses `Vec::swap`, so a failed call leaves the list unchanged.
+- Swapping moves already validated elements within one list and does not
+  change the element contract or its strength.

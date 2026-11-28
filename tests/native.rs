@@ -1318,6 +1318,102 @@ fn dynamic_list_index_of_is_rejected_with_e0401() {
 }
 
 #[test]
+fn swap_matches() {
+    assert_same(
+        "swap-boundaries",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   swap(xs, 0, 3)\n\
+         \x20   print(xs)\n\
+         \x20   swap(xs, 1, 1)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   swap(alias, 0, 2)\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"c\"]\n\
+         \x20   swap(words, 0, 2)\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1], [2], [3]]\n\
+         \x20   swap(nested, 0, 1)\n\
+         \x20   print(nested)\n\
+         \x20   let ps = [Point(1, 1), Point(2, 2), Point(3, 3)]\n\
+         \x20   swap(ps, 0, 2)\n\
+         \x20   print(ps)\n\
+         \x20   let single: List[Int] = [7]\n\
+         \x20   swap(single, 0, 0)\n\
+         \x20   print(single)\n",
+    );
+}
+
+#[test]
+fn swap_evaluation_order_matches() {
+    assert_same(
+        "swap-order",
+        "fn make() -> List[Int]:\n\
+         \x20   print(\"list\")\n\
+         \x20   return [1, 2, 3]\n\
+         \n\
+         fn mark(what: Str, index: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return index\n\
+         \n\
+         fn main():\n\
+         \x20   swap(make(), mark(\"first\", 0), mark(\"second\", 2))\n",
+    );
+}
+
+#[test]
+fn swap_out_of_range_headlines_match() {
+    assert_error_headlines_match(
+        "swap-first-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1, 2]\n    swap(xs, 2, 0)\n",
+    );
+    assert_error_headlines_match(
+        "swap-second-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1, 2]\n    swap(xs, 0, -1)\n",
+    );
+    assert_error_headlines_match(
+        "swap-both-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1, 2]\n    swap(xs, 5, 5)\n",
+    );
+}
+
+#[test]
+fn dynamic_swap_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "swap-any-target-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    swap(xs, 0, 0)\n",
+        ),
+        (
+            "swap-any-first-unsupported",
+            "fn main():\n    let xs: List[Int] = [1]\n    let i: Any = 0\n    swap(xs, i, 0)\n",
+        ),
+        (
+            "swap-any-second-unsupported",
+            "fn main():\n    let xs: List[Int] = [1]\n    let i: Any = 0\n    swap(xs, 0, i)\n",
+        ),
+        (
+            "swap-empty-literal-unsupported",
+            "fn main():\n    swap([], 0, 0)\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

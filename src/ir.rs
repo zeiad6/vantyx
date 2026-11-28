@@ -2590,6 +2590,34 @@ impl<'a> Builder<'a> {
                 self.expect_assignable(&lowered[2].ty, &element_ty, args[2].value.span)?;
                 IrType::Unit
             }
+            "swap" => {
+                if lowered.len() != 3 {
+                    return Err(IrError::internal("`swap` arity was not validated", span));
+                }
+                let IrType::List(_) = &lowered[0].ty else {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `swap` requires a List, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "run this program with `vantyx run` for dynamic collections",
+                    ));
+                };
+                for (index, role) in [(1, "first"), (2, "second")] {
+                    if lowered[index].ty != IrType::Int {
+                        return Err(IrError::unsupported(
+                            format!(
+                                "native `swap` requires an Int {role} index, found `{}`",
+                                lowered[index].ty.name()
+                            ),
+                            args[index].value.span,
+                            "annotate the index as Int or run with `vantyx run`",
+                        ));
+                    }
+                }
+                IrType::Unit
+            }
             "extend" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal("`extend` arity was not validated", span));
