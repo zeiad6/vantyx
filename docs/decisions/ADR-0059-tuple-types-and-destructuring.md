@@ -1,7 +1,9 @@
 # ADR-0059: Structural tuple types, destructuring, and tuple patterns
 
-- Status: Accepted; implemented for the interpreter. The native backend rejects
-  every tuple construct with `E0401`, so no native code generation changed.
+- Status: Accepted; interpreter and native backend Stage 1 implemented. Native
+  supports tuple types, literals, field access, local `let`/`var` destructuring,
+  display, equality, and nesting; tuple match patterns and top-level
+  destructuring remain `E0401`.
 - Date: 2026-11-28
 - Related: ADR-0003 (gradual typing), ADR-0019 (nested patterns), ADR-0037
   (lints), ADR-0057 (container element contracts)
@@ -100,11 +102,23 @@ destructured names.
 
 ### Native backend
 
-`src/ir.rs` lowers `Type::Tuple`, `ExprKind::Tuple`, `Pattern::Tuple`, and
-`StmtKind::LetPattern` to `E0401` with a concrete message naming the tuple
-construct and pointing at `vantyx run`. No C code is generated for them. The
-native differential suite asserts the rejection, so a future backend
-implementation must replace that test with behavioral parity tests.
+Stage 1 (T-143) implements tuple types, literals, field access, local
+`let`/`var` destructuring, display, structural equality, `type`, and nesting in
+structs, enums, lists, and maps. Each tuple type is a heap-allocated C struct
+with positional fields named from its descriptor index; construction evaluates
+elements left to right, and tuple values are intentionally leaked like other
+native aggregates. Tuples use a distinct `VANTYX_T_TUPLE` descriptor kind so
+equality is elementwise even for the same pointer: a tuple containing NaN is not
+equal to itself, matching the interpreter. Tuple display does not track tuple
+identity, matching the interpreter's display cycle rule.
+
+Stage 1 keeps tuple match patterns and top-level tuple destructuring as
+`E0401` with a concrete help message, because pattern lowering and global
+initialization order need separate designs. Local destructuring lowers to one
+temporary plus per-element reads, so evaluation order and wildcard behavior
+match the interpreter. The native differential suite exercises construction,
+field access, destructuring, display, equality, runtime errors, evaluation
+order, and nesting; the rejection tests cover the remaining boundaries.
 
 ## Alternatives considered
 
@@ -133,16 +147,18 @@ implementation must replace that test with behavioral parity tests.
   equality, conformance, and lint traversal. Every exhaustive match over `Type`
   must handle `Tuple`; the compiler enforces this, which is why the change is
   larger than the syntax suggests.
-- Tuple programs are interpreter-only until the native backend grows a layout.
-  This is visible in the diagnostics, documented in the specification, and
-  covered by tests rather than silently compiled.
+- Tuple programs now build natively for the Stage 1 subset. Tuple match patterns
+  and top-level tuple destructuring remain visible `E0401` boundaries,
+  documented in the specification, and covered by tests rather than silently
+  compiled.
 - The lexer change (digits after `.` lex as an integer) is observable only in
   expressions that previously failed to lex or parsed as floats. `1.5` and
   `1.0` still lex as floats because the dot is followed by a digit at the start
   of a numeric literal; the new rule applies to a dot that follows a completed
   expression.
-- No reclamation change: tuple values are interpreter `Value`s, and native
-  allocation behavior is untouched.
+- No reclamation change: interpreter tuple values use `Value::Tuple`, and native
+  tuple values are heap-allocated aggregates that are intentionally leaked like
+  other native aggregates. No new reclamation path is introduced.
 
 ## Reversibility
 
@@ -153,7 +169,7 @@ and checker paths are additive. Keeping the syntax while changing representation
 ## Reconsideration criteria
 
 Revisit if tuple mutation, named tuple fields, or tuple destructuring in
-parameters and `for` bindings becomes a common request; if the native backend
-gains a tuple layout; or if generics make variadic tuples tractable. Any native
-implementation must keep the interpreter as the oracle and replace the `E0401`
-tests with differential behavior tests.
+parameters and `for` bindings becomes a common request; if native tuple match
+patterns or top-level destructuring are implemented; or if generics make
+variadic tuples tractable. Any further native implementation must keep the
+interpreter as the oracle and extend the differential behavior tests.

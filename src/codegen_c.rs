@@ -64,6 +64,7 @@ impl<'a> Emitter<'a> {
         self.struct_forward_declarations();
         self.struct_definitions();
         self.enum_definitions();
+        self.tuple_definitions();
         self.prototypes();
         self.type_descriptors();
         self.globals();
@@ -219,15 +220,44 @@ impl<'a> Emitter<'a> {
             IrType::Float => "vantyx_desc_float".to_string(),
             IrType::Bool => "vantyx_desc_bool".to_string(),
             IrType::Str => "vantyx_desc_str".to_string(),
-            IrType::List(_) | IrType::Map(_, _) | IrType::Struct(_) | IrType::Enum(_) => {
-                let index = self
-                    .descs
-                    .iter()
-                    .position(|candidate| candidate == ty)
-                    .expect("list/map/struct/enum descriptor registered before emission");
+            IrType::List(_)
+            | IrType::Map(_, _)
+            | IrType::Tuple(_)
+            | IrType::Struct(_)
+            | IrType::Enum(_) => {
+                let index = self.desc_index(ty);
                 format!("vantyx_desc_{index}")
             }
         }
+    }
+
+    /// Position of a composite type in the descriptor table. Both the
+    /// descriptor and the synthesized tuple layout use it for stable names.
+    fn desc_index(&self, ty: &IrType) -> usize {
+        self.descs
+            .iter()
+            .position(|candidate| candidate == ty)
+            .expect("composite descriptor registered before emission")
+    }
+
+    fn tuple_name(&self, ty: &IrType) -> String {
+        format!("Vantyx_t_{}", self.desc_index(ty))
+    }
+
+    fn tuple_display_name(&self, ty: &IrType) -> String {
+        format!("vantyx_display_tuple_{}", self.desc_index(ty))
+    }
+
+    fn tuple_equals_name(&self, ty: &IrType) -> String {
+        format!("vantyx_equals_tuple_{}", self.desc_index(ty))
+    }
+
+    fn tuple_types(&self) -> Vec<IrType> {
+        self.descs
+            .iter()
+            .filter(|ty| matches!(ty, IrType::Tuple(_)))
+            .cloned()
+            .collect()
     }
 
     fn field(&self, name: &str) -> String {
@@ -243,6 +273,7 @@ impl<'a> Emitter<'a> {
             IrType::Str => "vantyx_str".to_string(),
             IrType::List(_) => "VantyxList*".to_string(),
             IrType::Map(_, _) => "VantyxMap*".to_string(),
+            IrType::Tuple(_) => format!("{}*", self.tuple_name(ty)),
             IrType::Struct(name) => format!("{}*", self.struct_name(name)),
             IrType::Enum(name) => format!("{}*", self.enum_name(name)),
         }
@@ -257,6 +288,7 @@ impl<'a> Emitter<'a> {
             IrType::Str => "NULL",
             IrType::List(_) => "NULL",
             IrType::Map(_, _) => "NULL",
+            IrType::Tuple(_) => "NULL",
             IrType::Struct(_) => "NULL",
             IrType::Enum(_) => "NULL",
         }
@@ -270,7 +302,13 @@ impl<'a> Emitter<'a> {
     }
 
     fn struct_forward_declarations(&mut self) {
-        if self.program.structs.is_empty() && self.program.enums.is_empty() {
+        let tuples: Vec<IrType> = self
+            .descs
+            .iter()
+            .filter(|ty| matches!(ty, IrType::Tuple(_)))
+            .cloned()
+            .collect();
+        if self.program.structs.is_empty() && self.program.enums.is_empty() && tuples.is_empty() {
             return;
         }
         for structure in &self.program.structs {
@@ -286,6 +324,10 @@ impl<'a> Emitter<'a> {
                 self.enum_name(&enumeration.name),
                 self.enum_name(&enumeration.name)
             ));
+        }
+        for tuple in &tuples {
+            let name = self.tuple_name(tuple);
+            self.line(&format!("typedef struct {name} {name};"));
         }
         self.blank();
     }
@@ -304,6 +346,32 @@ impl<'a> Emitter<'a> {
                     self.ctype(&field.ty),
                     self.field(&field.name)
                 ));
+            }
+            self.indent -= 1;
+            self.line("};");
+            self.blank();
+        }
+    }
+
+    fn tuple_definitions(&mut self) {
+        let tuples: Vec<IrType> = self
+            .descs
+            .iter()
+            .filter(|ty| matches!(ty, IrType::Tuple(_)))
+            .cloned()
+            .collect();
+        for tuple in &tuples {
+            let IrType::Tuple(elements) = tuple else {
+                unreachable!("tuple definitions only contain tuple types");
+            };
+            let name = self.tuple_name(tuple);
+            self.line(&format!("struct {name} {{"));
+            self.indent += 1;
+            if elements.is_empty() {
+                self.line("char vantyx_empty;");
+            }
+            for (index, element) in elements.iter().enumerate() {
+                self.line(&format!("{} vantyx_t{index};", self.ctype(element)));
             }
             self.indent -= 1;
             self.line("};");
@@ -384,6 +452,13 @@ impl<'a> Emitter<'a> {
             ));
             emitted = true;
         }
+        for tuple in self.tuple_types() {
+            self.line(&format!(
+                "static vantyx_str {}(void* value, int depth);",
+                self.tuple_display_name(&tuple)
+            ));
+            emitted = true;
+        }
         if emitted {
             self.blank();
         }
@@ -399,6 +474,13 @@ impl<'a> Emitter<'a> {
             self.line(&format!(
                 "static bool {}(void* left, void* right, int depth);",
                 self.equals_name(&enumeration.name)
+            ));
+            emitted = true;
+        }
+        for tuple in self.tuple_types() {
+            self.line(&format!(
+                "static bool {}(void* left, void* right, int depth);",
+                self.tuple_equals_name(&tuple)
             ));
             emitted = true;
         }
@@ -454,7 +536,15 @@ impl<'a> Emitter<'a> {
                         self.equals_name(enum_name)
                     ));
                 }
-                _ => unreachable!("only List, Map, Struct, and Enum types need descriptors"),
+                IrType::Tuple(_) => {
+                    self.line(&format!(
+                        "static const VantyxTypeDesc {name} = {{ VANTYX_T_TUPLE, sizeof({}*), NULL, NULL, NULL, {}, {} }};",
+                        self.tuple_name(&ty),
+                        self.tuple_display_name(&ty),
+                        self.tuple_equals_name(&ty)
+                    ));
+                }
+                _ => unreachable!("only List, Map, Tuple, Struct, and Enum types need descriptors"),
             }
         }
         self.blank();
@@ -567,6 +657,7 @@ impl<'a> Emitter<'a> {
             IrType::Unit => "vantyx_str_from_unit_owned()".to_string(),
             IrType::List(_) => format!("vantyx_list_display({value}, {depth})"),
             IrType::Map(_, _) => format!("vantyx_map_display({value}, {depth})"),
+            IrType::Tuple(_) => format!("{}({value}, {depth})", self.tuple_display_name(ty)),
             IrType::Struct(inner) => format!("{}({value}, {depth})", self.display_name(inner)),
             IrType::Enum(inner) => format!("{}({value}, {depth})", self.display_name(inner)),
         }
@@ -670,6 +761,42 @@ impl<'a> Emitter<'a> {
             self.line("}");
             self.blank();
         }
+
+        for tuple in self.tuple_types() {
+            let IrType::Tuple(elements) = &tuple else {
+                unreachable!("tuple display only handles tuple types");
+            };
+            let name = self.tuple_name(&tuple);
+            self.line(&format!(
+                "static vantyx_str {}(void* raw, int depth) {{",
+                self.tuple_display_name(&tuple)
+            ));
+            self.indent += 1;
+            self.line(&format!("{}* value = ({}*)raw;", name, name));
+            self.line("if (depth > 64) return vantyx_strdup(\"\\xE2\\x80\\xA6\");");
+            self.line("VantyxStrBuilder builder;");
+            self.line("vantyx_sb_init(&builder);");
+            self.line("vantyx_sb_append_str(&builder, \"(\");");
+            for (index, element) in elements.iter().enumerate() {
+                if index > 0 {
+                    self.line("vantyx_sb_append_str(&builder, \", \");");
+                }
+                let value = format!("value->vantyx_t{index}");
+                let rendered = self.display_field(element, &value, "depth + 1");
+                let temporary = self.fresh("field");
+                self.line(&format!("vantyx_str {temporary} = {rendered};"));
+                self.line(&format!("vantyx_sb_append_str(&builder, {temporary});"));
+                self.line(&format!("vantyx_display_free({temporary});"));
+            }
+            if elements.len() == 1 {
+                self.line("vantyx_sb_append_str(&builder, \",\");");
+            }
+            self.line("vantyx_sb_append_str(&builder, \")\");");
+            self.line("return vantyx_sb_finish(&builder);");
+            self.indent -= 1;
+            self.line("}");
+            self.blank();
+        }
     }
 
     fn equals_field(&self, ty: &IrType, left: &str, right: &str) -> String {
@@ -679,7 +806,11 @@ impl<'a> Emitter<'a> {
                 format!("({left}) == ({right})")
             }
             IrType::Str => format!("strcmp({left}, {right}) == 0"),
-            IrType::List(_) | IrType::Map(_, _) | IrType::Struct(_) | IrType::Enum(_) => {
+            IrType::List(_)
+            | IrType::Map(_, _)
+            | IrType::Tuple(_)
+            | IrType::Struct(_)
+            | IrType::Enum(_) => {
                 format!(
                     "vantyx_value_equals(&({left}), &({right}), &{}, depth + 1)",
                     self.desc_name(ty)
@@ -725,8 +856,7 @@ impl<'a> Emitter<'a> {
             self.indent += 1;
             self.line(&format!("{}* left = ({}*)left_raw;", name, name));
             self.line(&format!("{}* right = ({}*)right_raw;", name, name));
-            self.line("if (left == right) return true;");
-            self.line("if (left == NULL || right == NULL) return false;");
+            self.line("if (left == NULL || right == NULL) return left == right;");
             self.line("if (left->tag != right->tag) return false;");
             self.line("switch (left->tag) {");
             self.indent += 1;
@@ -757,6 +887,35 @@ impl<'a> Emitter<'a> {
             self.indent -= 1;
             self.line("}");
             self.line("return false;");
+            self.indent -= 1;
+            self.line("}");
+            self.blank();
+        }
+
+        for tuple in self.tuple_types() {
+            let IrType::Tuple(elements) = &tuple else {
+                unreachable!("tuple equality only handles tuple types");
+            };
+            let name = self.tuple_name(&tuple);
+            self.line(&format!(
+                "static bool {}(void* left_raw, void* right_raw, int depth) {{",
+                self.tuple_equals_name(&tuple)
+            ));
+            self.indent += 1;
+            self.line(&format!("{}* left = ({}*)left_raw;", name, name));
+            self.line(&format!("{}* right = ({}*)right_raw;", name, name));
+            self.line("if (left == NULL || right == NULL) return left == right;");
+            if elements.is_empty() {
+                self.line("return true;");
+            } else {
+                let mut comparisons = Vec::with_capacity(elements.len());
+                for (index, element) in elements.iter().enumerate() {
+                    let left = format!("left->vantyx_t{index}");
+                    let right = format!("right->vantyx_t{index}");
+                    comparisons.push(self.equals_field(element, &left, &right));
+                }
+                self.line(&format!("return {};", comparisons.join(" && ")));
+            }
             self.indent -= 1;
             self.line("}");
             self.blank();
@@ -1469,6 +1628,24 @@ impl<'a> Emitter<'a> {
             IrExprKind::Str(parts) => self.string_expr(parts),
             IrExprKind::List(elements) => self.list_expr(elements, &expr.ty, expr.span),
             IrExprKind::Map(entries) => self.map_expr(entries, &expr.ty, expr.span),
+            IrExprKind::Tuple(elements) => {
+                let name = self.tuple_name(&expr.ty);
+                let tuple = self.fresh("tuple");
+                let mut body = format!(
+                    "{}* {tuple} = ({}*)vantyx_alloc(sizeof({})); memset({tuple}, 0, sizeof({}));",
+                    name, name, name, name
+                );
+                for (index, element) in elements.iter().enumerate() {
+                    let value = self.expr(element);
+                    body.push_str(&format!(" {tuple}->vantyx_t{index} = {value};"));
+                }
+                format!("({{ {body} {tuple}; }})")
+            }
+            IrExprKind::TupleField { base, index } => {
+                let name = self.tuple_name(&base.ty);
+                let base = self.expr(base);
+                format!("(({name}*)({base}))->vantyx_t{index}")
+            }
             IrExprKind::Index { base, index } => self.index_expr(base, index, expr),
             IrExprKind::StrIndex { base, index } => self.str_index_expr(base, index, expr),
             IrExprKind::Var(name) => self.local(name),
@@ -1709,6 +1886,7 @@ impl<'a> Emitter<'a> {
             IrType::Unit => format!("((void)({value}), vantyx_str_from_unit())"),
             IrType::List(_) => format!("vantyx_list_to_str({value})"),
             IrType::Map(_, _) => format!("vantyx_map_to_str({value})"),
+            IrType::Tuple(_) => format!("{}({value}, 0)", self.tuple_display_name(ty)),
             IrType::Struct(name) => format!("{}({value}, 0)", self.display_name(name)),
             IrType::Enum(name) => format!("{}({value}, 0)", self.display_name(name)),
         }
@@ -1918,7 +2096,11 @@ impl<'a> Emitter<'a> {
             BinOp::Eq => match left_ty {
                 IrType::Str => format!("(strcmp({left}, {right}) == 0)"),
                 IrType::Unit => "1".to_string(),
-                IrType::List(_) | IrType::Map(_, _) | IrType::Struct(_) | IrType::Enum(_) => {
+                IrType::List(_)
+                | IrType::Map(_, _)
+                | IrType::Tuple(_)
+                | IrType::Struct(_)
+                | IrType::Enum(_) => {
                     format!(
                         "vantyx_ptr_equals({left}, {right}, &{})",
                         self.desc_name(left_ty)
@@ -1929,7 +2111,11 @@ impl<'a> Emitter<'a> {
             BinOp::NotEq => match left_ty {
                 IrType::Str => format!("(strcmp({left}, {right}) != 0)"),
                 IrType::Unit => "0".to_string(),
-                IrType::List(_) | IrType::Map(_, _) | IrType::Struct(_) | IrType::Enum(_) => {
+                IrType::List(_)
+                | IrType::Map(_, _)
+                | IrType::Tuple(_)
+                | IrType::Struct(_)
+                | IrType::Enum(_) => {
                     format!(
                         "!vantyx_ptr_equals({left}, {right}, &{})",
                         self.desc_name(left_ty)
@@ -2582,6 +2768,11 @@ fn register_desc_type(ty: &IrType, out: &mut Vec<IrType>) {
             register_desc_type(key, out);
             register_desc_type(value, out);
         }
+        IrType::Tuple(elements) => {
+            for element in elements {
+                register_desc_type(element, out);
+            }
+        }
         IrType::Struct(_) | IrType::Enum(_) => {}
         _ => return,
     }
@@ -2770,6 +2961,12 @@ fn collect_expr_desc_types(expr: &IrExpr, out: &mut Vec<IrType>) {
             }
         }
         IrExprKind::Field { base, .. } => collect_expr_desc_types(base, out),
+        IrExprKind::Tuple(elements) => {
+            for element in elements {
+                collect_expr_desc_types(element, out);
+            }
+        }
+        IrExprKind::TupleField { base, .. } => collect_expr_desc_types(base, out),
         IrExprKind::Index { base, index } | IrExprKind::StrIndex { base, index } => {
             collect_expr_desc_types(base, out);
             collect_expr_desc_types(index, out);
@@ -2806,7 +3003,7 @@ fn part_has_effects(part: &IrStrPart) -> bool {
 fn display_owned(ty: &IrType) -> bool {
     match ty {
         IrType::Int | IrType::Float | IrType::List(_) | IrType::Map(_, _) => true,
-        IrType::Struct(_) | IrType::Enum(_) => true,
+        IrType::Tuple(_) | IrType::Struct(_) | IrType::Enum(_) => true,
         IrType::Str | IrType::Bool | IrType::Unit => false,
     }
 }
@@ -2821,6 +3018,8 @@ fn has_effects(expr: &IrExpr) -> bool {
         IrExprKind::Str(parts) => parts.iter().any(part_has_effects),
         IrExprKind::List(_)
         | IrExprKind::Map(_)
+        | IrExprKind::Tuple(_)
+        | IrExprKind::TupleField { .. }
         | IrExprKind::Index { .. }
         | IrExprKind::StrIndex { .. } => true,
         IrExprKind::Global(_)
@@ -2904,6 +3103,7 @@ typedef enum {
     VANTYX_T_STR,
     VANTYX_T_LIST,
     VANTYX_T_MAP,
+    VANTYX_T_TUPLE,
     VANTYX_T_STRUCT,
     VANTYX_T_ENUM
 } VantyxTypeKind;
@@ -5973,8 +6173,8 @@ static vantyx_str vantyx_list_to_str(VantyxList* list) {
 }
 
 // ---- maps (ADR-0010, ADR-0016): insertion-ordered arrays with an optional
-// ---- open-addressing index for scalar keys. Struct, enum, and list keys keep
-// ---- the linear structural-equality path.
+// ---- open-addressing index for scalar keys. Tuple, struct, enum, and list
+// ---- keys keep the linear structural-equality path.
 
 static bool vantyx_map_hashable(const VantyxTypeDesc* desc) {
     if (desc == NULL) return false;
@@ -6275,6 +6475,7 @@ static vantyx_str vantyx_value_display(const void* value, const VantyxTypeDesc* 
         case VANTYX_T_STR: return vantyx_str_quote(*(const vantyx_str*)value);
         case VANTYX_T_LIST: return vantyx_list_display(*(VantyxList* const*)value, depth);
         case VANTYX_T_MAP: return vantyx_map_display(*(VantyxMap* const*)value, depth);
+        case VANTYX_T_TUPLE: return desc->display_value(*(void* const*)value, depth);
         case VANTYX_T_STRUCT: return desc->display_value(*(void* const*)value, depth);
         case VANTYX_T_ENUM: return desc->display_value(*(void* const*)value, depth);
     }
@@ -6340,6 +6541,20 @@ static bool vantyx_value_equals(const void* left, const void* right, const Vanty
             vantyx_eq_pop_pair();
             return equal;
         }
+        case VANTYX_T_TUPLE: {
+            // Tuples compare elementwise even when both operands are the same
+            // pointer: a tuple holding NaN is not equal to itself in the
+            // interpreter. The visited-pair stack still terminates cycles that
+            // pass through a mutable container.
+            void* a = *(void* const*)left;
+            void* b = *(void* const*)right;
+            if (a == NULL || b == NULL) return a == b;
+            if (vantyx_eq_seen_pair(a, b, desc)) return true;
+            if (!vantyx_eq_push_pair(a, b, desc)) return false;
+            bool equal = desc->equals_value(a, b, depth);
+            vantyx_eq_pop_pair();
+            return equal;
+        }
         case VANTYX_T_STRUCT: {
             void* a = *(void* const*)left;
             void* b = *(void* const*)right;
@@ -6352,10 +6567,12 @@ static bool vantyx_value_equals(const void* left, const void* right, const Vanty
             return equal;
         }
         case VANTYX_T_ENUM: {
+            // Enum equality is elementwise in the interpreter, so an enum
+            // holding NaN is not equal to itself. Only a NULL operand pair
+            // short-circuits.
             void* a = *(void* const*)left;
             void* b = *(void* const*)right;
-            if (a == b) return true;
-            if (a == NULL || b == NULL) return false;
+            if (a == NULL || b == NULL) return a == b;
             if (vantyx_eq_seen_pair(a, b, desc)) return true;
             if (!vantyx_eq_push_pair(a, b, desc)) return false;
             bool equal = desc->equals_value(a, b, depth);

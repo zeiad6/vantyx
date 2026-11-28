@@ -23,6 +23,7 @@ pub enum IrType {
     Str,
     List(Box<IrType>),
     Map(Box<IrType>, Box<IrType>),
+    Tuple(Vec<IrType>),
     Struct(String),
     Enum(String),
 }
@@ -37,6 +38,20 @@ impl IrType {
             IrType::Str => "Str".to_string(),
             IrType::List(inner) => format!("List[{}]", inner.name()),
             IrType::Map(key, value) => format!("Map[{}, {}]", key.name(), value.name()),
+            IrType::Tuple(elements) => {
+                let mut rendered = String::from("(");
+                for (index, element) in elements.iter().enumerate() {
+                    if index > 0 {
+                        rendered.push_str(", ");
+                    }
+                    rendered.push_str(&element.name());
+                }
+                if elements.len() == 1 {
+                    rendered.push(',');
+                }
+                rendered.push(')');
+                rendered
+            }
             IrType::Struct(name) => name.clone(),
             IrType::Enum(name) => name.clone(),
         }
@@ -48,6 +63,7 @@ impl IrType {
         match self {
             IrType::List(_) => "List".to_string(),
             IrType::Map(_, _) => "Map".to_string(),
+            IrType::Tuple(_) => "Tuple".to_string(),
             other => other.name(),
         }
     }
@@ -237,6 +253,11 @@ pub enum IrExprKind {
     Str(Vec<IrStrPart>),
     List(Vec<IrExpr>),
     Map(Vec<(IrExpr, IrExpr)>),
+    Tuple(Vec<IrExpr>),
+    TupleField {
+        base: Box<IrExpr>,
+        index: usize,
+    },
     Var(String),
     Global(String),
     Binary {
@@ -620,9 +641,9 @@ impl<'a> Builder<'a> {
             let StmtKind::Let { name, ty, init, .. } = &stmt.kind else {
                 if matches!(&stmt.kind, StmtKind::LetPattern { .. }) {
                     return Err(IrError::unsupported(
-                        "native tuple destructuring is not supported",
+                        "native top-level tuple destructuring is not supported",
                         stmt.span,
-                        "bind each element separately (`let first = pair.0`) or run this program with `vantyx run`",
+                        "bind each element at the top level (`let first = pair.0`) or run this program with `vantyx run`",
                     ));
                 }
                 continue;
@@ -833,11 +854,13 @@ impl<'a> Builder<'a> {
                 let value = self.native_type(value, span, "map value")?;
                 Ok(IrType::Map(Box::new(key), Box::new(value)))
             }
-            Type::Tuple(_) => Err(IrError::unsupported(
-                format!("{context} has a tuple type, which the native backend cannot represent"),
-                span,
-                "use a struct with named fields, or run this program with `vantyx run`",
-            )),
+            Type::Tuple(elements) => {
+                let mut lowered = Vec::with_capacity(elements.len());
+                for element in elements {
+                    lowered.push(self.native_type(element, span, "tuple element")?);
+                }
+                Ok(IrType::Tuple(lowered))
+            }
         }
     }
 
@@ -856,6 +879,107 @@ impl<'a> Builder<'a> {
         let result = self.lower_block_contents(block);
         self.local_scopes.pop();
         result
+    }
+
+    /// Lowers an irrefutable `let`/`var` tuple pattern into ordinary locals.
+    /// The initializer has already been stored in `base`, so each binding is a
+    /// single field read and nested tuples get their own temporary.
+    fn lower_let_pattern(
+        &mut self,
+        pattern: &LetPattern,
+        base: &str,
+        ty: &IrType,
+        span: Span,
+        out: &mut Vec<IrStmt>,
+    ) -> Result<(), IrError> {
+        match pattern {
+            LetPattern::Name { name, .. } => {
+                self.declare_local(name, ty.clone());
+                out.push(IrStmt {
+                    kind: IrStmtKind::Let {
+                        name: name.clone(),
+                        ty: ty.clone(),
+                        init: IrExpr {
+                            kind: IrExprKind::Var(base.to_string()),
+                            ty: ty.clone(),
+                            span,
+                        },
+                    },
+                    span,
+                });
+                Ok(())
+            }
+            LetPattern::Wildcard { .. } => Ok(()),
+            LetPattern::Tuple {
+                elements,
+                span: pattern_span,
+            } => {
+                let IrType::Tuple(types) = ty else {
+                    return Err(IrError::internal(
+                        format!("let tuple pattern does not match type `{}`", ty.name()),
+                        *pattern_span,
+                    ));
+                };
+                if types.len() != elements.len() {
+                    return Err(IrError::internal(
+                        format!(
+                            "let tuple pattern has {} elements but its type has {}",
+                            elements.len(),
+                            types.len()
+                        ),
+                        *pattern_span,
+                    ));
+                }
+                for (index, (element, element_ty)) in elements.iter().zip(types).enumerate() {
+                    let field = IrExpr {
+                        kind: IrExprKind::TupleField {
+                            base: Box::new(IrExpr {
+                                kind: IrExprKind::Var(base.to_string()),
+                                ty: ty.clone(),
+                                span: *pattern_span,
+                            }),
+                            index,
+                        },
+                        ty: element_ty.clone(),
+                        span: *pattern_span,
+                    };
+                    match element {
+                        LetPattern::Name { name, .. } => {
+                            self.declare_local(name, element_ty.clone());
+                            out.push(IrStmt {
+                                kind: IrStmtKind::Let {
+                                    name: name.clone(),
+                                    ty: element_ty.clone(),
+                                    init: field,
+                                },
+                                span: *pattern_span,
+                            });
+                        }
+                        LetPattern::Wildcard { .. } => {}
+                        LetPattern::Tuple { .. } => {
+                            let nested = self.fresh_temp();
+                            self.declare_local(&nested, element_ty.clone());
+                            out.push(IrStmt {
+                                kind: IrStmtKind::Let {
+                                    name: nested.clone(),
+                                    ty: element_ty.clone(),
+                                    init: field,
+                                },
+                                span: *pattern_span,
+                            });
+                            self.lower_let_pattern(
+                                element,
+                                &nested,
+                                element_ty,
+                                *pattern_span,
+                                out,
+                            )?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     fn lower_stmt(&mut self, stmt: &Stmt, top_level: bool) -> Result<Vec<IrStmt>, IrError> {
@@ -913,11 +1037,56 @@ impl<'a> Builder<'a> {
                 });
                 Ok(prelude)
             }
-            StmtKind::LetPattern { .. } => Err(IrError::unsupported(
-                "native tuple destructuring is not supported",
-                stmt.span,
-                "bind each element separately (`let first = pair.0`) or run this program with `vantyx run`",
-            )),
+            StmtKind::LetPattern {
+                pattern, ty, init, ..
+            } => {
+                if top_level && self.local_scopes.is_empty() {
+                    return Err(IrError::unsupported(
+                        "native top-level tuple destructuring is not supported",
+                        stmt.span,
+                        "bind each element at the top level (`let first = pair.0`) or run this program with `vantyx run`",
+                    ));
+                }
+                let mut prelude = Vec::new();
+                let init = match &init.kind {
+                    ExprKind::Try { expr: operand } => {
+                        let (try_stmt, binding) = self.lower_try(operand, init.span, true)?;
+                        let (temp, temp_ty) =
+                            binding.expect("a `?` binding always requests a payload");
+                        prelude.push(try_stmt);
+                        IrExpr {
+                            kind: IrExprKind::Var(temp),
+                            ty: temp_ty,
+                            span: init.span,
+                        }
+                    }
+                    _ => self.lower_expr(init)?,
+                };
+                let declared = match ty {
+                    Some(expr) => Some(self.resolve_type(expr)?),
+                    None => None,
+                };
+                let value_ty = match declared {
+                    Some(ty) => {
+                        let expected = self.native_type(&ty, stmt.span, "binding")?;
+                        self.expect_assignable(&init.ty, &expected, init.span)?;
+                        expected
+                    }
+                    None => init.ty.clone(),
+                };
+                let temp = self.fresh_temp();
+                self.declare_local(&temp, value_ty.clone());
+                prelude.push(IrStmt {
+                    kind: IrStmtKind::Let {
+                        name: temp.clone(),
+                        ty: value_ty.clone(),
+                        init,
+                    },
+                    span: stmt.span,
+                });
+                self.lower_let_pattern(pattern, &temp, &value_ty, stmt.span, &mut prelude)?;
+                Ok(prelude)
+            }
             StmtKind::Assign { target, op, value } => {
                 if op.is_none()
                     && let ExprKind::Try { expr: operand } = &value.kind
@@ -1713,11 +1882,11 @@ impl<'a> Builder<'a> {
         let scrutinee = self.lower_expr(scrutinee)?;
         if !matches!(
             scrutinee.ty,
-            IrType::Enum(_) | IrType::Int | IrType::Str | IrType::Bool
+            IrType::Enum(_) | IrType::Int | IrType::Str | IrType::Bool | IrType::Tuple(_)
         ) {
             return Err(IrError::unsupported(
                 format!(
-                    "native `match` requires an enum or scalar value, found `{}`",
+                    "native `match` requires an enum, scalar, or tuple value, found `{}`",
                     scrutinee.ty.name()
                 ),
                 scrutinee.span,
@@ -1949,11 +2118,20 @@ impl<'a> Builder<'a> {
     fn lower_expr(&mut self, expr: &Expr) -> Result<IrExpr, IrError> {
         let ty = self.expr_type(expr)?;
         match &expr.kind {
-            ExprKind::Tuple(_) => Err(IrError::unsupported(
-                "native tuple values are not supported",
-                expr.span,
-                "use a struct with named fields, or run this program with `vantyx run`",
-            )),
+            ExprKind::Tuple(elements) => {
+                let mut lowered = Vec::with_capacity(elements.len());
+                let mut types = Vec::with_capacity(elements.len());
+                for element in elements {
+                    let element = self.lower_expr(element)?;
+                    types.push(element.ty.clone());
+                    lowered.push(element);
+                }
+                Ok(IrExpr {
+                    kind: IrExprKind::Tuple(lowered),
+                    ty: IrType::Tuple(types),
+                    span: expr.span,
+                })
+            }
             ExprKind::Int(value) => Ok(IrExpr {
                 kind: IrExprKind::Int(*value),
                 ty: IrType::Int,
@@ -2158,6 +2336,31 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Field { base, name, .. } => {
                 let base = self.lower_expr(base)?;
+                if let IrType::Tuple(elements) = &base.ty {
+                    let index = name.parse::<usize>().map_err(|_| {
+                        IrError::internal(
+                            format!("tuple access `{name}` is not a numeric index"),
+                            expr.span,
+                        )
+                    })?;
+                    let Some(field_ty) = elements.get(index).cloned() else {
+                        return Err(IrError::internal(
+                            format!(
+                                "tuple index {index} is out of range for `{}`",
+                                base.ty.name()
+                            ),
+                            expr.span,
+                        ));
+                    };
+                    return Ok(IrExpr {
+                        kind: IrExprKind::TupleField {
+                            base: Box::new(base),
+                            index,
+                        },
+                        ty: field_ty,
+                        span: expr.span,
+                    });
+                }
                 let field_ty = self.field_type(&base.ty, name, expr.span)?;
                 Ok(IrExpr {
                     kind: IrExprKind::Field {
@@ -2229,6 +2432,7 @@ impl<'a> Builder<'a> {
                 | (IrType::Unit, IrType::Unit) => IrType::Bool,
                 (IrType::List(a), IrType::List(b)) if a == b => IrType::Bool,
                 (IrType::Map(ak, av), IrType::Map(bk, bv)) if ak == bk && av == bv => IrType::Bool,
+                (IrType::Tuple(a), IrType::Tuple(b)) if a == b => IrType::Bool,
                 (IrType::Struct(a), IrType::Struct(b)) if a == b => IrType::Bool,
                 (IrType::Enum(a), IrType::Enum(b)) if a == b => IrType::Bool,
                 _ => return Err(self.binary_unsupported(op, &lhs.ty, &rhs.ty, span)),

@@ -6724,31 +6724,222 @@ fn file_error_headlines_match_interpreter() {
 }
 
 #[test]
-fn tuple_constructs_are_rejected_with_e0401() {
+fn tuple_programs_match() {
+    assert_same(
+        "tuple-program",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         enum Shape:\n\
+         \x20   Circle(radius: Int)\n\
+         \x20   Rect(w: Int, h: Int)\n\
+         \n\
+         fn make() -> (Int, (Str, Bool)):\n\
+         \x20   print(\"make\")\n\
+         \x20   return (7, (\"seven\", true))\n\
+         \n\
+         fn sum_pair(pair: (Int, Int)) -> Int:\n\
+         \x20   let (a, b) = pair\n\
+         \x20   return a + b\n\
+         \n\
+         fn main():\n\
+         \x20   let nested = (1, (\"a\", false))\n\
+         \x20   print(nested)\n\
+         \x20   let (n, (s, b)) = nested\n\
+         \x20   print(n)\n\
+         \x20   print(s)\n\
+         \x20   print(b)\n\
+         \x20   print(make())\n\
+         \x20   let m = make()\n\
+         \x20   print(m.1.0)\n\
+         \x20   print(sum_pair((3, 4)))\n\
+         \x20   let xs: List[(Int, Str)] = [(2, \"b\"), (1, \"a\")]\n\
+         \x20   print(xs)\n\
+         \x20   print(xs[0] == (2, \"b\"))\n\
+         \x20   print(xs == [(2, \"b\"), (1, \"a\")])\n\
+         \x20   let counts: Map[(Int, Str), Int] = {(1, \"a\"): 2}\n\
+         \x20   print(counts)\n\
+         \x20   print(counts[(1, \"a\")])\n\
+         \x20   let p = Point(3, 4)\n\
+         \x20   print(p)\n\
+         \x20   let shape = Rect(5, 6)\n\
+         \x20   print(shape)\n\
+         \x20   print((p.x, shape))\n\
+         \x20   let t = (1,)\n\
+         \x20   print(t)\n\
+         \x20   print(t == (1,))\n\
+         \x20   let u = t\n\
+         \x20   print(u == t)\n\
+         \x20   let table: Map[Int, (Int, Str)] = {1: (8, \"m\")}\n\
+         \x20   print(table[1].0)\n\
+         \x20   print(table[1].1)\n\
+         \x20   print(type(nested))\n\
+         \x20   print(str(nested))\n\
+         \x20   match nested:\n\
+         \x20       _:\n\
+         \x20           print(\"wildcard\", nested.1.1)\n\
+         \x20   let tup = (print(\"a\"), print(\"b\"))\n\
+         \x20   print(tup)\n",
+    );
+}
+
+#[test]
+fn tuple_let_globals_and_collection_ops_match() {
+    assert_same(
+        "tuple-ops",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         let global_pair: (Int, Str) = (9, \"g\")\n\
+         \n\
+         fn main():\n\
+         \x20   print(global_pair)\n\
+         \x20   print(global_pair.0)\n\
+         \x20   let xs: List[(Int, Str)] = [(1, \"a\"), (2, \"b\")]\n\
+         \x20   print(contains(xs, (2, \"b\")))\n\
+         \x20   print(index_of(xs, (2, \"b\")))\n\
+         \x20   print(index_of(xs, (3, \"c\")))\n\
+         \x20   for item in xs:\n\
+         \x20       print(item.0)\n\
+         \x20   print(reverse(xs))\n\
+         \x20   print(slice(xs, 0, 1))\n\
+         \x20   swap(xs, 0, 1)\n\
+         \x20   print(xs)\n\
+         \x20   let (a, _) = (5, \"ignored\")\n\
+         \x20   print(a)\n\
+         \x20   var (v, w) = (1, 2)\n\
+         \x20   v = 10\n\
+         \x20   print(v)\n\
+         \x20   print(w)\n\
+         \x20   let one = (print(\"side\"),)\n\
+         \x20   print(one)\n\
+         \x20   let lists = ([1, 2], {\"k\": 3})\n\
+         \x20   print(lists)\n\
+         \x20   print(lists == ([1, 2], {\"k\": 3}))\n\
+         \x20   print(lists.0[1])\n\
+         \x20   let p = (Point(1, 2),)\n\
+         \x20   print(p)\n\
+         \x20   print(p == (Point(1, 2),))\n\
+         \x20   let unit_pair = (print(\"u\"), 1)\n\
+         \x20   print(unit_pair)\n\
+         \x20   let (x,) = (42,)\n\
+         \x20   print(x)\n\
+         \n\
+         main()\n",
+    );
+}
+
+#[test]
+fn tuple_nested_in_structs_enums_and_keys_match() {
+    assert_same(
+        "tuple-nested",
+        "struct PairBox:\n\
+         \x20   pair: (Int, Str)\n\
+         \x20   items: List[(Int, Int)]\n\
+         \n\
+         enum Wrapped:\n\
+         \x20   One(value: (Int, Str))\n\
+         \x20   None\n\
+         \n\
+         fn main():\n\
+         \x20   let box = PairBox((3, \"x\"), [(1, 2)])\n\
+         \x20   print(box)\n\
+         \x20   print(box.pair.1)\n\
+         \x20   print(box == PairBox((3, \"x\"), [(1, 2)]))\n\
+         \x20   let w = One((4, \"y\"))\n\
+         \x20   print(w)\n\
+         \x20   print(w == One((4, \"y\")))\n\
+         \x20   match w:\n\
+         \x20       One(payload):\n\
+         \x20           print(payload.0, payload.1)\n\
+         \x20       None:\n\
+         \x20           print(\"none\")\n\
+         \x20   let table: Map[(Int, Int), Str] = {(1, 2): \"a\"}\n\
+         \x20   print(table[(1, 2)])\n\
+         \x20   print(\"pair={box.pair} wrapped={w}\")\n\
+         \x20   let nan_pair = (float(\"nan\"),)\n\
+         \x20   print(nan_pair == nan_pair)\n\
+         \x20   print(nan_pair != nan_pair)\n\
+         \x20   let nested_keys: Map[(Int, (Str, Bool)), Int] = {}\n\
+         \x20   nested_keys[(1, (\"a\", true))] = 7\n\
+         \x20   print(nested_keys)\n\
+         \x20   print(nested_keys[(1, (\"a\", true))])\n",
+    );
+}
+
+#[test]
+fn enum_and_tuple_nan_equality_match() {
+    assert_same(
+        "enum-nan-equality",
+        "enum Box:\n\
+         \x20   Value(value: Float)\n\
+         \x20   Empty\n\
+         \n\
+         fn main():\n\
+         \x20   let e = Value(float(\"nan\"))\n\
+         \x20   print(e == e)\n\
+         \x20   print(e != e)\n\
+         \x20   print(e == Value(float(\"nan\")))\n\
+         \x20   let t = (e,)\n\
+         \x20   print(t == t)\n\
+         \x20   print(Value(1.5) == Value(1.5))\n",
+    );
+}
+
+#[test]
+fn tuple_evaluation_order_matches() {
+    assert_same(
+        "tuple-order",
+        "fn make(label: Str, value: Int) -> Int:\n\
+         \x20   print(label)\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let pair = (make(\"first\", 1), make(\"second\", 2))\n\
+         \x20   print(pair)\n\
+         \x20   let (a, b) = (make(\"third\", 3), make(\"fourth\", 4))\n\
+         \x20   print(a + b)\n",
+    );
+}
+
+#[test]
+fn tuple_runtime_error_matches() {
+    let Some(engines) = run_engines(
+        "tuple-runtime-error",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let pair = (xs[3], 2)\n\
+         \x20   print(pair)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn tuple_patterns_are_rejected_with_e0401() {
     for (name, source) in [
         (
-            "tuple-literal-unsupported",
-            "fn main():\n    let pair = (1, 2)\n    print(pair.0)\n",
+            "tuple-pattern-unsupported",
+            "fn main():\n    let pair = (1, 2)\n    match pair:\n        (a, b):\n            print(a, b)\n",
         ),
         (
-            "tuple-annotation-unsupported",
-            "fn main():\n    let pair: (Int, Int) = (1, 2)\n    print(pair.0)\n",
+            "nested-tuple-pattern-unsupported",
+            "fn main():\n    let pair = (1, (2, 3))\n    match pair:\n        (a, (b, c)):\n            print(a, b, c)\n",
         ),
         (
-            "tuple-destructure-unsupported",
-            "fn main():\n    let (a, b) = (1, 2)\n    print(a, b)\n",
-        ),
-        (
-            "tuple-parameter-unsupported",
-            "fn first(pair: (Int, Int)) -> Int:\n    return pair.0\n\nfn main():\n    print(first((1, 2)))\n",
-        ),
-        (
-            "tuple-return-unsupported",
-            "fn pair() -> (Int, Int):\n    return (1, 2)\n\nfn main():\n    print(pair())\n",
-        ),
-        (
-            "tuple-global-destructure-unsupported",
-            "let (a, b) = (1, 2)\n\nfn main():\n    print(a, b)\n",
+            "literal-tuple-pattern-unsupported",
+            "fn main():\n    let pair = (1, 2)\n    match pair:\n        (1, b):\n            print(b)\n        _:\n            print(\"no\")\n",
         ),
     ] {
         let Some(engines) = run_engines(name, source) else {
@@ -6759,4 +6950,32 @@ fn tuple_constructs_are_rejected_with_e0401() {
         assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
         assert!(stderr.contains("tuple"), "{name}: {stderr}");
     }
+}
+
+#[test]
+fn tuple_with_any_elements_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "tuple-any-unsupported",
+        "fn main():\n    let pair: (Any, Int) = (1, 2)\n    print(pair)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn top_level_tuple_destructuring_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "tuple-global-destructure-unsupported",
+        "let (a, b) = (1, 2)\n\nfn main():\n    print(a, b)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("top-level tuple destructuring"), "{stderr}");
 }

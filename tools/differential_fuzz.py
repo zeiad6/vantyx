@@ -6,14 +6,16 @@ programs from fixed grammars, runs each one through `vantyx run` and
 `vantyx build`, and compares the exit code and stdout. A mismatch is a
 failure; the program is printed and can be saved for a regression test.
 
-The twelve program shapes cover scalar expressions and control flow,
+The thirteen program shapes cover scalar expressions and control flow,
 collections/structs/enums, guarded/range/or-pattern matching, nested
 collections with aliasing, typed functions with early returns and recursion,
 string escapes/interpolation/UTF-8 builtins, numeric formatting and
 conversions, result-enum `?` propagation, runtime-error agreement, loop-heavy
 control flow with `break`/`continue`, match statements, map iteration, and
-guard side effects, global initialization order, and recursive/cyclic display
-with structural map keys. Every generated program is designed to run
+guard side effects, global initialization order, recursive/cyclic display
+with structural map keys, and tuple construction, destructuring, display,
+equality, and nesting in structs, enums, lists, and maps. Every generated
+program is designed to run
 to completion or fail at the same point in both engines; a program that only
 prints its prefix before a runtime error has little differential value.
 
@@ -1058,6 +1060,70 @@ print(late)
 """
 
 
+def tuple_program(rng: random.Random) -> str:
+    """Tuple construction, field access, destructuring, display, and equality."""
+    a = rng.randint(-9, 9)
+    b = rng.randint(-9, 9)
+    text = rng.choice(["alpha", "beta", "gamma"])
+    flag = rng.choice(["true", "false"])
+    index = rng.randrange(2)
+    return f"""struct PairBox:
+    pair: (Int, Str)
+    items: List[(Int, Int)]
+
+enum Wrapped:
+    One(value: (Int, Str))
+    None
+
+fn make_pair(value: Int) -> (Int, Str):
+    print("make", value)
+    return (value, "{text}")
+
+fn sum_pair(pair: (Int, Int)) -> Int:
+    let (left, right) = pair
+    return left + right
+
+fn main():
+    let pair = ({a}, "{text}")
+    print(pair)
+    print(pair.0)
+    print(pair.1)
+    let (first, second) = pair
+    print(first)
+    print(second)
+    let nested = ({b}, (pair.1, {flag}))
+    print(nested)
+    let (n, (s, f)) = nested
+    print(n)
+    print(s)
+    print(f)
+    print(make_pair({a + b}))
+    print(make_pair({a - b}).1)
+    print(sum_pair(({a}, {b})))
+    let xs: List[(Int, Str)] = [(1, "one"), ({a}, "{text}")]
+    print(xs)
+    print(xs[{index}])
+    print(contains(xs, ({a}, "{text}")))
+    print(index_of(xs, ({a}, "{text}")))
+    let table: Map[(Int, Str), Int] = {{({a}, "{text}"): {b}}}
+    print(table)
+    print(table[({a}, "{text}")])
+    let box = PairBox(pair, [(1, 2), ({a}, {b})])
+    print(box)
+    print(box.pair.1)
+    print(box == PairBox(pair, [(1, 2), ({a}, {b})]))
+    let wrapped = One(({b}, "{text}"))
+    print(wrapped)
+    print(wrapped == One(({b}, "{text}")))
+    print("value={{pair}} nested={{nested}}")
+    print(pair == ({a}, "{text}"))
+    print(pair != ({a + 1}, "{text}"))
+    let single = ({a},)
+    print(single)
+    print(single == ({a},))
+"""
+
+
 GENERATORS = [
     expression_program,
     collection_program,
@@ -1071,6 +1137,7 @@ GENERATORS = [
     error_program,
     control_program,
     global_program,
+    tuple_program,
 ]
 
 

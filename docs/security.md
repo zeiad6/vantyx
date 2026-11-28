@@ -50,13 +50,13 @@ For the supported subset:
 - Native calls are limited to depth 256 (`R0012`); the diagnostic names the failing call site in both engines, including across modules (T-104).
 - List and string indexes, positional list mutation (`insert`, `swap`, `remove_at`), and `slice` ranges are bounds-checked; missing map keys raise `R0008`. `get_or` is a checked alternative to `m[k]`: it reads a structurally equal key and falls back to its already-evaluated default instead of raising.
 - List and map growth checks overflow and `SIZE_MAX` before allocating (`R0004`). `insert` grows through the same checked reserve path and shifts elements with `memmove`; `remove_at` copies the removed element before compacting. `swap` checks both indexes before a byte-wise exchange that allocates no temporary buffer and is a no-op for equal indexes. `sort` validates every element's runtime type before sorting, then uses a stable merge sort with a temporary buffer of `len * elem_size` that is released before returning; a failed validation leaves the list unchanged. `slice` validates both bounds before allocating, then copies at most `end - start` elements or bytes into a fresh buffer. `extend` validates every source element against the destination contract before growing, then copies a snapshotted range through the checked reserve path; self-extension copies adjacent, non-overlapping ranges.
-- Structural equality is cycle-safe and matches the interpreter's coinductive semantics.
+- Structural equality is cycle-safe and matches the interpreter's coinductive semantics. Tuple and enum equality are elementwise even when both operands are the same pointer, so a tuple or enum holding NaN is not equal to itself; lists, maps, and structs keep the interpreter's pointer-identity shortcut. Tuple display does not track tuple identity, matching the interpreter's display cycle rule.
 
 Known native limits:
 
-- Strings, structs, list buffers, map buffers, scalar-key map indexes, and enum values are intentionally leaked.
+- Strings, structs, enum values, tuple values, list buffers, map buffers, and scalar-key map indexes are intentionally leaked.
 - `Any`, `List[Any]`, `Map[Any, *]`, `Any` enum payloads, `match` on `Any`, and unsupported loop forms are rejected with `E0401`.
-- Native scalar-key map lookup uses a fixed-seed hash index; adversarial key streams can degrade probing. Struct/enum/list keys remain O(n) (ADR-0016).
+- Native scalar-key map lookup uses a fixed-seed hash index; adversarial key streams can degrade probing. Tuple, struct, enum, list, and map keys remain O(n) (ADR-0016).
 - No debug information, stack traces, or source-level unwinding in native programs.
 
 ## File and directory I/O boundary
