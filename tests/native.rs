@@ -6218,7 +6218,9 @@ fn recursive_copy_special_files_match_in_both_engines() {
     let source = "fn main():\n    copy_dir_all(\"tree\", \"copy\")\n";
     let needle = "not a regular file or directory";
 
-    let interpreter_directory = workspace("copy-special-interpreter", source);
+    // Unix domain socket paths are limited to roughly 100 bytes, so keep the
+    // workspace names short even when the repository lives under a long path.
+    let interpreter_directory = workspace("sock-i", source);
     fs::create_dir(interpreter_directory.join("tree")).expect("create special tree");
     let interpreter_socket = UnixListener::bind(interpreter_directory.join("tree/sock"))
         .expect("bind interpreter socket");
@@ -6236,7 +6238,7 @@ fn recursive_copy_special_files_match_in_both_engines() {
         String::from_utf8_lossy(&interpreter.stderr)
     );
 
-    let native_directory = workspace("copy-special-native", source);
+    let native_directory = workspace("sock-n", source);
     fs::create_dir(native_directory.join("tree")).expect("create native special tree");
     let native_socket =
         UnixListener::bind(native_directory.join("tree/sock")).expect("bind native socket");
