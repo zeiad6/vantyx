@@ -2734,6 +2734,32 @@ impl<'a> Builder<'a> {
                 }
                 IrType::Str
             }
+            "repeat" => {
+                if lowered.len() != 2 {
+                    return Err(IrError::internal("`repeat` arity was not validated", span));
+                }
+                if lowered[0].ty != IrType::Str {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `repeat` requires a Str text, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "annotate the text as Str or run with `vantyx run`",
+                    ));
+                }
+                if lowered[1].ty != IrType::Int {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `repeat` requires an Int count, found `{}`",
+                            lowered[1].ty.name()
+                        ),
+                        span,
+                        "annotate the count as Int or run with `vantyx run`",
+                    ));
+                }
+                IrType::Str
+            }
             "starts_with" | "ends_with" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal(

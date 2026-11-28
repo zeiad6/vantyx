@@ -133,3 +133,33 @@ Adds two builtins to the same family:
   `tests/native.rs` with leading/trailing Unicode whitespace, mixed ASCII and
   Unicode whitespace, zero-width characters, all-whitespace, and empty strings,
   plus static and dynamic non-`Str` argument diagnostics for both names.
+
+## Amendment (T-132, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `repeat` | `(Str, Int) -> Str` | Concatenate `count` copies of the text |
+
+- `count <= 0` and an empty text produce `""`. A count of `1` produces text
+  identical to the input.
+- The result is checked before allocation: when the byte length of the result
+  cannot be represented in a native `size_t` or a Rust `usize`, the call raises
+  `R0016` with the message `` `repeat` result is too large `` instead of
+  overflowing or hitting the generic allocation-overflow diagnostic. Results
+  are otherwise bounded by available memory, like `split`, `join`, and
+  `replace`.
+- The checker requires `Str` and `Int` arguments and reports `E0301` with the
+  argument role; wrong arity is `E0302`; a dynamically typed `Any` value of the
+  wrong type raises `R0005` at runtime. The native backend requires statically
+  known `Str` and `Int` arguments and rejects `Any` with `E0401`.
+- Arguments are evaluated once, left to right; the native lowering binds the
+  text and count into typed temporaries before calling the helper.
+- The native helper returns the input pointer for a count of `1` and a shared
+  empty string for a non-positive count or empty input, and otherwise allocates
+  one result of `length * count` bytes.
+- Verification adds interpreter boundary, overflow, static type/arity, and
+  dynamic `Any` tests; native differential boundary and overflow tests; a
+  native `E0401` rejection test; and `repeat` coverage in the left-to-right
+  argument-evaluation differential test.

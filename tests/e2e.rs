@@ -2647,6 +2647,86 @@ fn trim_start_and_trim_end_boundaries() {
 }
 
 #[test]
+fn text_repeat_boundaries() {
+    let run = run_file(
+        "text-repeat",
+        "fn main():\n\
+         \x20   print(repeat(\"ab\", 3))\n\
+         \x20   print(repeat(\"é\", 2))\n\
+         \x20   print(len(repeat(\"é\", 2)))\n\
+         \x20   print(len(repeat(\"ab\", 0)))\n\
+         \x20   print(len(repeat(\"ab\", -5)))\n\
+         \x20   print(len(repeat(\"\", 100)))\n\
+         \x20   print(repeat(\"a\", 1))\n\
+         \x20   print(len(repeat(\"a\", 1)))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "ababab\néé\n2\n0\n0\n0\na\n1\n");
+}
+
+#[test]
+fn text_repeat_rejects_unrepresentable_result() {
+    let run = run_file(
+        "text-repeat-overflow",
+        "fn main():\n    print(repeat(\"abc\", 9223372036854775807))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("error[R0016]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`repeat` result is too large"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_repeat_dynamic_arguments_fail_at_runtime() {
+    let run = run_file(
+        "text-repeat-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(repeat(echo(\"ab\"), 2))\n\
+         \x20   print(repeat(echo(\"ab\"), echo(\"2\")))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "abab\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the count for `repeat`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_repeat_rejects_static_type_and_arity_errors() {
+    let run = check_file(
+        "text-repeat-types",
+        "fn main():\n\
+         \x20   print(repeat(1, 2))\n\
+         \x20   print(repeat(\"a\", \"b\"))\n\
+         \x20   print(repeat(\"a\"))\n\
+         \x20   print(repeat(\"a\", 1, 2))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `repeat`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the count for `repeat`"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

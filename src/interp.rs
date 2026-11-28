@@ -2414,6 +2414,45 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(&format!(" in `{name}`"), "`Str`", other, span)),
                 }
             }
+            "repeat" => {
+                self.arity(name, &args, 2, 2, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `repeat`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let count = match &args[1] {
+                    Value::Int(count) => *count,
+                    other => {
+                        return Err(self.type_error(
+                            " as the count for `repeat`",
+                            "`Int`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                if count <= 0 || text.is_empty() {
+                    return Ok(Value::str(""));
+                }
+                let count = usize::try_from(count)
+                    .map_err(|_| self.rt("R0016", "`repeat` result is too large", span))?;
+                let total = text
+                    .len()
+                    .checked_mul(count)
+                    .ok_or_else(|| self.rt("R0016", "`repeat` result is too large", span))?;
+                let mut result = String::with_capacity(total);
+                for _ in 0..count {
+                    result.push_str(text);
+                }
+                Ok(Value::str(result))
+            }
             "starts_with" | "ends_with" => {
                 self.arity(name, &args, 2, 2, span)?;
                 let text = match &args[0] {

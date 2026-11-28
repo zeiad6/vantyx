@@ -57,6 +57,7 @@ pub const BUILTINS: &[&str] = &[
     "trim",
     "trim_start",
     "trim_end",
+    "repeat",
     "starts_with",
     "ends_with",
     "replace",
@@ -3096,6 +3097,26 @@ impl<'a> Checker<'a> {
                     &Type::Str,
                     args[0].span,
                     &format!(" as the text for `{name}`"),
+                );
+                Type::Str
+            }
+            "repeat" => {
+                if !arity(self, 2, 2) {
+                    return Type::Str;
+                }
+                let text_ty = arg_ty(self, 0, Some(&Type::Str));
+                self.expect(
+                    &text_ty,
+                    &Type::Str,
+                    args[0].span,
+                    " as the text for `repeat`",
+                );
+                let count_ty = arg_ty(self, 1, Some(&Type::Int));
+                self.expect(
+                    &count_ty,
+                    &Type::Int,
+                    args[1].span,
+                    " as the count for `repeat`",
                 );
                 Type::Str
             }

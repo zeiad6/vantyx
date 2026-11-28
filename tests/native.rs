@@ -4066,6 +4066,75 @@ fn trim_start_and_trim_end_boundaries_match() {
 }
 
 #[test]
+fn text_repeat_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(repeat(\"ab\", 3))\n\
+                  \x20   print(repeat(\"é\", 2))\n\
+                  \x20   print(len(repeat(\"é\", 2)))\n\
+                  \x20   print(len(repeat(\"ab\", 0)))\n\
+                  \x20   print(len(repeat(\"ab\", -5)))\n\
+                  \x20   print(len(repeat(\"\", 100)))\n\
+                  \x20   print(repeat(\"a\", 1))\n\
+                  \x20   print(len(repeat(\"a\", 1)))\n";
+    let directory = workspace("text-repeat", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-repeat", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "ababab\néé\n2\n0\n0\n0\na\n1\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn text_repeat_overflow_matches() {
+    let source = "fn main():\n    print(repeat(\"abc\", 9223372036854775807))\n";
+    let directory = workspace("text-repeat-overflow", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-repeat-overflow", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(2));
+    assert_eq!(native.status.code(), Some(2));
+    for stderr in [&engines.interpreter.stderr, &native.stderr] {
+        let stderr = String::from_utf8_lossy(stderr);
+        assert!(stderr.contains("error[R0016]"), "{stderr}");
+        assert!(stderr.contains("`repeat` result is too large"), "{stderr}");
+    }
+    assert!(engines.interpreter.stdout.is_empty());
+    assert!(native.stdout.is_empty());
+}
+
+#[test]
+fn dynamic_repeat_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "repeat-any-unsupported",
+        "fn main():\n    let text: Any = \"ab\"\n    print(repeat(text, 2))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
 fn text_replace_empty_pattern_matches() {
     let source = "fn main():\n    print(replace(\"abc\", \"\", \"x\"))\n";
     let directory = workspace("text-empty-pattern", source);
@@ -4097,13 +4166,18 @@ fn text_builtins_evaluate_arguments_left_to_right() {
                   \x20   print(label)\n\
                   \x20   return label\n\
                   \n\
+                  fn number(label: Int) -> Int:\n\
+                  \x20   print(label)\n\
+                  \x20   return label\n\
+                  \n\
                   fn main():\n\
                   \x20   print(split(note(\"a-b\"), note(\"-\")))\n\
                   \x20   print(join([note(\"x\"), note(\"y\")], note(\":\")))\n\
                   \x20   print(replace(note(\"a-b\"), note(\"a\"), note(\"c\")))\n\
                   \x20   print(contains(note(\"banana\"), note(\"ana\")))\n\
                   \x20   print(starts_with(note(\"hello\"), note(\"he\")))\n\
-                  \x20   print(ends_with(note(\"hello\"), note(\"lo\")))\n";
+                  \x20   print(ends_with(note(\"hello\"), note(\"lo\")))\n\
+                  \x20   print(repeat(note(\"xy\"), number(2)))\n";
     let directory = workspace("text-argument-order", source);
     let Some(engines) = run_engines_in_mode(directory, "text-argument-order", true) else {
         return;
@@ -4116,7 +4190,7 @@ fn text_builtins_evaluate_arguments_left_to_right() {
     let native = engines.native.expect("native output");
     assert_eq!(engines.interpreter.status.code(), Some(0));
     assert_eq!(native.status.code(), Some(0));
-    let expected = "a-b\n-\n[\"a\", \"b\"]\nx\ny\n:\nx:y\na-b\na\nc\nc-b\nbanana\nana\ntrue\nhello\nhe\ntrue\nhello\nlo\ntrue\n";
+    let expected = "a-b\n-\n[\"a\", \"b\"]\nx\ny\n:\nx:y\na-b\na\nc\nc-b\nbanana\nana\ntrue\nhello\nhe\ntrue\nhello\nlo\ntrue\nxy\n2\nxyxy\n";
     assert_eq!(
         String::from_utf8_lossy(&engines.interpreter.stdout),
         expected

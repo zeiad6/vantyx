@@ -2303,6 +2303,15 @@ impl<'a> Emitter<'a> {
                 };
                 format!("{function}({})", self.expr(&args[0]))
             }
+            "repeat" => {
+                let text = self.expr(&args[0]);
+                let count = self.expr(&args[1]);
+                let text_name = self.fresh("text");
+                let count_name = self.fresh("count");
+                format!(
+                    "({{ vantyx_str {text_name} = {text}; int64_t {count_name} = {count}; vantyx_text_repeat({text_name}, {count_name}, {line}, {column}); }})"
+                )
+            }
             "starts_with" | "ends_with" => {
                 let function = if name == "starts_with" {
                     "vantyx_text_starts_with"
@@ -3627,6 +3636,8 @@ static int64_t vantyx_int_from_float(double value, int line, int column) {
 static vantyx_str vantyx_text_trim(vantyx_str text);
 static vantyx_str vantyx_text_trim_start(vantyx_str text);
 static vantyx_str vantyx_text_trim_end(vantyx_str text);
+static vantyx_str vantyx_text_repeat(vantyx_str text, int64_t count, int line,
+                                     int column);
 
 /* The interpreter trims Unicode whitespace and then uses Rust's strict
    integer/float grammars. `strtoll`/`strtod` alone accept forms Rust rejects
@@ -4130,6 +4141,29 @@ static vantyx_str vantyx_text_trim_end(vantyx_str text) {
     }
     if (end == length) return text;
     return vantyx_strndup(text, end);
+}
+
+/* `count <= 0` and empty text produce an empty string. A non-empty result
+   whose byte length cannot be represented is a checked runtime error, matching
+   the interpreter instead of the generic allocation-overflow diagnostic. */
+static vantyx_str vantyx_text_repeat(vantyx_str text, int64_t count,
+                                     int line, int column) {
+    if (count <= 0) return "";
+    size_t length = strlen(text);
+    if (length == 0) return "";
+    if ((uint64_t)count > (uint64_t)SIZE_MAX / (uint64_t)length) {
+        vantyx_rt_error("R0016", "`repeat` result is too large", line, column);
+    }
+    if (count == 1) return text;
+    size_t repeats = (size_t)count;
+    size_t total = length * repeats;
+    char* result = (char*)vantyx_alloc_array(
+        vantyx_checked_add(total, 1, "string"), 1);
+    for (size_t index = 0; index < repeats; index++) {
+        memcpy(result + index * length, text, length);
+    }
+    result[total] = '\0';
+    return result;
 }
 
 static bool vantyx_text_starts_with(vantyx_str text, vantyx_str prefix) {
