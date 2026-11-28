@@ -51,7 +51,9 @@ Implemented in `src/ai/`:
 - [x] Embedding vector math, normalization, cosine/dot with `f64`
       accumulation so large finite values cannot overflow into NaN scores.
 - [x] In-memory vector index.
-- [x] BM25 lexical retrieval.
+- [x] BM25 lexical retrieval with one inverse-document-frequency pass per
+      query term; measured 8,052 ms → 14.3 ms per query at 2,000 synthetic
+      documents (`benchmarks/ai/results/bm25-2026-11-28.txt`).
 - [x] JSON Schema subset validation.
 - [x] Tool registry with capabilities and allowlists.
 - [x] Bounded agent loop with cancellation.
@@ -79,8 +81,9 @@ run end-to-end; security tests cover denied capabilities and redaction.
       given synthesized ids. Reported usage must not understate
       `prompt_tokens + completion_tokens`, for chat, streamed chat, and
       embeddings. Per-request timeouts can only shorten the transport limit,
-      and HTTPS responses preserve status, headers, interim 1xx blocks, proxy
-      CONNECT preambles, and `Retry-After`.
+      and HTTPS responses, buffered and streamed, preserve status and headers
+      while skipping interim 1xx blocks and proxy CONNECT preambles;
+      `Retry-After` is preserved.
 - [x] llama.cpp/LM Studio and Ollama compatibility through the same
       OpenAI-compatible endpoint path.
 - [x] Explicit `--allow-network`; loopback default.
@@ -200,7 +203,7 @@ CLI cancellation keybinding and local-model evidence remain open.
       `/v1/embeddings`; ADR-0017).
 - [x] Batch embeddings and bounded FIFO cache with batch deduplication.
 - [x] In-memory vector index with deletion and cosine search.
-- [x] BM25 lexical retrieval.
+- [x] BM25 lexical retrieval with one document-frequency pass per query term.
 - [x] Strict-JSON index persistence with atomic replacement and 0600 Unix mode
       (ADR-0018).
 - [x] BM25 + cosine hybrid fusion using reciprocal-rank fusion.

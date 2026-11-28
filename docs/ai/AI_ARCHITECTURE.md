@@ -62,7 +62,7 @@ Rust API while language-level integration remains blocked.
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
 | `ai/openai.rs` | OpenAI-compatible request/response mapping, strict non-streamed tool-call and usage validation | Log secrets or prompts by default, or silently drop malformed calls |
-| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl), per-request timeout clamp, HTTPS status/header parsing, 1xx and proxy CONNECT skipping | Follow arbitrary redirects or exceed limits |
+| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl), per-request timeout clamp, HTTPS status/header parsing, 1xx and proxy CONNECT skipping in buffered and streamed responses | Follow arbitrary redirects or exceed limits |
 | `ai/sse.rs` | Incremental server-sent-events parser with per-event and per-line size limits | Buffer without bound |
 | `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
@@ -71,7 +71,7 @@ Rust API while language-level integration remains blocked.
 | `ai/dataset.rs` | Bounded JSONL validation, optional schema validation, top-level field/type summaries, numbered invalid lines, streaming SHA-256, deterministic train/held-out splits, label-stratified splits, exact duplicate-record removal, deterministic seeded shuffling | Tokenize, canonicalize, or modify datasets |
 | `ai/extract.rs` | Strict JSON extraction, schema validation, bounded repair with UTF-8-safe context truncation, usage accounting | Return unvalidated model output or exceed the repair limit |
 | `ai/embedding.rs` | Vector math with `f64`-accumulated cosine/normalization, zero/non-finite rejection, in-memory index | Hide O(n) search cost or admit NaN scores |
-| `ai/bm25.rs` | Deterministic lexical retrieval | Claim semantic retrieval |
+| `ai/bm25.rs` | Deterministic lexical retrieval with one document-frequency pass per query term | Claim semantic retrieval |
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, exact-text result deduplication, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
 | `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
