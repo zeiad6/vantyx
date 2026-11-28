@@ -3992,6 +3992,132 @@ fn sorted_orders_scalar_lists_stably() {
 }
 
 #[test]
+fn sort_orders_scalar_lists_in_place() {
+    let run = run_file(
+        "sort-boundaries",
+        "fn main():\n\
+         \x20   let ints = [3, -1, 2, 0, -1]\n\
+         \x20   sort(ints)\n\
+         \x20   print(ints)\n\
+         \x20   let alias = ints\n\
+         \x20   sort(alias)\n\
+         \x20   print(ints)\n\
+         \x20   let strings: List[Str] = [\"b\", \"a\", \"aa\", \"\", \"A\", \"z\", \"é\"]\n\
+         \x20   sort(strings)\n\
+         \x20   print(strings)\n\
+         \x20   let flags: List[Bool] = [true, false, true]\n\
+         \x20   sort(flags)\n\
+         \x20   print(flags)\n\
+         \x20   let floats: List[Float] = [2.5, -0.0, 0.0, 1.5, float(\"NaN\"), -1.0, float(\"NaN\")]\n\
+         \x20   sort(floats)\n\
+         \x20   print(floats)\n\
+         \x20   let zeros: List[Float] = [0.0, -0.0]\n\
+         \x20   sort(zeros)\n\
+         \x20   print(zeros)\n\
+         \x20   let empty: List[Int] = []\n\
+         \x20   sort(empty)\n\
+         \x20   print(empty)\n\
+         \x20   let one: List[Int] = [7]\n\
+         \x20   sort(one)\n\
+         \x20   print(one)\n\
+         \x20   print(sort(one))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[-1, -1, 0, 2, 3]\n\
+         [-1, -1, 0, 2, 3]\n\
+         [\"\", \"A\", \"a\", \"aa\", \"b\", \"z\", \"é\"]\n\
+         [false, true, true]\n\
+         [-1.0, -0.0, 0.0, 1.5, 2.5, NaN, NaN]\n\
+         [0.0, -0.0]\n\
+         []\n\
+         [7]\n\
+         ()\n"
+    );
+}
+
+#[test]
+fn sort_rejects_non_scalar_lists_and_wrong_arity() {
+    let run = check_file(
+        "sort-types",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \n\
+         fn main():\n\
+         \x20   sort(3)\n\
+         \x20   sort()\n\
+         \x20   sort([[1, 2]])\n\
+         \x20   sort([Point(1)])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`sort` expects a List"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("`sort` requires a List of Int, Float, Str, or Bool"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn sort_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "sort-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [2, 1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   sort(alias)\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[1, 2]\n");
+
+    let bad_target = run_file(
+        "sort-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   sort(bad)\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `sort`"),
+        "{}",
+        bad_target.stderr
+    );
+
+    let mixed = run_file(
+        "sort-dynamic-mixed",
+        "fn main():\n\
+         \x20   let mixed: Any = [1, \"a\"]\n\
+         \x20   sort(mixed)\n",
+    );
+    assert_eq!(mixed.code, 2, "stderr: {}", mixed.stderr);
+    assert!(mixed.stderr.contains("error[R0005]"), "{}", mixed.stderr);
+    assert!(
+        mixed
+            .stderr
+            .contains("homogeneous List of Int, Float, Str, or Bool"),
+        "{}",
+        mixed.stderr
+    );
+}
+
+#[test]
 fn sorted_rejects_non_scalar_lists_and_wrong_arity() {
     let run = check_file(
         "sorted-types",

@@ -1503,6 +1503,77 @@ fn dynamic_get_or_is_rejected_with_e0401() {
 }
 
 #[test]
+fn sort_matches() {
+    assert_same(
+        "sort-boundaries",
+        "fn main():\n\
+         \x20   let ints = [3, -1, 2, 0, -1]\n\
+         \x20   sort(ints)\n\
+         \x20   print(ints)\n\
+         \x20   let alias = ints\n\
+         \x20   sort(alias)\n\
+         \x20   print(ints)\n\
+         \x20   let strings: List[Str] = [\"b\", \"a\", \"aa\", \"\", \"A\", \"z\", \"é\"]\n\
+         \x20   sort(strings)\n\
+         \x20   print(strings)\n\
+         \x20   let flags: List[Bool] = [true, false, true]\n\
+         \x20   sort(flags)\n\
+         \x20   print(flags)\n\
+         \x20   let floats: List[Float] = [2.5, -0.0, 0.0, 1.5, float(\"NaN\"), -1.0, float(\"NaN\")]\n\
+         \x20   sort(floats)\n\
+         \x20   print(floats)\n\
+         \x20   let zeros: List[Float] = [0.0, -0.0]\n\
+         \x20   sort(zeros)\n\
+         \x20   print(zeros)\n\
+         \x20   let empty: List[Int] = []\n\
+         \x20   sort(empty)\n\
+         \x20   print(empty)\n\
+         \x20   let one: List[Int] = [7]\n\
+         \x20   sort(one)\n\
+         \x20   print(one)\n\
+         \x20   print(sort(one))\n",
+    );
+}
+
+#[test]
+fn sort_evaluation_order_matches() {
+    assert_same(
+        "sort-order",
+        "fn make() -> List[Int]:\n\
+         \x20   print(\"list\")\n\
+         \x20   return [2, 1]\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = make()\n\
+         \x20   sort(xs)\n\
+         \x20   print(xs)\n",
+    );
+}
+
+#[test]
+fn any_sort_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "sort-any-target-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    sort(xs)\n",
+        ),
+        (
+            "sort-any-parameter-unsupported",
+            "fn order(xs: Any) -> Unit:\n    sort(xs)\n\nfn main():\n    order([1])\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

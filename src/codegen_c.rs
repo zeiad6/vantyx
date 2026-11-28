@@ -2354,6 +2354,20 @@ impl<'a> Emitter<'a> {
                 };
                 format!("{function}({})", self.expr(&args[0]))
             }
+            "sort" => {
+                let IrType::List(inner) = &args[0].ty else {
+                    unreachable!("IR rejected sort on this type");
+                };
+                let function = match &**inner {
+                    IrType::Int => "vantyx_list_sort_int",
+                    IrType::Float => "vantyx_list_sort_float",
+                    IrType::Str => "vantyx_list_sort_str",
+                    IrType::Bool => "vantyx_list_sort_bool",
+                    _ => unreachable!("IR rejected sort on this element type"),
+                };
+                let list_text = self.expr(&args[0]);
+                format!("({{ {function}({list_text}); (vantyx_unit)0; }})")
+            }
             "reverse" => {
                 let IrType::List(_) = &args[0].ty else {
                     unreachable!("IR rejected reverse on this type");
@@ -4191,6 +4205,34 @@ static VantyxList* vantyx_list_sorted_str(VantyxList* list) {
 
 static VantyxList* vantyx_list_sorted_bool(VantyxList* list) {
     return vantyx_list_sorted(list, sizeof(bool), &vantyx_desc_bool, vantyx_sort_cmp_bool);
+}
+
+/* Sort the list's elements in place with the same stable merge sort and
+   comparator used by `sorted`. The temporary merge buffer is released before
+   returning; the list's item buffer keeps its allocation. */
+static void vantyx_list_sort(VantyxList* list, VantyxSortCmp compare) {
+    if (list->len < 2) return;
+    unsigned char* temp = (unsigned char*)vantyx_alloc_array(
+        (size_t)list->len, (size_t)list->elem_size);
+    vantyx_merge_sort(list->items, (size_t)list->len, (size_t)list->elem_size,
+                      compare, temp);
+    free(temp);
+}
+
+static void vantyx_list_sort_int(VantyxList* list) {
+    vantyx_list_sort(list, vantyx_sort_cmp_int);
+}
+
+static void vantyx_list_sort_float(VantyxList* list) {
+    vantyx_list_sort(list, vantyx_sort_cmp_float);
+}
+
+static void vantyx_list_sort_str(VantyxList* list) {
+    vantyx_list_sort(list, vantyx_sort_cmp_str);
+}
+
+static void vantyx_list_sort_bool(VantyxList* list) {
+    vantyx_list_sort(list, vantyx_sort_cmp_bool);
 }
 
 /* Text builtins (ADR-0028). Strings are UTF-8 and immutable; helpers may

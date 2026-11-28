@@ -2829,6 +2829,35 @@ impl<'a> Builder<'a> {
                 }
                 IrType::List(inner.clone())
             }
+            "sort" => {
+                if lowered.len() != 1 {
+                    return Err(IrError::internal("`sort` arity was not validated", span));
+                }
+                let IrType::List(inner) = &lowered[0].ty else {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `sort` requires a List, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "run this program with `vantyx run`",
+                    ));
+                };
+                if !matches!(
+                    **inner,
+                    IrType::Int | IrType::Float | IrType::Str | IrType::Bool
+                ) {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `sort` requires a List of Int, Float, Str, or Bool, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "sort the list manually or run this program with `vantyx run`",
+                    ));
+                }
+                IrType::Unit
+            }
             "reverse" => {
                 if lowered.len() != 1 {
                     return Err(IrError::internal("`reverse` arity was not validated", span));

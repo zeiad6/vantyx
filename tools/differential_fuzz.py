@@ -253,6 +253,9 @@ fn main():
     print(xs)
     swap(xs, 1, len(xs) - 2)
     print(xs)
+    let unsorted: List[Int] = [{", ".join(str(rng.randint(-5, 9)) for _ in range(n))}]
+    sort(unsorted)
+    print(unsorted)
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))

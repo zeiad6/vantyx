@@ -2544,6 +2544,17 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Value::list_typed(sorted, elem_ty))
             }
+            "sort" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::List(list) = &args[0] else {
+                    return Err(self.type_error(" in `sort`", "`List`", &args[0], span));
+                };
+                let mut items = list.items.borrow_mut();
+                if let Err(expected) = sort_scalar_values(items.as_mut_slice()) {
+                    return Err(self.type_error(" in `sort`", expected, &args[0], span));
+                }
+                Ok(Value::Unit)
+            }
             "reverse" => {
                 self.arity(name, &args, 1, 1, span)?;
                 let Value::List(list) = &args[0] else {

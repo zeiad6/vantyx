@@ -29,6 +29,7 @@ pub const BUILTINS: &[&str] = &[
     "remove",
     "get_or",
     "sorted",
+    "sort",
     "reverse",
     "keys",
     "values",
@@ -3250,6 +3251,42 @@ impl<'a> Checker<'a> {
                         Type::List(Box::new(Type::Any))
                     }
                 }
+            }
+            "sort" => {
+                if !arity(self, 1, 1) {
+                    return Type::Unit;
+                }
+                let list_ty = arg_ty(self, 0, None);
+                match &list_ty {
+                    Type::List(inner)
+                        if matches!(**inner, Type::Int | Type::Float | Type::Str | Type::Bool) => {}
+                    Type::List(_) => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0301",
+                                format!(
+                                    "`sort` requires a List of Int, Float, Str, or Bool, found `{list_ty}`"
+                                ),
+                                args[0].span,
+                            )
+                            .with_help(
+                                "sort a homogeneous scalar list; structural values have no defined order",
+                            ),
+                        );
+                    }
+                    Type::Any => {}
+                    other => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0301",
+                                format!("`sort` expects a List, found `{other}`"),
+                                args[0].span,
+                            )
+                            .with_help("pass a list of Int, Float, Str, or Bool"),
+                        );
+                    }
+                }
+                Type::Unit
             }
             "reverse" => {
                 if !arity(self, 1, 1) {
