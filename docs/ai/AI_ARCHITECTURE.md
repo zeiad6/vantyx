@@ -1,6 +1,6 @@
 # AI Architecture
 
-Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters (a cloud embedding model was exercised on 2026-11-24; local embedding models pending); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
+Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters and grounded answers that verify citation targets and exact quotes (a cloud embedding model was exercised on 2026-11-24; local embedding models pending; semantic entailment is not verified); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
 Date: 2026-11-28
 Related: `AI_RESEARCH.md`, `AI_SECURITY.md`, `AI_ROADMAP.md`, ADR-0007,
 ADR-0014, ADR-0015, ADR-0017, ADR-0018, ADR-0024, ADR-0025, ADR-0058
@@ -24,7 +24,7 @@ This avoids two failure modes:
 | Track | Scope | Current state |
 | --- | --- | --- |
 | A — Core Vantyx | Lexer, parser, checker, interpreter, native backend, memory, modules, tooling | v0.1 subset verified; modules implemented; async/generics missing |
-| B — AI Vantyx | Providers, local inference, structured output, embeddings, RAG, tools, agents, evaluation | Offline foundation, compatible-endpoint adapter, structured extraction, streamed text chat and tool-call assembly, cancellable streams, optional agent streaming, embedding providers/cache, local retrieval/evaluation, structured source/extension filters, incremental vector reuse, and MMR diversity reranking implemented; a live cloud provider and embedding model were verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, while local live providers, an interactive CLI cancellation keybinding, and grounded generation remain pending; cloud access is not guaranteed |
+| B — AI Vantyx | Providers, local inference, structured output, embeddings, RAG, tools, agents, evaluation | Offline foundation, compatible-endpoint adapter, structured extraction, streamed text chat and tool-call assembly, cancellable streams, optional agent streaming, embedding providers/cache, local retrieval/evaluation, structured source/extension filters, grounded answers with verified citation targets and exact quotes, incremental vector reuse, and MMR diversity reranking implemented; a live cloud provider and embedding model were verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, while local live providers, an interactive CLI cancellation keybinding, and semantic entailment checks remain pending; cloud access is not guaranteed |
 
 Track B must not wait for the entire Track A roadmap. It may use the host CLI and
 Rust API while language-level integration remains blocked.
@@ -72,6 +72,7 @@ Rust API while language-level integration remains blocked.
 | `ai/embedding.rs` | Vector math, normalization, in-memory index | Hide O(n) search cost |
 | `ai/bm25.rs` | Deterministic lexical retrieval | Claim semantic retrieval |
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
+| `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
 | `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
 | `ai/agent.rs` | Bounded plan/act loop, cancellation, state | Run without step/token/time limits |
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
@@ -423,10 +424,14 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
                                       optional MMR diversity reranking
                                                     ↓
                                       retrieval evaluation (recall/precision/MRR)
+                                                    ↓
+                    optional grounded answer → citation and exact-quote checks
 ```
 
-- `ai/rag.rs` implements the host-side path and stops before generation. It
-  never claims that an answer is grounded merely because chunks were retrieved.
+- `ai/rag.rs` implements the host-side retrieval path and stops before
+  generation. It never claims that an answer is grounded merely because chunks
+  were retrieved. `ai/grounded.rs` adds the optional generation step and its
+  bounded verification.
 - Ingestion is confined to one canonical root and skips symlinks, hidden paths,
   VCS/build directories, and extensions outside an allowlist. File count,
   per-file bytes, total source bytes, chunk count, chunk size, overlap, query
@@ -474,6 +479,11 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - Evaluation reports recall@k, precision@k, MRR, and per-query retrievals over
   exact chunk-id or source-path labels. It does not measure answer accuracy,
   hallucination rate, or grounding.
+- `vantyx ai ask` adds grounded generation on top of retrieval. Sources are
+  numbered and JSON-escaped; verification resolves `[n]` markers, checks exact
+  quoted spans against cited sources, and flags long sentences without a
+  citation. Status names (`cited`, `partial`, `uncited`, `not_found`) describe
+  citation bookkeeping, not semantic entailment. See `GROUNDED_GENERATION.md`.
 
 ## Tools and agents
 

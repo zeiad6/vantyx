@@ -7,8 +7,8 @@ blocked; AI-3 structured extraction, streamed text chat, cancellable streams,
 and bounded streamed tool-call assembly complete, with opt-in streamed agent
 turns (an interactive CLI cancellation keybinding is open; cloud live evidence
 recorded); AI-4 host-side embeddings, retrieval, citations,
-evaluation, MMR diversity reranking, and structured source/extension filtering
-complete
+evaluation, MMR diversity reranking, structured source/extension filtering, and
+grounded answers with verified citation targets and exact quotes complete
 Date: 2026-11-28
 Related: `AI_ARCHITECTURE.md`, `AI_RESEARCH.md`, `AI_SECURITY.md`,
 `RESEARCH/HISTORICAL_REQUIREMENTS_AUDIT.md`
@@ -195,7 +195,10 @@ CLI cancellation keybinding and local-model evidence remain open.
 - [ ] Arbitrary key/value metadata fields, cross-source deduplication, and
       measured reranking quality.
 - [ ] Licensed multi-document corpus; latency and memory measurements.
-- [ ] Grounded generation after retrieval evaluation.
+- [x] Grounded answers with numbered sources: citation-marker resolution,
+      exact-quote verification, uncited-sentence detection, `--require-citations`,
+      and an offline `vantyx ai ask` path. Semantic entailment, confidence, and
+      answer-quality measurement remain open; see `GROUNDED_GENERATION.md`.
 
 Evidence (2026-11-24): the full gate passes 507 tests (the 469-test T-057 gate
 plus twenty-two language I/O tests from T-058–T-060, ten rename/copy tests
@@ -213,10 +216,12 @@ semantic model; a live cloud embedding model was exercised on 2026-11-24
 (T-067) and re-verified at 20:59Z, while local trained embedding-model
 verification and measured retrieval-quality gains remain open.
 
-Exit gate: met for retrieval only. A local fixture produces reproducible
-retrieval metrics and every hit carries source and line citations. No answer is
-generated, so no grounding claim is made. Grounded generation remains a later
-step that requires retrieved sources, generation, and evaluation together.
+Exit gate: met for retrieval and citation bookkeeping. A local fixture produces
+reproducible retrieval metrics and every hit carries source and line citations.
+`vantyx ai ask` can generate an answer, resolve every supplied citation number,
+verify exact quotes, and flag long uncited sentences. It does not prove
+entailment, does not score confidence, and has not been evaluated for answer
+quality on a licensed corpus.
 
 ## Phase AI-5 — Tools and agents 🚧
 

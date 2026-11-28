@@ -2679,6 +2679,263 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
 }
 
 #[test]
+fn rag_ask_verifies_citations_with_scripted_mock() {
+    let root = temp_path("rag-ask-corpus");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("rust.md"),
+        "# Rust\nRust enforces memory safety without a garbage collector.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-ask-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--mode", "lexical", "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let cited = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "1",
+            "--provider",
+            "mock",
+            "--response",
+            "Rust enforces memory safety [1]. It does so \"without a garbage collector\" [1].",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(cited.status, 0, "{}", cited.stderr);
+    let value = vantyx::ai::parse(cited.stdout.trim()).expect("ask JSON");
+    assert_eq!(
+        value.get("sources").and_then(|value| value.as_u64()),
+        Some(1)
+    );
+    let answer = value.get("answer").expect("answer object");
+    assert_eq!(
+        answer.get("status").and_then(|value| value.as_str()),
+        Some("cited")
+    );
+    let citations = answer
+        .get("citations")
+        .and_then(|value| value.as_array())
+        .expect("citations");
+    assert_eq!(citations.len(), 1);
+    assert_eq!(
+        citations[0].get("source").and_then(|value| value.as_str()),
+        Some("rust.md")
+    );
+    let quotes = answer
+        .get("quotes")
+        .and_then(|value| value.as_array())
+        .expect("quotes");
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(
+        quotes[0].get("verified").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+
+    let uncited = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "1",
+            "--provider",
+            "mock",
+            "--response",
+            "Rust is memory safe [9].",
+            "--require-citations",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(uncited.status, 1);
+    assert!(
+        uncited.stderr.contains("citation requirements"),
+        "{}",
+        uncited.stderr
+    );
+    let value = vantyx::ai::parse(uncited.stdout.trim()).expect("uncited ask JSON");
+    let answer = value.get("answer").expect("uncited answer");
+    assert_eq!(
+        answer.get("status").and_then(|value| value.as_str()),
+        Some("uncited")
+    );
+    assert_eq!(
+        answer
+            .get("unresolved_citations")
+            .and_then(|value| value.as_array())
+            .map(|values| values.len()),
+        Some(1)
+    );
+
+    let no_hits = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--source-prefix",
+            "missing/",
+            "--provider",
+            "mock",
+            "--response",
+            "x [1]",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(no_hits.status, 1);
+    assert!(
+        no_hits.stderr.contains("no chunks matched"),
+        "{}",
+        no_hits.stderr
+    );
+
+    let refused = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--require-citations",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(refused.status, 64);
+    assert!(refused.stderr.contains("--require-citations"));
+
+    let too_many = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--top-k",
+            "9",
+            "--provider",
+            "mock",
+            "--response",
+            "x",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(too_many.status, 64);
+    assert!(too_many.stderr.contains("at most 8"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
+fn rag_ask_uses_a_loopback_openai_endpoint() {
+    let root = temp_path("rag-ask-openai-corpus");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("rust.md"),
+        "# Rust\nRust enforces memory safety without a garbage collector.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-ask-openai-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let body = r#"{"model":"demo","choices":[{"message":{"role":"assistant","content":"Rust enforces memory safety [1]."},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":8,"total_tokens":48}}"#;
+    let (endpoint, handle) = serve_openai_once(body);
+    let run = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "hybrid",
+            "--top-k",
+            "1",
+            "--provider",
+            "openai",
+            "--model",
+            "demo",
+            "--endpoint",
+            &endpoint,
+            "--api-key-env",
+            "VANTYX_TEST_KEY",
+            "--json",
+        ],
+        None,
+        &[("VANTYX_TEST_KEY", "local-test-key")],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    let value = vantyx::ai::parse(run.stdout.trim()).expect("loopback ask JSON");
+    assert_eq!(
+        value
+            .get("answer")
+            .and_then(|value| value.get("status"))
+            .and_then(|value| value.as_str()),
+        Some("cited")
+    );
+    assert_eq!(
+        value
+            .get("usage")
+            .and_then(|value| value.get("total_tokens"))
+            .and_then(|value| value.as_u64()),
+        Some(48)
+    );
+    let captured = handle.join().unwrap();
+    assert!(captured.contains("Authorization: Bearer local-test-key"));
+    assert!(captured.contains("sources"));
+    assert!(captured.contains("question"));
+    assert!(captured.contains("rust.md"));
+    assert!(captured.contains("untrusted"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
 fn rag_diverse_search_deduplicates_and_marks_reranking() {
     let root = temp_path("rag-diverse-corpus");
     fs::create_dir_all(&root).unwrap();

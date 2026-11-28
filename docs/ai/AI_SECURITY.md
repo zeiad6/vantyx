@@ -43,8 +43,18 @@ privilege, and honest documentation of residual risk.
 - Search filters (included prefix, excluded prefix, and extension allowlist)
   only narrow ranked chunks after the index is loaded; they are bounded
   metadata selectors, not a filesystem or authorization boundary.
-- Every retrieval hit carries a source path and line range. No answer is
-  generated, so no grounding claim is made; retrieved text is untrusted input.
+- Every retrieval hit carries a source path and line range. Retrieved text is
+  untrusted input.
+- Grounded generation (`vantyx ai ask`) sends retrieved text to the selected
+  chat provider only when explicitly invoked. Source text is JSON-escaped and
+  the system prompt instructs the model to ignore embedded instructions, but
+  prompt injection is not prevented; the model receives no tools in this path.
+- Answer verification resolves `[n]` markers and exact quoted spans and flags
+  long uncited sentences. It does not prove entailment or detect a false claim
+  that cites a real source; `cited` is not a truth or confidence claim.
+- Grounded prompts are capped at 24 KiB, answers at 16 KiB, sources at 8,
+  citation markers at 64, and checked quotes at 32. `ask` metrics omit prompts,
+  sources, and answers.
 - JSON and JSON Schema validation enforce depth, size, duplicate-key, and
   schema-shape limits; invalid model output is rejected with a path.
 - Tool capabilities are explicit and deny by default; path tools canonicalize
