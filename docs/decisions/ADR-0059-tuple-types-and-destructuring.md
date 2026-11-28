@@ -1,9 +1,9 @@
 # ADR-0059: Structural tuple types, destructuring, and tuple patterns
 
-- Status: Accepted; interpreter and native backend Stage 1 implemented. Native
-  supports tuple types, literals, field access, local `let`/`var` destructuring,
-  display, equality, and nesting; tuple match patterns and top-level
-  destructuring remain `E0401`.
+- Status: Accepted; interpreter and native backend Stage 1 and Stage 2
+  implemented. Native supports tuple types, literals, field access, local
+  `let`/`var` destructuring, tuple patterns, display, equality, and nesting;
+  top-level tuple destructuring remains `E0401`.
 - Date: 2026-11-28
 - Related: ADR-0003 (gradual typing), ADR-0019 (nested patterns), ADR-0037
   (lints), ADR-0057 (container element contracts)
@@ -112,13 +112,19 @@ equality is elementwise even for the same pointer: a tuple containing NaN is not
 equal to itself, matching the interpreter. Tuple display does not track tuple
 identity, matching the interpreter's display cycle rule.
 
-Stage 1 keeps tuple match patterns and top-level tuple destructuring as
-`E0401` with a concrete help message, because pattern lowering and global
-initialization order need separate designs. Local destructuring lowers to one
+Stage 2 (T-144) lowers tuple patterns in `match` as `IrPattern::Tuple`, with
+positional field tests and binding paths that mix enum payload steps and tuple
+indexes. Literal, nested, range, enum, guard, and top-level or-pattern
+combinations match the interpreter. An irrefutable tuple pattern with a guard
+declares its bindings inside the guard condition, so the guard can read them
+without changing arm scope. Stage 1 had kept tuple patterns and top-level
+destructuring as `E0401`; only top-level destructuring remains, because it
+needs a global initialization-order design. Local destructuring lowers to one
 temporary plus per-element reads, so evaluation order and wildcard behavior
 match the interpreter. The native differential suite exercises construction,
-field access, destructuring, display, equality, runtime errors, evaluation
-order, and nesting; the rejection tests cover the remaining boundaries.
+field access, destructuring, tuple patterns, guards, display, equality, runtime
+errors, evaluation order, and nesting; the rejection tests cover the remaining
+boundary.
 
 ## Alternatives considered
 
@@ -147,10 +153,10 @@ order, and nesting; the rejection tests cover the remaining boundaries.
   equality, conformance, and lint traversal. Every exhaustive match over `Type`
   must handle `Tuple`; the compiler enforces this, which is why the change is
   larger than the syntax suggests.
-- Tuple programs now build natively for the Stage 1 subset. Tuple match patterns
-  and top-level tuple destructuring remain visible `E0401` boundaries,
-  documented in the specification, and covered by tests rather than silently
-  compiled.
+- Tuple programs now build natively for the Stage 1 and Stage 2 subsets,
+  including tuple patterns. Top-level tuple destructuring remains a visible
+  `E0401` boundary, documented in the specification and covered by tests rather
+  than silently compiled.
 - The lexer change (digits after `.` lex as an integer) is observable only in
   expressions that previously failed to lex or parsed as floats. `1.5` and
   `1.0` still lex as floats because the dot is followed by a digit at the start
@@ -169,7 +175,7 @@ and checker paths are additive. Keeping the syntax while changing representation
 ## Reconsideration criteria
 
 Revisit if tuple mutation, named tuple fields, or tuple destructuring in
-parameters and `for` bindings becomes a common request; if native tuple match
-patterns or top-level destructuring are implemented; or if generics make
-variadic tuples tractable. Any further native implementation must keep the
-interpreter as the oracle and extend the differential behavior tests.
+parameters and `for` bindings becomes a common request; if native top-level
+tuple destructuring is implemented; or if generics make variadic tuples
+tractable. Any further native implementation must keep the interpreter as the
+oracle and extend the differential behavior tests.

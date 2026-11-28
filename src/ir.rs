@@ -338,6 +338,10 @@ pub enum IrPattern {
         /// One entry per payload field, in declaration order.
         fields: Vec<IrPatternField>,
     },
+    /// Structural tuple pattern with one element pattern per position.
+    Tuple {
+        elements: Vec<IrPattern>,
+    },
     /// Top-level alternatives that share one binding set. Every alternative
     /// must bind the same names with the same types; each binding records the
     /// payload path for the alternative that introduced it.
@@ -359,11 +363,12 @@ pub enum IrLiteral {
     Str(String),
 }
 
-/// One payload access step: `value->payload.<variant>.<field>`.
+/// One access step from the match scrutinee to a binding: an enum payload
+/// field or a positional tuple element.
 #[derive(Clone, Debug)]
-pub struct IrFieldPath {
-    pub variant: String,
-    pub field: String,
+pub enum IrFieldPath {
+    Variant { variant: String, field: String },
+    Tuple { index: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -385,6 +390,11 @@ impl IrPattern {
             IrPattern::Variant { fields, .. } => {
                 for field in fields {
                     field.pattern.collect_bindings(out);
+                }
+            }
+            IrPattern::Tuple { elements } => {
+                for element in elements {
+                    element.collect_bindings(out);
                 }
             }
             IrPattern::Or { alternatives } => {
@@ -1803,7 +1813,7 @@ impl<'a> Builder<'a> {
                 let mut lowered = Vec::with_capacity(fields.len());
                 for (field_pattern, field) in fields.iter().zip(variant.fields.iter()) {
                     let mut path = prefix.to_vec();
-                    path.push(IrFieldPath {
+                    path.push(IrFieldPath::Variant {
                         variant: variant.name.clone(),
                         field: field.name.clone(),
                     });
@@ -1834,11 +1844,49 @@ impl<'a> Builder<'a> {
                     fields: lowered,
                 })
             }
-            Pattern::Tuple { span, .. } => Err(IrError::unsupported(
-                "native tuple patterns are not supported",
-                *span,
-                "match on a struct or enum instead, or run this program with `vantyx run`",
-            )),
+            Pattern::Tuple { elements, span } => {
+                let IrType::Tuple(types) = expected else {
+                    return Err(IrError::internal(
+                        format!(
+                            "tuple pattern does not match native type `{}`",
+                            expected.name()
+                        ),
+                        *span,
+                    ));
+                };
+                if types.len() != elements.len() {
+                    return Err(IrError::internal(
+                        format!(
+                            "tuple pattern has {} element(s) but its type has {}",
+                            elements.len(),
+                            types.len()
+                        ),
+                        *span,
+                    ));
+                }
+                let mut lowered = Vec::with_capacity(elements.len());
+                for (index, (element, element_ty)) in elements.iter().zip(types).enumerate() {
+                    let mut path = prefix.to_vec();
+                    path.push(IrFieldPath::Tuple { index });
+                    let element = match element {
+                        PatternArg::Wildcard { .. } => IrPattern::Wildcard,
+                        PatternArg::Bind { name, name_span } => {
+                            self.declare_local(name, element_ty.clone());
+                            IrPattern::Bind(IrBinding {
+                                name: name.clone(),
+                                ty: element_ty.clone(),
+                                span: *name_span,
+                                path,
+                            })
+                        }
+                        PatternArg::Nested { pattern, .. } => {
+                            self.lower_pattern(pattern, element_ty, &path)?
+                        }
+                    };
+                    lowered.push(element);
+                }
+                Ok(IrPattern::Tuple { elements: lowered })
+            }
             Pattern::Or { alternatives, span } => {
                 let mut lowered = Vec::with_capacity(alternatives.len());
                 let mut expected_signature: Option<Vec<(String, IrType)>> = None;

@@ -6927,29 +6927,133 @@ fn tuple_runtime_error_matches() {
 }
 
 #[test]
-fn tuple_patterns_are_rejected_with_e0401() {
-    for (name, source) in [
-        (
-            "tuple-pattern-unsupported",
-            "fn main():\n    let pair = (1, 2)\n    match pair:\n        (a, b):\n            print(a, b)\n",
-        ),
-        (
-            "nested-tuple-pattern-unsupported",
-            "fn main():\n    let pair = (1, (2, 3))\n    match pair:\n        (a, (b, c)):\n            print(a, b, c)\n",
-        ),
-        (
-            "literal-tuple-pattern-unsupported",
-            "fn main():\n    let pair = (1, 2)\n    match pair:\n        (1, b):\n            print(b)\n        _:\n            print(\"no\")\n",
-        ),
-    ] {
-        let Some(engines) = run_engines(name, source) else {
-            return;
-        };
-        assert_eq!(engines.build.status.code(), Some(1), "{name}");
-        let stderr = String::from_utf8_lossy(&engines.build.stderr);
-        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
-        assert!(stderr.contains("tuple"), "{name}: {stderr}");
-    }
+fn tuple_patterns_match() {
+    assert_same(
+        "tuple-patterns",
+        "enum Shape:\n\
+         \x20   Circle(radius: Int)\n\
+         \x20   Rect(w: Int, h: Int)\n\
+         \n\
+         fn pair() -> (Int, Str):\n\
+         \x20   return (2, \"two\")\n\
+         \n\
+         fn main():\n\
+         \x20   match (1, \"a\"):\n\
+         \x20       (1, text):\n\
+         \x20           print(\"one\", text)\n\
+         \x20       (n, _):\n\
+         \x20           print(\"other\", n)\n\
+         \x20   match (2, (3, true)):\n\
+         \x20       (a, (b, flag)):\n\
+         \x20           print(a, b, flag)\n\
+         \x20   match (Circle(5), \"c\"):\n\
+         \x20       (Circle(radius), label):\n\
+         \x20           print(\"circle\", radius, label)\n\
+         \x20       (Rect(w, h), label):\n\
+         \x20           print(\"rect\", w, h, label)\n\
+         \x20   match (5, \"r\"):\n\
+         \x20       (0..3, text):\n\
+         \x20           print(\"low\", text)\n\
+         \x20       (3..=5, text):\n\
+         \x20           print(\"high\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"out\")\n\
+         \x20   match pair():\n\
+         \x20       (1, _):\n\
+         \x20           print(\"one\")\n\
+         \x20       (2, text):\n\
+         \x20           print(\"call\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"other\")\n\
+         \x20   let result = match pair():\n\
+         \x20       (a, b): a + len(b)\n\
+         \x20   print(result)\n\
+         \x20   match (true, \"x\"):\n\
+         \x20       (true, text):\n\
+         \x20           print(\"yes\", text)\n\
+         \x20       (false, _):\n\
+         \x20           print(\"no\")\n",
+    );
+}
+
+#[test]
+fn tuple_pattern_guards_and_or_patterns_match() {
+    assert_same(
+        "tuple-pattern-guards",
+        "fn main():\n\
+         \x20   match (3, \"x\"):\n\
+         \x20       (n, text) if n > 2:\n\
+         \x20           print(\"guard\", n, text)\n\
+         \x20       _:\n\
+         \x20           print(\"no guard\")\n\
+         \x20   match (1, (true, \"z\")):\n\
+         \x20       (n, (flag, text)) if flag and n == 1:\n\
+         \x20           print(\"nested guard\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"nested no\")\n\
+         \x20   match (1, (true, \"z\")):\n\
+         \x20       (1, (flag, text)) if flag:\n\
+         \x20           print(\"refutable guard\", text)\n\
+         \x20       _:\n\
+         \x20           print(\"refutable no\")\n\
+         \x20   match (1, 2):\n\
+         \x20       (1, b) | (2, b):\n\
+         \x20           print(\"or\", b)\n\
+         \x20       _:\n\
+         \x20           print(\"or other\")\n\
+         \x20   let value = match (4, 5):\n\
+         \x20       (a, b) if a < b: a + b\n\
+         \x20       (a, b): a - b\n\
+         \x20   print(value)\n",
+    );
+}
+
+#[test]
+fn tuple_pattern_bindings_keep_value_semantics() {
+    assert_same(
+        "tuple-pattern-bindings",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn main():\n\
+         \x20   let pair = (Point(1, 2), (3, \"z\"))\n\
+         \x20   match pair:\n\
+         \x20       (point, (n, text)):\n\
+         \x20           print(point.x, n, text)\n\
+         \x20   let table: Map[(Int, Str), Int] = {(1, \"a\"): 2}\n\
+         \x20   match (table, 1):\n\
+         \x20       (m, key):\n\
+         \x20           print(m[(1, \"a\")], key)\n\
+         \x20   match ((\"nested\", true), 4):\n\
+         \x20       (inner, _):\n\
+         \x20           print(inner.0, inner.1)\n",
+    );
+}
+
+#[test]
+fn tuple_pattern_guard_runtime_error_matches() {
+    let Some(engines) = run_engines(
+        "tuple-pattern-guard-error",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   match (1, 2):\n\
+         \x20       (a, b) if xs[3] == a:\n\
+         \x20           print(\"matched\", b)\n\
+         \x20       _:\n\
+         \x20           print(\"fallback\")\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
 }
 
 #[test]

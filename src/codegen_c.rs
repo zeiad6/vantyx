@@ -1050,6 +1050,20 @@ impl<'a> Emitter<'a> {
                 }
                 Some(conditions.join(" && "))
             }
+            IrPattern::Tuple { elements } => {
+                let mut conditions = Vec::new();
+                for (index, element) in elements.iter().enumerate() {
+                    let child = format!("{base}->vantyx_t{index}");
+                    if let Some(condition) = self.pattern_condition(element, &child) {
+                        conditions.push(condition);
+                    }
+                }
+                if conditions.is_empty() {
+                    None
+                } else {
+                    Some(conditions.join(" && "))
+                }
+            }
             IrPattern::Or { alternatives } => {
                 let mut conditions = Vec::with_capacity(alternatives.len());
                 for alternative in alternatives {
@@ -1069,6 +1083,11 @@ impl<'a> Emitter<'a> {
                     self.collect_pattern_bindings(&field.pattern, out);
                 }
             }
+            IrPattern::Tuple { elements } => {
+                for element in elements {
+                    self.collect_pattern_bindings(element, out);
+                }
+            }
             IrPattern::Or { alternatives } => {
                 // Alternatives share one binding set. The first alternative
                 // supplies the names and types; initialization is emitted per
@@ -1084,12 +1103,19 @@ impl<'a> Emitter<'a> {
     fn binding_expr(&self, binding: &IrBinding, scrutinee: &str) -> String {
         let mut expression = scrutinee.to_string();
         for step in &binding.path {
-            let _ = write!(
-                expression,
-                "->payload.{}.{}",
-                self.variant_member(&step.variant),
-                self.field(&step.field)
-            );
+            match step {
+                IrFieldPath::Variant { variant, field } => {
+                    let _ = write!(
+                        expression,
+                        "->payload.{}.{}",
+                        self.variant_member(variant),
+                        self.field(field)
+                    );
+                }
+                IrFieldPath::Tuple { index } => {
+                    let _ = write!(expression, "->vantyx_t{index}");
+                }
+            }
         }
         expression
     }
@@ -1181,7 +1207,17 @@ impl<'a> Emitter<'a> {
         match (pattern, guard) {
             (None, None) => None,
             (Some(condition), None) => Some(condition),
-            (None, Some(guard)) => Some(guard),
+            (None, Some(guard)) => {
+                let mut bindings = Vec::new();
+                self.collect_pattern_bindings(&arm.pattern, &mut bindings);
+                if bindings.is_empty() {
+                    return Some(guard);
+                }
+                // An irrefutable pattern such as a tuple of bindings still has
+                // to introduce its bindings before the guard can read them.
+                let declarations = self.binding_declarations(&arm.pattern, scrutinee);
+                Some(format!("({{ {declarations}{guard}; }})"))
+            }
             (Some(condition), Some(guard)) => {
                 let mut bindings = Vec::new();
                 self.collect_pattern_bindings(&arm.pattern, &mut bindings);
@@ -2882,6 +2918,11 @@ fn collect_pattern_desc_types(pattern: &IrPattern, out: &mut Vec<IrType>) {
         IrPattern::Variant { fields, .. } => {
             for field in fields {
                 collect_pattern_desc_types(&field.pattern, out);
+            }
+        }
+        IrPattern::Tuple { elements } => {
+            for element in elements {
+                collect_pattern_desc_types(element, out);
             }
         }
         IrPattern::Or { alternatives } => {

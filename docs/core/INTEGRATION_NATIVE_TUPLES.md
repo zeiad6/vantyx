@@ -4,7 +4,8 @@ Date: 2026-11-28
 Owner: Agent 01 (core language, compiler, and runtime)
 Task: T-143
 Status: implemented in core-owned files; the final gate evidence is recorded in
-§5. Protected status files are untouched and need the edits in §7.
+§5. Protected status files are untouched and need the edits in §7. T-144 later
+implements native tuple patterns; see `INTEGRATION_TUPLE_PATTERNS.md`.
 
 ## 1. What changed
 
@@ -191,7 +192,7 @@ coordinator should add:
 ## 9. Remaining work
 
 - Native tuple match patterns, including nested and literal tuple patterns,
-  need pattern lowering and coverage parity with the interpreter.
+  were implemented by T-144; see `INTEGRATION_TUPLE_PATTERNS.md`.
 - Native top-level tuple destructuring needs a global-initialization design
   that preserves declaration order and `R0009` behavior.
 - Tuple reclamation is part of the staged ADR-0056 work and is not attempted

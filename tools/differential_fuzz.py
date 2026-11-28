@@ -1121,6 +1121,25 @@ fn main():
     let single = ({a},)
     print(single)
     print(single == ({a},))
+    match (pair.0, pair.1):
+        (1, text):
+            print("pattern one", text)
+        (n, text) if n < 0:
+            print("pattern negative", text)
+        (n, _):
+            print("pattern other", n)
+    match (nested.0, (nested.1.0, nested.1.1)):
+        (value, (text, flag)):
+            print("pattern nested", value, text, flag)
+    match (pair.0, pair.1):
+        (1, text) | (2, text):
+            print("pattern or", text)
+        _:
+            print("pattern or other")
+    let chosen = match (pair.0, pair.1):
+        (0, text): text
+        (n, _): "non-zero"
+    print(chosen)
 """
 
 
