@@ -182,7 +182,8 @@ transient 503, so continuous cloud access is not claimed.
 - [x] JSON Schema subset validation.
 - [x] Typed extraction pipeline and `vantyx ai extract` command.
 - [ ] Server-native constrained decoding when advertised.
-- [x] Bounded repair retries with validation paths.
+- [x] Bounded repair retries with validation paths; the echoed invalid output
+      is capped at 8 KiB and truncated only at a UTF-8 character boundary.
 - [x] Token accounting and request limits (estimates and provider-reported
       usage; budgets enforce steps, tools, and tokens).
 
@@ -289,7 +290,7 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
-Verification (2026-11-28): the full suite passed with 924 tests (534 library
+Verification (2026-11-28): the full suite passed with 925 tests (535 library
 unit + 16 CLI unit + 63 AI integration + 145 end-to-end + 166 native), with
 `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
 clean. The new guardrails and provider validation were exercised offline with

@@ -58,7 +58,9 @@ privilege, and honest documentation of residual risk.
   citation markers at 64, and checked quotes at 32. `ask` metrics omit prompts,
   sources, and answers.
 - JSON and JSON Schema validation enforce depth, size, duplicate-key, and
-  schema-shape limits; invalid model output is rejected with a path.
+  schema-shape limits; invalid model output is rejected with a path. Repair
+  prompts echo at most 8 KiB of invalid output, truncated only at a UTF-8
+  character boundary, so multibyte model output cannot panic the host.
 - Chat requests are validated before transport: message roles and tool-result
   linkage, unique tool-call ids, text-only tool results, media URL schemes
   (`https`, `http`, `data` only), media MIME types, base64 payload shape, image

@@ -218,7 +218,13 @@ fn push_repair(request: &mut ChatRequest, invalid_text: &str, reason: &str, sche
     const MAX_INVALID_TEXT: usize = 8 * 1024;
     let mut invalid = invalid_text.to_string();
     if invalid.len() > MAX_INVALID_TEXT {
-        invalid.truncate(MAX_INVALID_TEXT);
+        // `String::truncate` requires a UTF-8 boundary. Model output can put a
+        // multi-byte character across the cap, so walk back to a safe index.
+        let mut end = MAX_INVALID_TEXT;
+        while end > 0 && !invalid.is_char_boundary(end) {
+            end -= 1;
+        }
+        invalid.truncate(end);
         invalid.push_str("\n[truncated]");
     }
     request.messages.push(Message::assistant(invalid));
@@ -291,6 +297,17 @@ mod tests {
         let mut budget = Budget::default();
         let result = extract(&provider, request(), &schema(), &mut budget, 2).unwrap();
         assert_eq!(result.attempts, 2);
+    }
+
+    #[test]
+    fn truncates_multibyte_repair_context_at_a_char_boundary() {
+        let invalid = format!("{}é tail", "a".repeat(8 * 1024 - 1));
+        let provider =
+            MockProvider::from_texts("mock-model", &[invalid.as_str(), r#"{"name":"Ada"}"#]);
+        let mut budget = Budget::default();
+        let result = extract(&provider, request(), &schema(), &mut budget, 1).unwrap();
+        assert_eq!(result.attempts, 2);
+        assert_eq!(result.value.get("name").unwrap().as_str(), Some("Ada"));
     }
 
     #[test]
