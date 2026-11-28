@@ -9,6 +9,8 @@
 
 use super::json;
 use super::provider::{AI_E_PROVIDER, AiError, ToolCall};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Maximum number of distinct tool calls in one streamed response.
 pub const MAX_STREAM_TOOL_CALLS: usize = 8;
@@ -30,6 +32,37 @@ pub enum StreamEvent {
     TextDelta(String),
     /// A tool-call fragment. Arguments are appended by index.
     ToolCallDelta(ToolCallDelta),
+}
+
+/// A shared cooperative-cancellation flag for streaming calls.
+///
+/// Cloning a token shares the flag, so a callback or another thread can stop
+/// an in-flight stream. Providers that support mid-stream cancellation check
+/// the token between frames; every provider checks it before starting and
+/// before returning a response.
+#[derive(Clone, Debug, Default)]
+pub struct CancellationToken {
+    flag: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Wraps an existing flag so callers can reuse one cancellation source.
+    pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
+        Self { flag }
+    }
+
+    /// Requests cancellation. This is idempotent and safe from any thread.
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
 }
 
 /// One tool-call fragment from a provider stream.
@@ -377,6 +410,23 @@ mod tests {
     #[test]
     fn empty_stream_finishes_with_no_calls() {
         assert!(ToolCallAssembler::new().finish().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancellation_tokens_share_state_across_clones() {
+        let token = CancellationToken::new();
+        let clone = token.clone();
+        assert!(!token.is_cancelled());
+        clone.cancel();
+        assert!(token.is_cancelled());
+        token.cancel();
+        assert!(clone.is_cancelled());
+
+        let flag = Arc::new(AtomicBool::new(false));
+        let shared = CancellationToken::from_flag(flag.clone());
+        assert!(!shared.is_cancelled());
+        flag.store(true, Ordering::Relaxed);
+        assert!(shared.is_cancelled());
     }
 
     #[test]

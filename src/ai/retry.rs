@@ -19,10 +19,14 @@ use super::provider::{
     AI_E_CANCELLED, AiError, ChatRequest, ChatResponse, EmbeddingRequest, EmbeddingResponse,
     Provider, ProviderCapabilities,
 };
-use super::stream::StreamEvent;
+use super::stream::{CancellationToken, StreamEvent};
 use std::cell::Cell;
 use std::thread;
 use std::time::Duration;
+
+fn stream_cancelled() -> AiError {
+    AiError::new(AI_E_CANCELLED, "stream cancelled by caller")
+}
 
 /// Default number of automatic retries after the initial attempt.
 pub const DEFAULT_MAX_RETRIES: u32 = 2;
@@ -301,24 +305,49 @@ impl Provider for RetryingProvider {
         budget: &mut Budget,
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<ChatResponse, AiError> {
+        self.chat_stream_events_cancellable(request, budget, &CancellationToken::new(), on_event)
+    }
+
+    fn chat_stream_events_cancellable(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
         let mut retries = 0;
         let mut emitted = false;
         loop {
+            if cancel.is_cancelled() {
+                self.last_retries.set(retries);
+                return Err(stream_cancelled());
+            }
             let result = {
                 let mut attempt_event = |event: StreamEvent| {
                     emitted = true;
                     on_event(event);
                 };
-                self.inner
-                    .chat_stream_events(request, budget, &mut attempt_event)
+                self.inner.chat_stream_events_cancellable(
+                    request,
+                    budget,
+                    cancel,
+                    &mut attempt_event,
+                )
             };
             match result {
                 Ok(response) => {
+                    if cancel.is_cancelled() {
+                        self.last_retries.set(retries);
+                        return Err(stream_cancelled());
+                    }
                     self.last_retries.set(retries);
                     return Ok(response);
                 }
                 Err(error) => {
-                    if emitted || !self.policy.should_retry(retries + 1, &error) {
+                    if emitted
+                        || cancel.is_cancelled()
+                        || !self.policy.should_retry(retries + 1, &error)
+                    {
                         self.last_retries.set(retries);
                         return Err(error);
                     }
@@ -330,6 +359,10 @@ impl Provider for RetryingProvider {
                     let delay = self.policy.delay(retries, &error);
                     if !delay.is_zero() {
                         thread::sleep(delay);
+                    }
+                    if cancel.is_cancelled() {
+                        self.last_retries.set(retries);
+                        return Err(stream_cancelled());
                     }
                     if let Err(budget_error) = budget.check_time() {
                         self.last_retries.set(retries);
@@ -585,6 +618,29 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, AI_E_PROVIDER);
         assert_eq!(events, vec![StreamEvent::TextDelta("partial".into())]);
+        assert_eq!(provider.last_retry_count(), 0);
+    }
+
+    #[test]
+    fn a_cancelled_token_prevents_every_stream_attempt() {
+        let provider = RetryingProvider::new(
+            Box::new(EventStubProvider::new(vec![EventScript::Ok(vec![
+                StreamEvent::TextDelta("never".into()),
+            ])])),
+            fast_policy(2),
+        );
+        let request = ChatRequest::new("stub", vec![Message::user("hi")]);
+        let mut budget = Budget::default();
+        let token = CancellationToken::new();
+        token.cancel();
+        let mut events = Vec::new();
+        let error = provider
+            .chat_stream_events_cancellable(&request, &mut budget, &token, &mut |event| {
+                events.push(event);
+            })
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_CANCELLED);
+        assert!(events.is_empty());
         assert_eq!(provider.last_retry_count(), 0);
     }
 

@@ -3,7 +3,7 @@
 use super::budget::Budget;
 use super::embedding::Vector;
 use super::json::Json;
-use super::stream::StreamEvent;
+use super::stream::{CancellationToken, StreamEvent};
 use std::fmt;
 use std::time::Duration;
 
@@ -693,6 +693,30 @@ pub trait Provider {
         _on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<ChatResponse, AiError> {
         Err(AiError::unsupported("streaming events", self.id()))
+    }
+
+    /// Cancellable variant of [`Provider::chat_stream_events`].
+    ///
+    /// The default implementation checks the token before the call and after
+    /// it returns, so a provider without mid-stream cancellation can still be
+    /// stopped between attempts. Providers that read incrementally should
+    /// override this and check the token between frames so an in-flight
+    /// response is abandoned promptly.
+    fn chat_stream_events_cancellable(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        if cancel.is_cancelled() {
+            return Err(AiError::new(AI_E_CANCELLED, "stream cancelled by caller"));
+        }
+        let response = self.chat_stream_events(request, budget, on_event)?;
+        if cancel.is_cancelled() {
+            return Err(AiError::new(AI_E_CANCELLED, "stream cancelled by caller"));
+        }
+        Ok(response)
     }
 
     /// Sends an embedding request. Providers that do not support embeddings

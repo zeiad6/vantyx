@@ -7,6 +7,7 @@ use super::provider::{
     AI_E_CANCELLED, AI_E_JSON, AiError, ChatRequest, ChatResponse, FinishReason, Message, Provider,
     Usage,
 };
+use super::stream::{CancellationToken, StreamEvent};
 use super::tools::{CapabilitySet, ToolContext, ToolRegistry};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,9 @@ pub struct AgentConfig {
     pub max_completion_tokens: Option<u32>,
     pub approved_tools: Vec<String>,
     pub capabilities: CapabilitySet,
+    /// Use the provider's event stream instead of one buffered response.
+    /// Tool calls are still executed only after argument assembly completes.
+    pub stream: bool,
 }
 
 impl Default for AgentConfig {
@@ -37,6 +41,7 @@ impl Default for AgentConfig {
             max_completion_tokens: Some(1024),
             approved_tools: Vec::new(),
             capabilities: CapabilitySet::new(),
+            stream: false,
         }
     }
 }
@@ -183,6 +188,18 @@ impl Agent {
     }
 
     pub fn run(&mut self, task: &str) -> Result<AgentResult, AiError> {
+        self.run_with_events(task, &mut |_| {})
+    }
+
+    /// Runs the agent and forwards provider stream events when
+    /// [`AgentConfig::stream`] is enabled. Events are observational: tool
+    /// calls run only after the provider has assembled complete arguments,
+    /// and a cancelled run never executes another tool.
+    pub fn run_with_events(
+        &mut self,
+        task: &str,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<AgentResult, AiError> {
         self.trace.clear();
         let mut budget = Budget::new(
             self.config.max_tokens,
@@ -210,12 +227,50 @@ impl Agent {
             let mut request = ChatRequest::new(&self.config.model, messages.clone());
             request.tools = self.tools.specs_for(&self.config.capabilities);
             request.max_tokens = self.config.max_completion_tokens;
-            let response = match self.provider.chat(&request, &mut budget) {
-                Ok(response) => response,
-                Err(error) => {
-                    self.trace
-                        .push(AgentTraceEvent::stopped(budget.steps(), &error.code));
-                    return Err(error);
+            let response = if self.config.stream {
+                let cancel = self
+                    .cancel
+                    .as_ref()
+                    .map_or_else(CancellationToken::new, |flag| {
+                        CancellationToken::from_flag(flag.clone())
+                    });
+                let mut cancelled = false;
+                let mut stream_event = |event: StreamEvent| {
+                    if cancel.is_cancelled() {
+                        cancelled = true;
+                    }
+                    on_event(event);
+                };
+                let result = self.provider.chat_stream_events_cancellable(
+                    &request,
+                    &mut budget,
+                    &cancel,
+                    &mut stream_event,
+                );
+                match result {
+                    Ok(response) => {
+                        if cancelled || cancel.is_cancelled() {
+                            let error = AiError::new(AI_E_CANCELLED, "agent run cancelled");
+                            self.trace
+                                .push(AgentTraceEvent::stopped(budget.steps(), &error.code));
+                            return Err(error);
+                        }
+                        response
+                    }
+                    Err(error) => {
+                        self.trace
+                            .push(AgentTraceEvent::stopped(budget.steps(), &error.code));
+                        return Err(error);
+                    }
+                }
+            } else {
+                match self.provider.chat(&request, &mut budget) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        self.trace
+                            .push(AgentTraceEvent::stopped(budget.steps(), &error.code));
+                        return Err(error);
+                    }
                 }
             };
             add_usage(&mut usage, response.usage);
@@ -330,9 +385,13 @@ mod tests {
     use super::*;
     use crate::ai::mock::MockProvider;
     use crate::ai::provider::{
-        AI_E_CANCELLED, AI_E_CAPABILITY, AI_E_JSON, AI_E_STEPS, FinishReason, Role, ToolCall,
+        AI_E_CANCELLED, AI_E_CAPABILITY, AI_E_JSON, AI_E_PROVIDER, AI_E_STEPS, FinishReason,
+        ProviderCapabilities, Role, ToolCall,
     };
+    use crate::ai::stream::ToolCallDelta;
     use crate::ai::tools::{ToolPolicy, WordCountTool};
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
 
     fn config() -> AgentConfig {
         AgentConfig {
@@ -425,6 +484,157 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(true));
         let mut agent = Agent::new(Box::new(provider), tools, config()).with_cancel_flag(flag);
         assert_eq!(agent.run("stop").unwrap_err().code, AI_E_CANCELLED);
+    }
+
+    struct StreamingStep {
+        events: Vec<StreamEvent>,
+        response: Result<ChatResponse, AiError>,
+    }
+
+    struct StreamingProvider {
+        steps: RefCell<VecDeque<StreamingStep>>,
+        calls: Cell<u32>,
+    }
+
+    impl StreamingProvider {
+        fn new(steps: Vec<StreamingStep>) -> Self {
+            Self {
+                steps: RefCell::new(steps.into()),
+                calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl Provider for StreamingProvider {
+        fn id(&self) -> &str {
+            "streaming-stub"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::mock()
+        }
+
+        fn chat(
+            &self,
+            _request: &ChatRequest,
+            _budget: &mut Budget,
+        ) -> Result<ChatResponse, AiError> {
+            Err(AiError::new(AI_E_PROVIDER, "buffered chat is not scripted"))
+        }
+
+        fn chat_stream_events_cancellable(
+            &self,
+            _request: &ChatRequest,
+            _budget: &mut Budget,
+            cancel: &CancellationToken,
+            on_event: &mut dyn FnMut(StreamEvent),
+        ) -> Result<ChatResponse, AiError> {
+            self.calls.set(self.calls.get() + 1);
+            let step = self
+                .steps
+                .borrow_mut()
+                .pop_front()
+                .expect("scripted stream step");
+            for event in step.events {
+                if cancel.is_cancelled() {
+                    return Err(AiError::new(AI_E_CANCELLED, "stream cancelled by caller"));
+                }
+                on_event(event);
+            }
+            if cancel.is_cancelled() {
+                return Err(AiError::new(AI_E_CANCELLED, "stream cancelled by caller"));
+            }
+            step.response
+        }
+    }
+
+    fn streaming_tool_step() -> StreamingStep {
+        StreamingStep {
+            events: vec![
+                StreamEvent::TextDelta("counting ".into()),
+                StreamEvent::ToolCallDelta(ToolCallDelta {
+                    index: 0,
+                    id: Some("1".into()),
+                    name: Some("word_count".into()),
+                    arguments: r#"{"text":"one two"}"#.into(),
+                }),
+            ],
+            response: Ok(tool_call_response(
+                "stub",
+                "1",
+                "word_count",
+                r#"{"text":"one two"}"#,
+            )),
+        }
+    }
+
+    #[test]
+    fn streams_events_and_executes_assembled_tool_calls_once() {
+        let provider = StreamingProvider::new(vec![
+            streaming_tool_step(),
+            StreamingStep {
+                events: vec![StreamEvent::TextDelta("done".into())],
+                response: Ok(ChatResponse::text("stub", "done")),
+            },
+        ]);
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(2))
+            .unwrap();
+        let mut config = config();
+        config.stream = true;
+        let mut agent = Agent::new(Box::new(provider), tools, config);
+        let mut events = Vec::new();
+        let result = agent
+            .run_with_events("count the words", &mut |event| events.push(event))
+            .unwrap();
+        assert_eq!(result.text, "done");
+        assert_eq!(result.steps, 2);
+        assert_eq!(result.tool_calls, 1);
+        assert_eq!(agent.tools().calls("word_count"), 1);
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::TextDelta("counting ".into()),
+                StreamEvent::ToolCallDelta(ToolCallDelta {
+                    index: 0,
+                    id: Some("1".into()),
+                    name: Some("word_count".into()),
+                    arguments: r#"{"text":"one two"}"#.into(),
+                }),
+                StreamEvent::TextDelta("done".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn cancellation_during_a_stream_prevents_tool_execution() {
+        let provider = StreamingProvider::new(vec![streaming_tool_step()]);
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(2))
+            .unwrap();
+        let mut config = config();
+        config.stream = true;
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut agent =
+            Agent::new(Box::new(provider), tools, config).with_cancel_flag(flag.clone());
+        let mut events = Vec::new();
+        let error = agent
+            .run_with_events("count the words", &mut |event| {
+                events.push(event);
+                flag.store(true, Ordering::Relaxed);
+            })
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_CANCELLED);
+        assert_eq!(events.len(), 1);
+        assert_eq!(agent.tools().calls("word_count"), 0);
+        assert_eq!(
+            agent.last_trace().last().map(|event| &event.kind),
+            Some(&AgentTraceKind::Stopped {
+                code: AI_E_CANCELLED.into()
+            })
+        );
     }
 
     #[test]

@@ -3,7 +3,9 @@
 Date: 2026-11-28
 Owner: Agent 02 (AI platform, providers, agents, tools, RAG)
 Status: implemented and verified in AI-owned files. Protected status files are
-untouched and need the edits in §5.
+untouched and need the edits in §5. A same-day follow-up (T-130,
+`INTEGRATION_AGENT_STREAMING.md`) adds cancellable streams and optional agent
+streaming; the scope limits below describe this commit only.
 
 ## 1. What changed
 

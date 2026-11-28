@@ -255,6 +255,20 @@ target platform.
 Limits are configurable but cannot be disabled silently. Hitting one returns a
 stable error naming the limit.
 
+## Cancellation and abort
+
+- A `CancellationToken` is shared by clone and checked before and after each
+  streamed call, between SSE frames, and before every retry. The
+  OpenAI-compatible adapter aborts the transport on cancellation, which closes
+  the loopback reader or kills the `curl` child.
+- Cancellation is `AI_E_CANCELLED` and is never retried. A cancelled agent run
+  executes no further tool.
+- The token stops work the caller already started. It is not a permission
+  check and does not roll back a tool that has already completed.
+- A cancelled stream does not record partial token usage; budgets account only
+  completed calls. Callers that can cancel repeatedly should enforce their own
+  request-count or wall-clock limit.
+
 ## Security testing requirements
 
 - Denied capability tests for every tool.

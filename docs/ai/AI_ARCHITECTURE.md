@@ -1,6 +1,6 @@
 # AI Architecture
 
-Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, and bounded streamed tool-call assembly complete (interactive cancellation pending); AI-4 host-side embeddings and retrieval complete (a cloud embedding model was exercised on 2026-11-24; local embedding models pending); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
+Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete (a cloud embedding model was exercised on 2026-11-24; local embedding models pending); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
 Date: 2026-11-28
 Related: `AI_RESEARCH.md`, `AI_SECURITY.md`, `AI_ROADMAP.md`, ADR-0007,
 ADR-0014, ADR-0015, ADR-0017, ADR-0018, ADR-0024, ADR-0025, ADR-0058
@@ -24,7 +24,7 @@ This avoids two failure modes:
 | Track | Scope | Current state |
 | --- | --- | --- |
 | A — Core Vantyx | Lexer, parser, checker, interpreter, native backend, memory, modules, tooling | v0.1 subset verified; modules implemented; async/generics missing |
-| B — AI Vantyx | Providers, local inference, structured output, embeddings, RAG, tools, agents, evaluation | Offline foundation, compatible-endpoint adapter, structured extraction, streamed text chat and tool-call assembly, embedding providers/cache, local retrieval/evaluation, incremental vector reuse, and MMR diversity reranking implemented; a live cloud provider and embedding model were verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, while local live providers, interactive cancellation, and grounded generation remain pending; cloud access is not guaranteed |
+| B — AI Vantyx | Providers, local inference, structured output, embeddings, RAG, tools, agents, evaluation | Offline foundation, compatible-endpoint adapter, structured extraction, streamed text chat and tool-call assembly, cancellable streams, optional agent streaming, embedding providers/cache, local retrieval/evaluation, incremental vector reuse, and MMR diversity reranking implemented; a live cloud provider and embedding model were verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, while local live providers, an interactive CLI cancellation keybinding, and grounded generation remain pending; cloud access is not guaranteed |
 
 Track B must not wait for the entire Track A roadmap. It may use the host CLI and
 Rust API while language-level integration remains blocked.
@@ -64,7 +64,7 @@ Rust API while language-level integration remains blocked.
 | `ai/openai.rs` | OpenAI-compatible request/response mapping | Log secrets or prompts by default |
 | `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl) | Follow arbitrary redirects or exceed limits |
 | `ai/sse.rs` | Incremental server-sent-events parser | Buffer without bound |
-| `ai/stream.rs` | Provider-neutral stream events and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
+| `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
 | `ai/model.rs` | Bounded GGUF/Safetensors header inspection, Safetensors shard-index aggregation, tensor-range validation, streaming SHA-256 | Load weights, execute model code, or download anything |
 | `ai/dataset.rs` | Bounded JSONL validation, optional schema validation, top-level field/type summaries, numbered invalid lines, streaming SHA-256, deterministic train/held-out splits, label-stratified splits, exact duplicate-record removal, deterministic seeded shuffling | Tokenize, canonicalize, or modify datasets |
@@ -142,6 +142,16 @@ pub trait Provider {
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<ChatResponse, AiError> {
         let _ = (request, budget, on_event);
+        Err(AiError::unsupported("streaming events", self.id()))
+    }
+    fn chat_stream_events_cancellable(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        let _ = (request, budget, cancel, on_event);
         Err(AiError::unsupported("streaming events", self.id()))
     }
 }
@@ -372,6 +382,11 @@ validated ChatRequest
 - `Provider::chat_stream_events` defaults to `AI_E_UNSUPPORTED`; the
   OpenAI-compatible adapter implements it. `Provider::chat_stream` is the
   text-only convenience wrapper and forwards only `TextDelta` events.
+- `Provider::chat_stream_events_cancellable` takes a shared
+  `CancellationToken`. The default checks it before and after the call; the
+  OpenAI-compatible adapter also checks it between SSE frames and aborts the
+  transport, so a cancelled call stops reading instead of draining the
+  response. Cancellation is never retried.
 - Text deltas are forwarded as they arrive. `[DONE]` stops processing; frames
   after it are ignored. A malformed frame is `AI_E_PROVIDER`, never a partial
   success.
@@ -391,8 +406,10 @@ validated ChatRequest
   transport limit.
 - The CLI prints text deltas with an explicit flush and rejects `--stream` with
   `--json` or a non-OpenAI provider before any request. There is no interactive
-  cancellation keybinding yet; the agent loop still uses non-streaming `chat`
-  with its step, tool, token, and wall-clock budgets.
+  cancellation keybinding yet. The agent uses buffered `chat` by default; with
+  `AgentConfig::stream` it calls the cancellable event API and
+  `Agent::run_with_events` forwards events, but tools still execute only after
+  complete argument assembly and never after cancellation.
 - HTTPS streaming depends on the system `curl`; the loopback path uses
   `std::net` and is covered by offline tests. Live first-token latency and
   throughput remain unmeasured until a real model is available.
@@ -461,7 +478,15 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - Tool arguments are validated before execution.
 - Tool results are untrusted text and are labelled as such.
 - The agent loop enforces max steps, max tool calls, token budget, wall-clock
-  deadline, and cancellation.
+  deadline, and cancellation. Cancellation is cooperative: the flag is checked
+  before each step and each tool, and a streaming run shares the flag with the
+  provider so an in-flight response can be abandoned. A cancelled run returns
+  `AI_E_CANCELLED` without executing another tool.
+- `AgentConfig::stream` opts into the provider event stream.
+  `Agent::run_with_events` forwards `TextDelta` and `ToolCallDelta` events for
+  display; the response's assembled tool calls are the only calls the loop
+  executes, so a partial argument can never reach a tool. Retries stop before
+  the first event, so no call is executed twice.
 - Every run records a bounded, metadata-only trace: each provider response's
   tool-call count and finish reason, each tool name with `ok` or an error code,
   and the terminal stop code. `AgentResult.trace` exposes a successful run and
@@ -498,6 +523,7 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 | Budget exhausted | `AI_E_BUDGET` naming the limit; retries stop |
 | Tool denied | `AI_E_CAPABILITY` naming the missing capability |
 | Agent step limit | `AI_E_STEPS` with partial state |
+| Stream cancelled | `AI_E_CANCELLED`; not retried, no further tools execute |
 
 On the HTTPS path, system `curl` exit code 28 (operation timeout) maps to
 retryable `AI_E_TIMEOUT`; other transport failures such as exit 7 remain

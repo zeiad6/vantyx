@@ -10,14 +10,14 @@ use super::embedding::Vector;
 use super::http::{HttpResponse, StreamHandlers, Transport};
 use super::json::{self, Json};
 use super::provider::{
-    AI_E_AUTH, AI_E_CONFIG, AI_E_JSON, AI_E_PROVIDER, AI_E_RATE_LIMIT, AiError, ChatRequest,
-    ChatResponse, ContentPart, EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, FinishReason,
-    Message, Provider, ProviderCapabilities, ResponseFormat, Role, ToolCall, Usage,
+    AI_E_AUTH, AI_E_CANCELLED, AI_E_CONFIG, AI_E_JSON, AI_E_PROVIDER, AI_E_RATE_LIMIT, AiError,
+    ChatRequest, ChatResponse, ContentPart, EmbeddingRequest, EmbeddingResponse, EmbeddingUsage,
+    FinishReason, Message, Provider, ProviderCapabilities, ResponseFormat, Role, ToolCall, Usage,
 };
 use super::redact;
 use super::retry::retry_after_from_header;
 use super::sse::{SseEvent, SseParser};
-use super::stream::{StreamEvent, ToolCallAssembler, ToolCallDelta};
+use super::stream::{CancellationToken, StreamEvent, ToolCallAssembler, ToolCallDelta};
 use super::tokens::{
     check_context_limit, estimate_embedding_tokens, estimate_request_tokens, estimate_tokens,
 };
@@ -315,6 +315,10 @@ impl<'a> ChatStreamState<'a> {
     }
 }
 
+fn cancelled_error() -> AiError {
+    AiError::new(AI_E_CANCELLED, "stream cancelled by caller")
+}
+
 fn parse_streamed_tool_call(call: &Json) -> Result<ToolCallDelta, AiError> {
     let index = call
         .get("index")
@@ -480,6 +484,19 @@ impl Provider for OpenAiProvider {
         budget: &mut Budget,
         on_event: &mut dyn FnMut(StreamEvent),
     ) -> Result<ChatResponse, AiError> {
+        self.chat_stream_events_cancellable(request, budget, &CancellationToken::new(), on_event)
+    }
+
+    fn chat_stream_events_cancellable(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         request.validate()?;
         self.check_capabilities(request)?;
         if !self.capabilities.streaming {
@@ -503,6 +520,9 @@ impl Provider for OpenAiProvider {
         let secrets = self.secrets();
         let mut state = ChatStreamState::new(&request.model, on_event, &secrets);
         let mut on_start = |response_status: u16, headers: &[(String, String)]| {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             status.set(response_status);
             failed.set(!(200..300).contains(&response_status));
             retry_after.set(
@@ -514,6 +534,9 @@ impl Provider for OpenAiProvider {
             Ok(())
         };
         let mut on_chunk = |chunk: &[u8]| {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             if failed.get() {
                 if error_body.len() < 64 * 1024 {
                     let remaining = 64 * 1024 - error_body.len();
@@ -529,6 +552,9 @@ impl Provider for OpenAiProvider {
                 )
             })?;
             for event in events {
+                if cancel.is_cancelled() {
+                    return Err(cancelled_error());
+                }
                 state.handle(event)?;
             }
             Ok(())
@@ -552,6 +578,9 @@ impl Provider for OpenAiProvider {
                 retry_after.get(),
             ));
         }
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         let events = parser.finish().map_err(|error| {
             AiError::new(
                 AI_E_PROVIDER,
@@ -559,7 +588,13 @@ impl Provider for OpenAiProvider {
             )
         })?;
         for event in events {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             state.handle(event)?;
+        }
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
         }
         let tool_calls = state.tool_calls.finish()?;
         let text = state.text;
@@ -1054,7 +1089,7 @@ fn provider_detail(body: &str) -> String {
 mod tests {
     use super::*;
     use crate::ai::http::HttpResponse;
-    use crate::ai::provider::{AI_E_BUDGET, AI_E_UNSUPPORTED, ToolSpec};
+    use crate::ai::provider::{AI_E_BUDGET, AI_E_CANCELLED, AI_E_UNSUPPORTED, ToolSpec};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1502,6 +1537,39 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, AI_E_PROVIDER);
         assert!(error.message.contains("invalid JSON"));
+    }
+
+    #[test]
+    fn cancelled_streams_stop_before_transport_or_between_events() {
+        let (provider, capture) = stream_provider(200, Vec::new());
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let token = CancellationToken::new();
+        token.cancel();
+        let error = provider
+            .chat_stream_events_cancellable(&request, &mut budget, &token, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_CANCELLED);
+        assert!(capture.borrow().is_empty());
+
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(r#"{"choices":[{"delta":{"content":"first"},"finish_reason":null}]}"#),
+                sse(r#"{"choices":[{"delta":{"content":"second"},"finish_reason":"stop"}]}"#),
+                sse("[DONE]"),
+            ],
+        );
+        let token = CancellationToken::new();
+        let mut events = Vec::new();
+        let error = provider
+            .chat_stream_events_cancellable(&request, &mut budget, &token, &mut |event| {
+                events.push(event);
+                token.cancel();
+            })
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_CANCELLED);
+        assert_eq!(events, vec![StreamEvent::TextDelta("first".into())]);
     }
 
     #[test]
