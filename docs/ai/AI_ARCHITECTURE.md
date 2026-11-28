@@ -555,7 +555,9 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - The agent loop enforces max steps, max tool calls, token budget, wall-clock
   deadline, and cancellation. It also stops with `AI_E_LOOP` after
   `AgentConfig::max_repeated_tool_batches` identical consecutive batches
-  (default 3; zero disables detection). Cancellation is cooperative: the flag is checked
+  (default 3; zero disables detection). `AgentConfig::request_timeout` bounds
+  each provider request and is clamped to the remaining wall-clock budget, so a
+  slow response cannot outlive the run deadline. Cancellation is cooperative: the flag is checked
   before each step and each tool, and a streaming run shares the flag with the
   provider so an in-flight response can be abandoned. A cancelled run returns
   `AI_E_CANCELLED` without executing another tool.

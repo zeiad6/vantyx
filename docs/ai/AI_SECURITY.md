@@ -82,9 +82,10 @@ privilege, and honest documentation of residual risk.
   provider batch again before executing any tool.
 - Agent loops enforce step, tool, token, and wall-clock budgets, observe a
   cancellation flag, stop after a configurable number of identical consecutive
-  tool batches with `AI_E_LOOP`, and replace a tool result above 256 KiB with
-  an explicit `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
-  conversation context.
+  tool batches with `AI_E_LOOP`, replace a tool result above 256 KiB with an
+  explicit `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
+  conversation context, and clamp each provider request timeout to the
+  remaining wall-clock budget.
 - Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
   before use, written atomically with mode `0600` on Unix, and accepted for
   resume only when the provider, model, and system prompt match. They contain

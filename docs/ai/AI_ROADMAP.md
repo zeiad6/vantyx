@@ -260,7 +260,8 @@ been evaluated for answer quality on a licensed corpus.
       tool runs, repeated identical tool batches stop with `AI_E_LOOP` after
       `AgentConfig::max_repeated_tool_batches`, and a tool result above 256 KiB
       is replaced by an explicit `AI_E_RESPONSE_TOO_LARGE` error instead of
-      entering the conversation.
+      entering the conversation. `AgentConfig::request_timeout` bounds each
+      provider request and is clamped to the remaining wall-clock budget.
 - [x] Optional streamed agent turns: `AgentConfig::stream` uses the
       cancellable provider event API, `Agent::run_with_events` forwards events,
       and the loop executes only fully assembled calls. Cancellation before or
@@ -287,7 +288,7 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
-Verification (2026-11-28): the full suite passed with 921 tests (531 library
+Verification (2026-11-28): the full suite passed with 923 tests (533 library
 unit + 16 CLI unit + 63 AI integration + 145 end-to-end + 166 native), with
 `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
 clean. The new guardrails and provider validation were exercised offline with

@@ -18,7 +18,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
@@ -35,6 +35,10 @@ pub struct AgentConfig {
     /// `AI_E_LOOP`. Zero disables loop detection; step and tool-call limits
     /// still apply.
     pub max_repeated_tool_batches: u32,
+    /// Per-provider-request timeout. The effective value is the smaller of this
+    /// and the remaining wall-clock budget, so one slow response cannot outlive
+    /// the run deadline.
+    pub request_timeout: Option<Duration>,
     /// Use the provider's event stream instead of one buffered response.
     /// Tool calls are still executed only after argument assembly completes.
     pub stream: bool,
@@ -53,6 +57,7 @@ impl Default for AgentConfig {
             approved_tools: Vec::new(),
             capabilities: CapabilitySet::new(),
             max_repeated_tool_batches: DEFAULT_MAX_REPEATED_TOOL_BATCHES,
+            request_timeout: None,
             stream: false,
         }
     }
@@ -1040,6 +1045,7 @@ impl Agent {
             let mut request = ChatRequest::new(&self.config.model, messages.clone());
             request.tools = self.tools.specs_for(&self.config.capabilities);
             request.max_tokens = self.config.max_completion_tokens;
+            request.timeout_ms = request_timeout_ms(self.config.request_timeout, &budget);
             let response = if self.config.stream {
                 let cancel = self
                     .cancel
@@ -1233,6 +1239,23 @@ fn add_usage(total: &mut Usage, usage: Usage) {
     total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
 }
 
+/// Effective provider timeout: the configured request timeout, clamped to the
+/// remaining wall-clock budget. A zero or sub-millisecond remainder becomes
+/// 1 ms so the provider still gets a valid positive timeout.
+fn request_timeout_ms(configured: Option<Duration>, budget: &Budget) -> Option<u64> {
+    let remaining = budget
+        .deadline()
+        .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    let limit = match (configured, remaining) {
+        (Some(configured), Some(remaining)) => Some(configured.min(remaining)),
+        (Some(configured), None) => Some(configured),
+        (None, Some(remaining)) => Some(remaining),
+        (None, None) => None,
+    }?;
+    let millis = limit.as_millis().clamp(1, u128::from(u64::MAX));
+    Some(millis as u64)
+}
+
 /// Validates a provider response before any tool is executed. Request
 /// validation would catch these shapes on the next step, but the agent must not
 /// execute a malformed batch first.
@@ -1349,6 +1372,82 @@ mod tests {
             max_steps: 4,
             ..AgentConfig::default()
         }
+    }
+
+    struct TimeoutCapturingProvider {
+        seen: Arc<Mutex<Vec<Option<u64>>>>,
+        response: ChatResponse,
+    }
+
+    impl Provider for TimeoutCapturingProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::mock()
+        }
+
+        fn chat(
+            &self,
+            request: &ChatRequest,
+            _budget: &mut Budget,
+        ) -> Result<ChatResponse, AiError> {
+            self.seen.lock().unwrap().push(request.timeout_ms);
+            Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn clamps_request_timeouts_to_the_remaining_wall_clock() {
+        let budget = Budget::new(None, 1, 0, None);
+        assert_eq!(request_timeout_ms(None, &budget), None);
+        assert_eq!(
+            request_timeout_ms(Some(Duration::from_secs(5)), &budget),
+            Some(5_000)
+        );
+
+        let budget = Budget::new(None, 1, 0, Some(Duration::from_secs(30)));
+        for configured in [None, Some(Duration::from_secs(60))] {
+            let timeout = request_timeout_ms(configured, &budget).unwrap();
+            assert!(
+                (29_000..=30_000).contains(&timeout),
+                "configured {configured:?} produced {timeout}"
+            );
+        }
+
+        let expired = Budget::new(None, 1, 0, Some(Duration::ZERO));
+        assert_eq!(
+            request_timeout_ms(Some(Duration::from_secs(1)), &expired),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn sends_the_effective_request_timeout_to_the_provider() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = TimeoutCapturingProvider {
+            seen: seen.clone(),
+            response: ChatResponse::text("mock", "done"),
+        };
+        let mut agent_config = config();
+        agent_config.max_wall_time = Some(Duration::from_secs(30));
+        agent_config.request_timeout = Some(Duration::from_secs(2));
+        let mut agent = Agent::new(Box::new(provider), ToolRegistry::new(), agent_config);
+        agent.run("hi").unwrap();
+        assert_eq!(seen.lock().unwrap().as_slice(), &[Some(2_000)]);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = TimeoutCapturingProvider {
+            seen: seen.clone(),
+            response: ChatResponse::text("mock", "done"),
+        };
+        let mut agent_config = config();
+        agent_config.max_wall_time = Some(Duration::from_secs(30));
+        let mut agent = Agent::new(Box::new(provider), ToolRegistry::new(), agent_config);
+        agent.run("hi").unwrap();
+        let timeout = seen.lock().unwrap()[0].unwrap();
+        assert!((29_000..=30_000).contains(&timeout), "timeout: {timeout}");
     }
 
     struct HugeTool;
