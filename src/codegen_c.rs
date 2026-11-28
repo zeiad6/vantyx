@@ -2239,6 +2239,23 @@ impl<'a> Emitter<'a> {
                     "({{ VantyxList* {list_name} = {list_text}; int64_t {index_name} = {index_text}; {ctype} {out_name}; vantyx_list_remove_at_raw({list_name}, {index_name}, &{out_name}, {line}, {column}); {out_name}; }})"
                 )
             }
+            "slice" => {
+                let target_text = self.expr(&args[0]);
+                let start_text = self.expr(&args[1]);
+                let end_text = self.expr(&args[2]);
+                let target_name = self.fresh("target");
+                let start_name = self.fresh("start");
+                let end_name = self.fresh("end");
+                match &args[0].ty {
+                    IrType::List(_) => format!(
+                        "({{ VantyxList* {target_name} = {target_text}; int64_t {start_name} = {start_text}; int64_t {end_name} = {end_text}; vantyx_list_slice({target_name}, {start_name}, {end_name}, {line}, {column}); }})"
+                    ),
+                    IrType::Str => format!(
+                        "({{ vantyx_str {target_name} = {target_text}; int64_t {start_name} = {start_text}; int64_t {end_name} = {end_text}; vantyx_text_slice({target_name}, {start_name}, {end_name}, {line}, {column}); }})"
+                    ),
+                    _ => unreachable!("IR rejected slice on this type"),
+                }
+            }
             "contains" => match &args[0].ty {
                 IrType::List(inner) => {
                     let list_text = self.expr(&args[0]);
@@ -3959,6 +3976,28 @@ static VantyxList* vantyx_list_reversed(VantyxList* list) {
     return result;
 }
 
+/* Half-open range slice: `start` is included, `end` is excluded, and both must
+   satisfy 0 <= start <= end <= len. Elements are shallow-copied. */
+static VantyxList* vantyx_list_slice(VantyxList* list, int64_t start, int64_t end,
+                                     int line, int column) {
+    if (start < 0 || start > end || end > list->len) {
+        char message[192];
+        snprintf(message, sizeof message,
+                 "slice range %" PRId64 "..%" PRId64 " is out of bounds for a list of length %" PRId64,
+                 start, end, list->len);
+        vantyx_rt_error("R0003", message, line, column);
+    }
+    VantyxList* result = vantyx_list_new(list->elem_size, list->elem_desc);
+    int64_t count = end - start;
+    if (count > 0) {
+        vantyx_list_reserve(result, count, line, column);
+        memcpy(result->items, (char*)list->items + start * list->elem_size,
+               (size_t)count * (size_t)list->elem_size);
+        result->len = count;
+    }
+    return result;
+}
+
 /* Stable scalar-list sorting for the `sorted` builtin. The interpreter uses a
    stable sort, so ties (-0.0/0.0 and NaN) keep their input order. A merge sort
    also keeps the result deterministic across C libraries, unlike qsort. */
@@ -4132,6 +4171,25 @@ static int64_t vantyx_text_index_of(vantyx_str text, vantyx_str needle) {
         index++;
     }
     return index;
+}
+
+/* Half-open Unicode-scalar slice. `start` and `end` count scalar values, so a
+   multi-byte character is never split. Both bounds must satisfy
+   0 <= start <= end <= length; the result is a fresh string. */
+static vantyx_str vantyx_text_slice(vantyx_str text, int64_t start, int64_t end,
+                                    int line, int column) {
+    int64_t length = vantyx_str_len(text);
+    if (start < 0 || start > end || end > length) {
+        char message[192];
+        snprintf(message, sizeof message,
+                 "slice range %" PRId64 "..%" PRId64 " is out of bounds for a string of length %" PRId64,
+                 start, end, length);
+        vantyx_rt_error("R0003", message, line, column);
+    }
+    size_t bytes = strlen(text);
+    int64_t start_offset = start == length ? (int64_t)bytes : vantyx_str_char_offset(text, start);
+    int64_t end_offset = end == length ? (int64_t)bytes : vantyx_str_char_offset(text, end);
+    return vantyx_strndup(text + start_offset, (size_t)(end_offset - start_offset));
 }
 
 /* Match Rust's `str::lines`: split on `\n`, strip one `\r` that immediately

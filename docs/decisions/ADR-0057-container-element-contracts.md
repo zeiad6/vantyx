@@ -135,3 +135,11 @@ Revisit if one-way strengthening rejects common gradual workflows, if a scoped
 seal is needed for callback-heavy APIs, or if typed-read checking becomes cheap
 enough to replace permanent contracts. Any change must keep the ADR-0003
 guarantee and the interpreter/native boundary honest.
+
+## Update (T-136, 2026-11-28)
+
+`slice(list, start, end)` returns a new list that inherits the source's element
+contract. Slicing is read-only with respect to the source: it neither
+strengthens nor weakens the source contract, and the new list enforces the
+inherited contract on later writes. String slicing is unrelated to container
+contracts.

@@ -196,6 +196,8 @@ def collection_program(rng: random.Random) -> str:
     n = rng.randint(2, 5)
     values = [str(rng.randint(-5, 9)) for _ in range(n)]
     words = rng.sample(["a", "b", "héllo", "é👋", "x y"], k=min(3, 5))
+    slice_start = rng.randint(0, n)
+    slice_end = rng.randint(slice_start, n)
     match_arm = rng.choice(
         [
             '        0: "zero"',
@@ -239,6 +241,7 @@ fn main():
     print(xs)
     print(remove_at(xs, {rng.randint(0, n)}))
     print(xs)
+    print(slice(xs, {slice_start}, {slice_end}))
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))
@@ -250,6 +253,8 @@ fn main():
     let text: Str = "{words[0]}"
     print(text[0])
     print(len(text))
+    print(slice(text, 0, len(text)))
+    print(slice(text, 1, len(text)))
     let m: Map[Str, Int] = {{"b": 2, "a": 1}}
     m["c"] = {rng.randint(0, 9)}
     m["a"] = 9

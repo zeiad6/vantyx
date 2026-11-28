@@ -2337,6 +2337,64 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `remove_at`", "`List`", other, span)),
                 }
             }
+            "slice" => {
+                self.arity(name, &args, 3, 3, span)?;
+                let start = match &args[1] {
+                    Value::Int(start) => *start,
+                    other => {
+                        return Err(self.type_error(
+                            " as the start index for `slice`",
+                            "`Int`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let end = match &args[2] {
+                    Value::Int(end) => *end,
+                    other => {
+                        return Err(self.type_error(
+                            " as the end index for `slice`",
+                            "`Int`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                match &args[0] {
+                    Value::List(list) => {
+                        let len = list.items.borrow().len() as i64;
+                        if start < 0 || start > end || end > len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "slice range {start}..{end} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        let elem_ty = list.elem_ty.borrow().clone();
+                        let items = list.items.borrow()[start as usize..end as usize].to_vec();
+                        Ok(Value::list_typed(items, elem_ty))
+                    }
+                    Value::Str(text) => {
+                        let chars: Vec<char> = text.chars().collect();
+                        let len = chars.len() as i64;
+                        if start < 0 || start > end || end > len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "slice range {start}..{end} is out of bounds for a string of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        let sliced: String = chars[start as usize..end as usize].iter().collect();
+                        Ok(Value::str(sliced))
+                    }
+                    other => Err(self.type_error(" in `slice`", "`List` or `Str`", other, span)),
+                }
+            }
             "contains" => {
                 self.arity(name, &args, 2, 2, span)?;
                 match &args[0] {

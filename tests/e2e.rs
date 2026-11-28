@@ -3095,6 +3095,216 @@ fn list_insert_and_remove_at_out_of_range() {
 }
 
 #[test]
+fn slice_list_and_string_boundaries() {
+    let run = run_file(
+        "slice-boundaries",
+        "fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   print(slice(xs, 0, 4))\n\
+         \x20   print(slice(xs, 1, 3))\n\
+         \x20   print(slice(xs, 0, 0))\n\
+         \x20   print(slice(xs, 4, 4))\n\
+         \x20   print(slice(xs, 2, 2))\n\
+         \x20   xs[0] = 9\n\
+         \x20   print(slice(xs, 0, 2))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3], []]\n\
+         \x20   let part = slice(nested, 1, 3)\n\
+         \x20   print(part)\n\
+         \x20   insert(part, 0, [0])\n\
+         \x20   print(part)\n\
+         \x20   print(nested)\n\
+         \x20   let text = \"h\u{e9}llo\u{1F44B}\"\n\
+         \x20   print(slice(text, 0, 6))\n\
+         \x20   print(slice(text, 1, 3))\n\
+         \x20   print(slice(text, 0, 0))\n\
+         \x20   print(slice(text, 6, 6))\n\
+         \x20   print(len(slice(text, 1, 4)))\n\
+         \x20   print(slice(\"\", 0, 0))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[1, 2, 3, 4]\n\
+         [2, 3]\n\
+         []\n\
+         []\n\
+         []\n\
+         [9, 2]\n\
+         [[2, 3], []]\n\
+         [[0], [2, 3], []]\n\
+         [[1], [2, 3], []]\n\
+         h\u{e9}llo\u{1F44B}\n\
+         \u{e9}l\n\
+         \n\
+         \n\
+         3\n\
+         \n"
+    );
+}
+
+#[test]
+fn slice_rejects_static_errors() {
+    let run = check_file(
+        "slice-static",
+        "fn main():\n\
+         \x20   slice(1, 0, 1)\n\
+         \x20   slice([1], \"0\", 1)\n\
+         \x20   slice([1], 0, \"1\")\n\
+         \x20   slice(\"abc\", 0)\n\
+         \x20   slice([1], 0, 1, 2)\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`slice` expects a List or Str"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the start index for `slice`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the end index for `slice`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn slice_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "slice-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2, 3]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(slice(alias, 1, 3))\n\
+         \x20   let text: Any = \"abcd\"\n\
+         \x20   print(slice(text, 1, 3))\n\
+         \x20   print(slice(echo(\"abcd\"), echo(0), echo(2)))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[2, 3]\nbc\nab\n");
+
+    let bad_start = run_file(
+        "slice-dynamic-bad-start",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(slice(alias, echo(\"1\"), 2))\n",
+    );
+    assert_eq!(bad_start.code, 2, "stderr: {}", bad_start.stderr);
+    assert!(
+        bad_start.stderr.contains("error[R0005]"),
+        "{}",
+        bad_start.stderr
+    );
+    assert!(
+        bad_start.stderr.contains("as the start index for `slice`"),
+        "{}",
+        bad_start.stderr
+    );
+
+    let bad_end = run_file(
+        "slice-dynamic-bad-end",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(slice(alias, 0, echo(\"2\")))\n",
+    );
+    assert_eq!(bad_end.code, 2, "stderr: {}", bad_end.stderr);
+    assert!(
+        bad_end.stderr.contains("error[R0005]"),
+        "{}",
+        bad_end.stderr
+    );
+    assert!(
+        bad_end.stderr.contains("as the end index for `slice`"),
+        "{}",
+        bad_end.stderr
+    );
+
+    let bad_target = run_file(
+        "slice-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   print(slice(bad, 0, 1))\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `slice`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
+fn slice_out_of_range_reports_the_range() {
+    let cases = [
+        (
+            "slice-list-start-past-end",
+            "fn main():\n    print(slice([1, 2], 3, 3))\n",
+            "slice range 3..3 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-list-end-past-len",
+            "fn main():\n    print(slice([1, 2], 1, 3))\n",
+            "slice range 1..3 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-list-reversed-bounds",
+            "fn main():\n    print(slice([1, 2], 2, 1))\n",
+            "slice range 2..1 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-list-negative-start",
+            "fn main():\n    print(slice([1, 2], -1, 1))\n",
+            "slice range -1..1 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-string-end-past-len",
+            "fn main():\n    print(slice(\"abc\", 0, 4))\n",
+            "slice range 0..4 is out of bounds for a string of length 3",
+        ),
+        (
+            "slice-string-reversed-bounds",
+            "fn main():\n    print(slice(\"abc\", 2, 1))\n",
+            "slice range 2..1 is out of bounds for a string of length 3",
+        ),
+    ];
+    for (name, source, message) in cases {
+        let run = run_file(name, source);
+        assert_eq!(run.code, 2, "{name} stderr: {}", run.stderr);
+        assert!(
+            run.stderr.contains("error[R0003]"),
+            "{name} stderr: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(message),
+            "{name} stderr: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

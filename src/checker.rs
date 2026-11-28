@@ -22,6 +22,7 @@ pub const BUILTINS: &[&str] = &[
     "insert",
     "pop",
     "remove_at",
+    "slice",
     "contains",
     "remove",
     "sorted",
@@ -2954,6 +2955,46 @@ impl<'a> Checker<'a> {
                             format!("`remove_at` expects a List, found `{other}`"),
                             args[0].span,
                         ));
+                        Type::Any
+                    }
+                }
+            }
+            "slice" => {
+                if !arity(self, 3, 3) {
+                    return Type::Any;
+                }
+                let target_ty = arg_ty(self, 0, None);
+                let start_ty = arg_ty(self, 1, Some(&Type::Int));
+                self.expect(
+                    &start_ty,
+                    &Type::Int,
+                    args[1].span,
+                    " as the start index for `slice`",
+                );
+                let end_ty = arg_ty(self, 2, Some(&Type::Int));
+                self.expect(
+                    &end_ty,
+                    &Type::Int,
+                    args[2].span,
+                    " as the end index for `slice`",
+                );
+                match &target_ty {
+                    Type::List(inner) => Type::List(inner.clone()),
+                    Type::Str => Type::Str,
+                    Type::Any => Type::Any,
+                    other => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0301",
+                                format!(
+                                    "`slice` expects a List or Str as its first argument, found `{other}`"
+                                ),
+                                args[0].span,
+                            )
+                            .with_help(
+                                "pass a list or string; string bounds count Unicode scalar values",
+                            ),
+                        );
                         Type::Any
                     }
                 }

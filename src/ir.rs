@@ -2635,6 +2635,37 @@ impl<'a> Builder<'a> {
                 }
                 (**inner).clone()
             }
+            "slice" => {
+                if lowered.len() != 3 {
+                    return Err(IrError::internal("`slice` arity was not validated", span));
+                }
+                for (index, role) in [(1, "start"), (2, "end")] {
+                    if lowered[index].ty != IrType::Int {
+                        return Err(IrError::unsupported(
+                            format!(
+                                "native `slice` requires an Int {role} index, found `{}`",
+                                lowered[index].ty.name()
+                            ),
+                            args[index].value.span,
+                            "annotate the index as Int or run with `vantyx run`",
+                        ));
+                    }
+                }
+                match &lowered[0].ty {
+                    IrType::List(inner) => IrType::List(inner.clone()),
+                    IrType::Str => IrType::Str,
+                    other => {
+                        return Err(IrError::unsupported(
+                            format!(
+                                "native `slice` requires a List or Str, found `{}`",
+                                other.name()
+                            ),
+                            span,
+                            "run this program with `vantyx run` for dynamic values",
+                        ));
+                    }
+                }
+            }
             "contains" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal(

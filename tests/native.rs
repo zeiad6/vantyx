@@ -1065,6 +1065,91 @@ fn list_positional_mutation_evaluation_order_matches() {
 }
 
 #[test]
+fn slice_list_and_string_matches() {
+    assert_same(
+        "slice-boundaries",
+        "fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   print(slice(xs, 0, 4))\n\
+         \x20   print(slice(xs, 1, 3))\n\
+         \x20   print(slice(xs, 0, 0))\n\
+         \x20   print(slice(xs, 4, 4))\n\
+         \x20   xs[0] = 9\n\
+         \x20   print(slice(xs, 0, 2))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3], []]\n\
+         \x20   let part = slice(nested, 1, 3)\n\
+         \x20   print(part)\n\
+         \x20   insert(part, 0, [0])\n\
+         \x20   print(part)\n\
+         \x20   print(nested)\n\
+         \x20   let text = \"h\u{e9}llo\u{1F44B}\"\n\
+         \x20   print(slice(text, 0, 6))\n\
+         \x20   print(slice(text, 1, 3))\n\
+         \x20   print(slice(text, 0, 0))\n\
+         \x20   print(slice(text, 6, 6))\n\
+         \x20   print(len(slice(text, 1, 4)))\n\
+         \x20   print(slice(\"\", 0, 0))\n",
+    );
+}
+
+#[test]
+fn slice_evaluation_order_matches() {
+    assert_same(
+        "slice-order",
+        "fn mark(what: Str, n: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return n\n\
+         \n\
+         fn make() -> List[Int]:\n\
+         \x20   print(\"target\")\n\
+         \x20   return [1, 2, 3, 4]\n\
+         \n\
+         fn main():\n\
+         \x20   print(slice(make(), mark(\"start\", 1), mark(\"end\", 3)))\n\
+         \x20   print(slice(\"abcd\", mark(\"s2\", 0), mark(\"e2\", 2)))\n",
+    );
+}
+
+#[test]
+fn slice_out_of_range_headlines_match() {
+    assert_error_headlines_match(
+        "slice-list-out-of-range",
+        "fn main():\n    print(slice([1, 2], 1, 3))\n",
+    );
+    assert_error_headlines_match(
+        "slice-string-out-of-range",
+        "fn main():\n    print(slice(\"abc\", 0, 4))\n",
+    );
+}
+
+#[test]
+fn dynamic_slice_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "slice-any-list-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    print(slice(xs, 0, 1))\n",
+        ),
+        (
+            "slice-any-string-unsupported",
+            "fn main():\n    let text: Any = \"abc\"\n    print(slice(text, 0, 1))\n",
+        ),
+        (
+            "slice-empty-list-unsupported",
+            "fn main():\n    print(slice([], 0, 0))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

@@ -148,3 +148,22 @@ Adds positional list mutation without changing the representation:
   add a wrong-typed element. Native `List[Any]` remains rejected with `E0401`.
 - Both operations preserve aliasing and element order, do not shrink capacity,
   and leak removed elements like every other v0.1 native value.
+
+## Update (T-136, 2026-11-28)
+
+Adds half-open `slice` for lists and strings:
+
+- `vantyx_list_slice` validates `0 <= start <= end <= len` before allocating,
+  creates a list with the source's element size and descriptor, reserves
+  exactly `end - start` slots, and `memcpy`s the range. The result is a new
+  list; the source is unchanged and elements are shallow-copied.
+- `vantyx_text_slice` counts Unicode scalar values, maps both scalar bounds to
+  byte offsets, and allocates a new NUL-terminated string. `end == len` maps to
+  the terminator, so an empty range yields `""` without reading past the
+  string and multi-byte characters are never split.
+- Both raise `R0003` with "slice range A..B is out of bounds for a list/string
+  of length N" before allocating. `slice([], 0, 0)` keeps `List[Any]` and is
+  rejected with `E0401`, like other untyped empty-list uses.
+- The interpreter returns a new list that keeps the source's element contract;
+  native lists carry the same descriptor. `slice` cannot introduce or observe a
+  wrong-typed element, so it needs no runtime contract check.
