@@ -4,12 +4,20 @@
 //! still avoid putting secrets into prompts, logs, or error messages.
 
 /// Replaces every known secret value and common bearer-token shapes.
+///
+/// Secrets are replaced longest-first so a shorter secret that is a substring
+/// of a longer one cannot leave part of the longer secret behind.
 pub fn redact(text: &str, secrets: &[&str]) -> String {
     let mut output = text.to_string();
+    let mut secrets: Vec<&str> = secrets
+        .iter()
+        .copied()
+        .filter(|secret| !secret.is_empty())
+        .collect();
+    secrets.sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
+    secrets.dedup();
     for secret in secrets {
-        if !secret.is_empty() {
-            output = output.replace(secret, "[REDACTED]");
-        }
+        output = output.replace(secret, "[REDACTED]");
     }
     redact_bearer_tokens(&output)
 }
@@ -75,5 +83,16 @@ mod tests {
     #[test]
     fn empty_secrets_are_ignored() {
         assert_eq!(redact("safe", &[""]), "safe");
+    }
+
+    #[test]
+    fn replaces_overlapping_secrets_longest_first() {
+        let text = "token sk-test-1234567890 end";
+        for secrets in [
+            ["sk-test-1234567890", "sk-test-123"],
+            ["sk-test-123", "sk-test-1234567890"],
+        ] {
+            assert_eq!(redact(text, &secrets), "token [REDACTED] end");
+        }
     }
 }

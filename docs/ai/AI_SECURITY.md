@@ -97,7 +97,9 @@ privilege, and honest documentation of residual risk.
   privately. A completed tool batch is never replayed, but a crash during a
   batch can repeat that batch. See `AGENT_STATE.md`.
 - API keys are read only from a named environment variable; errors, metrics,
-  and CLI output redact secrets and never include prompts or responses.
+  and CLI output redact secrets and never include prompts or responses. Known
+  secrets are replaced longest-first so an overlapping shorter secret cannot
+  leave part of a longer one visible.
 - Provider retries are bounded and provider-neutral: default 2, hard ceiling 8,
   deterministic exponential backoff capped at 4 s, and only errors marked
   retryable are retried. `Retry-After` is honored in integer seconds; a delay
