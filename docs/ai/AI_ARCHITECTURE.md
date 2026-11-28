@@ -1,6 +1,6 @@
 # AI Architecture
 
-Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters, opt-in exact-text result deduplication, and grounded answers that verify citation targets and exact quotes (a cloud embedding model was exercised on 2026-11-24; local embedding models pending; semantic entailment is not verified); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
+Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries, metadata-only agent traces, and checkpoint persistence/resume added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters, opt-in exact-text result deduplication, and grounded answers that verify citation targets and exact quotes (a cloud embedding model was exercised on 2026-11-24; local embedding models pending; semantic entailment is not verified); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
 Date: 2026-11-28
 Related: `AI_RESEARCH.md`, `AI_SECURITY.md`, `AI_ROADMAP.md`, ADR-0007,
 ADR-0014, ADR-0015, ADR-0017, ADR-0018, ADR-0024, ADR-0025, ADR-0058
@@ -74,7 +74,7 @@ Rust API while language-level integration remains blocked.
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, exact-text result deduplication, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
 | `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
-| `ai/agent.rs` | Bounded plan/act loop, cancellation, state | Run without step/token/time limits |
+| `ai/agent.rs` | Bounded plan/act loop, cancellation, checkpoint persistence and resume | Run without step/token/time limits |
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
 | `ai/metrics.rs` | Opt-in JSONL metrics, redaction | Capture prompts by default |
 | `ai/retry.rs` | Provider-neutral bounded retries, `Retry-After`, streaming safety | Retry non-retryable errors or after emitted events |
@@ -516,6 +516,16 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   results, and messages are never copied into the trace. Model- or
   provider-supplied labels are truncated to 128 characters and codes to 64, so
   an adversarial response cannot grow the trace without bound (ADR-0060).
+- `Agent::run_with_checkpoint` and `run_with_events_and_checkpoint` persist an
+  `AgentState` after every complete tool batch; `Agent::resume` and
+  `resume_with_events` validate the provider, model, system prompt, counters,
+  and message sequence before continuing. State files are strict JSON, bounded
+  at 4 MiB, and written atomically with mode `0600` on Unix. A completed batch
+  is never re-executed, and a checkpoint is skipped once the step limit is
+  exhausted so the last resumable state is preserved. A crash during a batch can
+  repeat that batch, so tools with side effects should be idempotent. The file
+  contains the full conversation and is therefore sensitive. See
+  `AGENT_STATE.md`.
 - No shell tool is enabled by default. A shell tool, if ever added, requires an
   explicit capability and approval.
 
@@ -545,6 +555,8 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 | Budget exhausted | `AI_E_BUDGET` naming the limit; retries stop |
 | Tool denied | `AI_E_CAPABILITY` naming the missing capability |
 | Agent step limit | `AI_E_STEPS` with partial state |
+| Checkpoint mismatch | `AI_E_INVALID_REQUEST` naming the provider, model, or prompt mismatch |
+| Checkpoint I/O or format | `AI_E_IO` for filesystem failures; `AI_E_JSON` or `AI_E_INVALID_REQUEST` for malformed or oversized state |
 | Stream cancelled | `AI_E_CANCELLED`; not retried, no further tools execute |
 
 On the HTTPS path, system `curl` exit code 28 (operation timeout) maps to
@@ -602,7 +614,11 @@ See [ADR-0058](../decisions/ADR-0058-bounded-provider-retries.md).
   budget stops, model-list and embedding retries, and a partial stream that must
   not be retried.
 - Agent tests cover tool execution, denial, invalid arguments, step limits,
-  cancellation, and metadata-only traces that exclude prompts and tool payloads.
+  cancellation, metadata-only traces that exclude prompts and tool payloads,
+  checkpoint round-trips with `0600` persistence, resume without repeating a
+  completed tool batch, provider/model/prompt mismatch rejection, malformed and
+  oversized state rejection, seeded budget enforcement, and preservation of the
+  last resumable checkpoint at the step limit.
 - Security tests for denied capabilities, secret redaction, oversized responses,
   timeouts, and prompt-injection labels.
 - No test requires a real model or API key. Live tests are opt-in and documented.

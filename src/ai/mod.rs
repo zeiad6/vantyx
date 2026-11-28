@@ -39,7 +39,8 @@ pub mod tokens;
 pub mod tools;
 
 pub use agent::{
-    Agent, AgentConfig, AgentResult, AgentTraceEvent, AgentTraceKind, AgentTraceOutcome,
+    AGENT_STATE_VERSION, Agent, AgentConfig, AgentResult, AgentState, AgentTraceEvent,
+    AgentTraceKind, AgentTraceOutcome, MAX_AGENT_STATE_BYTES,
 };
 pub use bm25::{Bm25Hit, Bm25Index};
 pub use budget::Budget;

@@ -1,6 +1,6 @@
 # AI Security Model
 
-Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, and bounded metadata-only agent traces are implemented; later-phase controls are design only
+Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, bounded metadata-only agent traces, and agent checkpoint validation/persistence controls are implemented; later-phase controls are design only
 Date: 2026-11-28
 Related: `SECURITY.md`, `AI_ARCHITECTURE.md`, `docs/security-audit-2026-11-22.md`
 
@@ -61,6 +61,12 @@ privilege, and honest documentation of residual risk.
   roots and reject traversal; no write, shell, or network tool ships yet.
 - Agent loops enforce step, tool, token, and wall-clock budgets and observe a
   cancellation flag.
+- Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
+  before use, written atomically with mode `0600` on Unix, and accepted for
+  resume only when the provider, model, and system prompt match. They contain
+  the full conversation and are not encrypted; callers must store them
+  privately. A completed tool batch is never replayed, but a crash during a
+  batch can repeat that batch. See `AGENT_STATE.md`.
 - API keys are read only from a named environment variable; errors, metrics,
   and CLI output redact secrets and never include prompts or responses.
 - Provider retries are bounded and provider-neutral: default 2, hard ceiling 8,
@@ -80,6 +86,7 @@ privilege, and honest documentation of residual risk.
 ## Not yet enforced (planned)
 
 - Keyring-backed credential storage.
+- Checkpoint encryption or OS-level key wrapping.
 - A concurrency limiter and backpressure.
 - OS/process sandboxing for tools.
 - Model download checksums, signatures, and license gates.
@@ -114,6 +121,7 @@ privilege, and honest documentation of residual risk.
 | T-AI-19 | Citation spoofing / grounding overclaim | A chunk is presented as proof of an answer it does not support | Hits expose source and line ranges; no generation or grounding claim is made | Future grounded generation will need citation verification |
 | T-AI-20 | Ingestion denial of service | A huge tree, pathological line, or enormous query exhausts memory | File/count/byte/chunk/query limits; pathological-line splitting; bounded top-k | Large permitted corpora still consume proportional time and memory |
 | T-AI-21 | Trace leakage | An agent trace copies a prompt, tool argument, or secret into logs | Metadata-only events; no payload text; bounded model-controlled labels; traces stay in-process unless the caller persists them (ADR-0060) | Tool names and error codes are metadata a caller may still retain |
+| T-AI-22 | Agent checkpoint leakage or tampering | A state file exposes prompts/tool results, or is edited to resume under a different provider, model, or prompt | Strict JSON and structural validation; 4 MiB and per-field caps; atomic `0600` writes; provider/model/system-prompt match checks; no tool execution during load | Not encrypted; a same-user attacker can rewrite a structurally valid checkpoint |
 
 ## Capability model
 

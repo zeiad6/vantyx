@@ -1,8 +1,9 @@
 # AI Roadmap
 
 Status: AI-0 and AI-1 complete; AI-2 compatible adapters implemented and the
-cloud path verified live on 2026-11-24, with bounded provider retries and
-metadata-only agent traces added on 2026-11-28; local-model evidence remains
+cloud path verified live on 2026-11-24, with bounded provider retries,
+metadata-only agent traces, and checkpoint persistence/resume added on
+2026-11-28; local-model evidence remains
 blocked; AI-3 structured extraction, streamed text chat, cancellable streams,
 and bounded streamed tool-call assembly complete, with opt-in streamed agent
 turns (an interactive CLI cancellation keybinding is open; cloud live evidence
@@ -243,7 +244,15 @@ been evaluated for answer quality on a licensed corpus.
       terminal error code on `AgentResult.trace` and `Agent::last_trace()`, with
       no prompts, arguments, results, or messages copied into the trace and
       bounded model-controlled labels (ADR-0060).
-- [ ] Agent persistence and resume.
+- [x] Agent persistence and resume: `Agent::run_with_checkpoint` saves a
+      strict-JSON `AgentState` after every complete tool batch, atomically with
+      mode `0600` on Unix; `Agent::resume` validates the provider, model, system
+      prompt, counters, and message/tool-result sequence, seeds the budget from
+      stored usage, and never repeats a completed batch. A checkpoint is skipped
+      once the step limit is exhausted, preserving the last resumable state.
+      State is capped at 4 MiB, 1024 messages, and 4096 trace events. A crash
+      during a batch can repeat that batch; the final answer is not checkpointed.
+      See `AGENT_STATE.md`.
 - [x] Tool-call error mapping and redacted metrics.
 - [x] Capability-denial and untrusted-output tests (a dedicated
       prompt-injection corpus is still open).
@@ -251,6 +260,8 @@ been evaluated for answer quality on a licensed corpus.
 
 Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
+Checkpoint persistence and resume are implemented offline with strict
+validation, atomic `0600` writes, and no replay of a completed tool batch.
 
 ## Phase AI-6 — Multimodal
 
