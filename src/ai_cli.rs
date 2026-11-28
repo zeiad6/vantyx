@@ -1816,10 +1816,15 @@ fn rag_eval(args: &[String]) -> i32 {
         println!("recall_at_k: {:.4}", report.recall_at_k);
         println!("precision_at_k: {:.4}", report.precision_at_k);
         println!("mrr: {:.4}", report.mrr);
+        println!("ndcg_at_k: {:.4}", report.ndcg_at_k);
         for result in &report.per_query {
             println!(
-                "- {} | recall={:.4} precision={:.4} rr={:.4}",
-                result.query, result.recall_at_k, result.precision_at_k, result.reciprocal_rank
+                "- {} | recall={:.4} precision={:.4} rr={:.4} ndcg={:.4}",
+                result.query,
+                result.recall_at_k,
+                result.precision_at_k,
+                result.reciprocal_rank,
+                result.ndcg_at_k
             );
         }
         println!(

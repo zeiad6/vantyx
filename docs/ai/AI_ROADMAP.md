@@ -185,7 +185,8 @@ CLI cancellation keybinding and local-model evidence remain open.
       skipping and size/count limits.
 - [x] Stable line-cited chunks with overlap and pathological-line handling.
 - [x] Citations on every hit; no answer-grounding claim.
-- [x] Retrieval evaluation: recall@k, precision@k, MRR, and per-query hits.
+- [x] Retrieval evaluation: recall@k, precision@k, MRR, binary NDCG@k, and
+      per-query hits.
 - [x] Structured source filtering before top-k: an included prefix, an
       excluded prefix, and a bounded case-insensitive extension allowlist
       (`SearchFilter`; `--source-prefix`, `--exclude-prefix`, `--ext`).

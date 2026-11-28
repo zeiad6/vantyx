@@ -481,9 +481,11 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   cannot starve `--top-k`, and `ask` accepts it for the sources it sends to the
   provider. It is exact-text matching only: near-duplicates, paraphrases, and
   semantic redundancy are not detected. MMR already performs this suppression.
-- Evaluation reports recall@k, precision@k, MRR, and per-query retrievals over
-  exact chunk-id or source-path labels. It does not measure answer accuracy,
-  hallucination rate, or grounding.
+- Evaluation reports recall@k, precision@k, MRR, binary NDCG@k, and per-query
+  retrievals over exact chunk-id or source-path labels. Each label is credited
+  once, so a source-path label that matches several chunks cannot push recall or
+  NDCG above 1. It does not measure answer accuracy, hallucination rate, or
+  grounding.
 - `vantyx ai ask` adds grounded generation on top of retrieval. Sources are
   numbered and JSON-escaped; verification resolves `[n]` markers, checks exact
   quoted spans against cited sources, and flags long sentences without a

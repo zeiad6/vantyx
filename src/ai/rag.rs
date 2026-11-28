@@ -2145,6 +2145,7 @@ pub struct EvalQueryResult {
     pub recall_at_k: f32,
     pub precision_at_k: f32,
     pub reciprocal_rank: f32,
+    pub ndcg_at_k: f32,
     pub retrieved: Vec<String>,
 }
 
@@ -2156,6 +2157,7 @@ pub struct EvalReport {
     pub recall_at_k: f32,
     pub precision_at_k: f32,
     pub mrr: f32,
+    pub ndcg_at_k: f32,
     pub per_query: Vec<EvalQueryResult>,
 }
 
@@ -2168,6 +2170,7 @@ impl EvalReport {
             ("recall_at_k", Json::from(f64::from(self.recall_at_k))),
             ("precision_at_k", Json::from(f64::from(self.precision_at_k))),
             ("mrr", Json::from(f64::from(self.mrr))),
+            ("ndcg_at_k", Json::from(f64::from(self.ndcg_at_k))),
             (
                 "per_query",
                 Json::Array(
@@ -2185,6 +2188,7 @@ impl EvalReport {
                                     "reciprocal_rank",
                                     Json::from(f64::from(result.reciprocal_rank)),
                                 ),
+                                ("ndcg_at_k", Json::from(f64::from(result.ndcg_at_k))),
                                 (
                                     "retrieved",
                                     Json::Array(
@@ -2200,10 +2204,35 @@ impl EvalReport {
     }
 }
 
+/// Binary NDCG@k over relevance labels.
+///
+/// Each label contributes at most one gain, at the rank where it first matches.
+/// `matched_ranks` are one-based. A source-path label that matches several
+/// chunks is therefore credited once, so NDCG stays in `[0, 1]` and agrees with
+/// label-based recall.
+fn binary_ndcg_at_k(matched_ranks: &[usize], relevant: usize, k: usize) -> f32 {
+    let dcg: f32 = matched_ranks
+        .iter()
+        .filter(|rank| **rank <= k)
+        .map(|rank| 1.0 / ((*rank + 1) as f32).log2())
+        .sum();
+    let ideal: f32 = (1..=relevant.min(k))
+        .map(|rank| 1.0 / ((rank + 1) as f32).log2())
+        .sum();
+    if ideal > 0.0 {
+        (dcg / ideal).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Evaluates retrieval against exact-id or source-path relevance labels.
 ///
-/// `encoder` is only called for semantic or hybrid modes. Lexical evaluation
-/// stays fully offline even when an index has vectors.
+/// Reports recall@k, precision@k, MRR, and binary NDCG@k. Each label is counted
+/// once for recall and NDCG, so a source-path label that matches several chunks
+/// cannot push those metrics above `1`. `encoder` is only called for semantic or
+/// hybrid modes. Lexical evaluation stays fully offline even when an index has
+/// vectors.
 pub fn evaluate(
     index: &RagIndex,
     queries: &[EvalQuery],
@@ -2227,6 +2256,7 @@ pub fn evaluate(
     let mut recall_total = 0.0_f32;
     let mut precision_total = 0.0_f32;
     let mut reciprocal_total = 0.0_f32;
+    let mut ndcg_total = 0.0_f32;
     for query in queries {
         if query.query.trim().is_empty() || query.query.len() > MAX_QUERY_BYTES {
             return Err(AiError::new(
@@ -2249,31 +2279,47 @@ pub fn evaluate(
         };
         let hits = index.search(&query.query, vector.as_ref(), mode, k)?;
         let retrieved: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
-        let mut found = 0usize;
+        let mut matched_labels = vec![false; query.relevant.len()];
+        let mut relevant_hits = 0usize;
         let mut first_rank = None;
+        let mut matched_ranks = Vec::new();
         for (rank, hit) in hits.iter().enumerate() {
-            if query
-                .relevant
-                .iter()
-                .any(|relevant| relevant == &hit.id || relevant == &hit.source)
-            {
-                found += 1;
+            let mut matched_any = false;
+            let mut newly_matched = false;
+            for (label_index, relevant) in query.relevant.iter().enumerate() {
+                if relevant == &hit.id || relevant == &hit.source {
+                    matched_any = true;
+                    if !matched_labels[label_index] {
+                        matched_labels[label_index] = true;
+                        newly_matched = true;
+                    }
+                }
+            }
+            if matched_any {
+                relevant_hits += 1;
                 if first_rank.is_none() {
                     first_rank = Some(rank + 1);
                 }
             }
+            if newly_matched {
+                matched_ranks.push(rank + 1);
+            }
         }
-        let recall = found as f32 / query.relevant.len() as f32;
-        let precision = found as f32 / k as f32;
+        let matched = matched_labels.iter().filter(|matched| **matched).count();
+        let recall = matched as f32 / query.relevant.len() as f32;
+        let precision = relevant_hits as f32 / k as f32;
         let reciprocal = first_rank.map_or(0.0, |rank| 1.0 / rank as f32);
+        let ndcg = binary_ndcg_at_k(&matched_ranks, query.relevant.len(), k);
         recall_total += recall;
         precision_total += precision;
         reciprocal_total += reciprocal;
+        ndcg_total += ndcg;
         results.push(EvalQueryResult {
             query: query.query.clone(),
             recall_at_k: recall,
             precision_at_k: precision,
             reciprocal_rank: reciprocal,
+            ndcg_at_k: ndcg,
             retrieved,
         });
     }
@@ -2285,6 +2331,7 @@ pub fn evaluate(
         recall_at_k: recall_total / count,
         precision_at_k: precision_total / count,
         mrr: reciprocal_total / count,
+        ndcg_at_k: ndcg_total / count,
         per_query: results,
     })
 }
@@ -2984,8 +3031,45 @@ mod tests {
         assert_eq!(report.queries, 2);
         assert_eq!(report.recall_at_k, 1.0);
         assert_eq!(report.mrr, 1.0);
+        assert_eq!(report.ndcg_at_k, 1.0);
+        assert_eq!(report.per_query[0].ndcg_at_k, 1.0);
         assert!(report.precision_at_k > 0.0);
         assert_eq!(report.per_query[0].retrieved[0], "a.md#L1-L2#a");
+    }
+
+    #[test]
+    fn binary_ndcg_rewards_early_unique_labels() {
+        assert_eq!(binary_ndcg_at_k(&[1], 1, 3), 1.0);
+        let second = binary_ndcg_at_k(&[2], 1, 3);
+        assert!((second - 1.0 / 3.0_f32.log2()).abs() < 1e-6);
+        let partial = binary_ndcg_at_k(&[1, 3], 2, 3);
+        let ideal = 1.0 + 1.0 / 3.0_f32.log2();
+        assert!((partial - 1.5 / ideal).abs() < 1e-6);
+        assert_eq!(binary_ndcg_at_k(&[], 1, 3), 0.0);
+        assert_eq!(binary_ndcg_at_k(&[4], 1, 3), 0.0);
+    }
+
+    #[test]
+    fn evaluation_counts_each_source_label_once() {
+        let chunks = vec![
+            chunk("doc.md", 1, 1, "rust memory safety"),
+            chunk("doc.md", 2, 2, "rust memory safety advanced"),
+            chunk("other.md", 1, 1, "rust memory safety unrelated"),
+        ];
+        let index = RagIndex::lexical("hash", "lexical", chunks).unwrap();
+        let queries = vec![EvalQuery {
+            query: "rust memory safety".into(),
+            relevant: vec!["doc.md".into()],
+        }];
+        let report = evaluate(&index, &queries, SearchMode::Lexical, 3, &mut |_| {
+            unreachable!("lexical evaluation must not embed")
+        })
+        .unwrap();
+        assert_eq!(report.per_query[0].recall_at_k, 1.0);
+        assert!((report.per_query[0].precision_at_k - 2.0 / 3.0).abs() < 1e-6);
+        assert_eq!(report.per_query[0].reciprocal_rank, 1.0);
+        assert_eq!(report.per_query[0].ndcg_at_k, 1.0);
+        assert_eq!(report.ndcg_at_k, 1.0);
     }
 
     #[test]

@@ -2669,6 +2669,10 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
     );
     assert_eq!(value.get("mrr").and_then(|value| value.as_f64()), Some(1.0));
     assert_eq!(
+        value.get("ndcg_at_k").and_then(|value| value.as_f64()),
+        Some(1.0)
+    );
+    assert_eq!(
         value.get("queries").and_then(|value| value.as_u64()),
         Some(1)
     );
