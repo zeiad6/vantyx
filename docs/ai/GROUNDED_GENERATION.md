@@ -14,8 +14,9 @@ host API is `vantyx::ai::build_grounding_messages` and
 `vantyx::ai::verify_grounded_answer`, with the result type `GroundedAnswer`.
 
 The prompt and verifier are provider-neutral. Retrieval can use lexical,
-semantic, hybrid, or MMR-diverse search, and the same source filters as
-`vantyx ai search` (`--source-prefix`, `--exclude-prefix`, `--ext`).
+semantic, hybrid, or MMR-diverse search, opt-in exact-text deduplication
+(`--dedup`), and the same source filters as `vantyx ai search`
+(`--source-prefix`, `--exclude-prefix`, `--ext`).
 
 ## Usage
 
@@ -156,6 +157,8 @@ stable `AI_E_PROVIDER` or `AI_E_RESPONSE_TOO_LARGE` error.
 - The uncited-sentence rule is a heuristic over word count and markers.
 - Citation numbers can be gamed by a model that cites a real source for a false
   claim; the verifier does not detect that.
+- `--dedup` suppresses exact duplicate trimmed text only; near-duplicates and
+  paraphrases remain. MMR reranking already performs the same suppression.
 - `ask` is non-streaming and has no interactive cancellation. Provider retries
   use the existing bounded policy.
 - Retrieval miss is an error, not a generated refusal.

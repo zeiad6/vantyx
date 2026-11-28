@@ -104,6 +104,8 @@ Options:
                           a citation
   --diverse               Rerank search results with deterministic MMR
                           diversity (relevance weight 0.7)
+  --dedup                 Suppress exact duplicate chunk text in `search` and
+                          `ask` results, keeping the highest-ranked copy
   --chunk-chars <n>       Maximum characters per chunk (default 900)
   --overlap-chars <n>     Chunk overlap in characters (default 120)
   --ext <ext>             Indexed extension for `index`, or allowed search extension;
@@ -159,6 +161,7 @@ struct Options {
     extensions: Vec<String>,
     incremental: bool,
     diverse: bool,
+    dedup: bool,
     require_citations: bool,
     stream: bool,
     json: bool,
@@ -790,6 +793,10 @@ fn rag_index(args: &[String]) -> i32 {
         eprintln!("error: --diverse is only supported by `vantyx ai search`");
         return 64;
     }
+    if options.dedup {
+        eprintln!("error: --dedup is only supported by `vantyx ai search` and `vantyx ai ask`");
+        return 64;
+    }
     let Some(root) = options.root.as_ref() else {
         eprintln!("error: `vantyx ai index` requires --root <dir>");
         return 64;
@@ -1279,6 +1286,8 @@ fn rag_search(args: &[String]) -> i32 {
             &filter,
             ai::DEFAULT_MMR_LAMBDA,
         )
+    } else if options.dedup {
+        index.search_with_filter_dedup(&query, query_vector.as_ref(), mode, top_k, &filter)
     } else {
         index.search_with_filter(&query, query_vector.as_ref(), mode, top_k, &filter)
     } {
@@ -1337,6 +1346,7 @@ fn rag_search(args: &[String]) -> i32 {
                     "rerank",
                     ai::Json::from(if options.diverse { "mmr" } else { "none" }),
                 ),
+                ("dedup", ai::Json::from(options.dedup)),
                 ("query", ai::Json::from(query)),
                 ("filters", search_filters_json(&options)),
                 ("hits", ai::Json::Array(entries)),
@@ -1348,6 +1358,9 @@ fn rag_search(args: &[String]) -> i32 {
     println!("mode: {}", mode.as_str());
     if options.diverse {
         println!("rerank: mmr");
+    }
+    if options.dedup {
+        println!("dedup: exact-text");
     }
     println!("query: {query}");
     println!("hits: {}", hits.len());
@@ -1472,6 +1485,8 @@ fn rag_ask(args: &[String]) -> i32 {
             &filter,
             ai::DEFAULT_MMR_LAMBDA,
         )
+    } else if options.dedup {
+        index.search_with_filter_dedup(&query, query_vector.as_ref(), mode, top_k, &filter)
     } else {
         index.search_with_filter(&query, query_vector.as_ref(), mode, top_k, &filter)
     } {
@@ -1574,6 +1589,7 @@ fn rag_ask(args: &[String]) -> i32 {
                     "rerank",
                     ai::Json::from(if options.diverse { "mmr" } else { "none" }),
                 ),
+                ("dedup", ai::Json::from(options.dedup)),
                 ("filters", search_filters_json(&options)),
                 ("sources", ai::Json::from(hits.len() as u64)),
                 (
@@ -1680,6 +1696,10 @@ fn rag_eval(args: &[String]) -> i32 {
     }
     if options.diverse {
         eprintln!("error: --diverse is only supported by `vantyx ai search`");
+        return 64;
+    }
+    if options.dedup {
+        eprintln!("error: --dedup is only supported by `vantyx ai search` and `vantyx ai ask`");
         return 64;
     }
     let Some(index_path) = options.index.as_ref() else {
@@ -2904,6 +2924,12 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 }
                 options.diverse = true;
             }
+            "--dedup" => {
+                if inline.is_some() {
+                    return Err("--dedup does not take a value".into());
+                }
+                options.dedup = true;
+            }
             "--require-citations" => {
                 if inline.is_some() {
                     return Err("--require-citations does not take a value".into());
@@ -3190,6 +3216,15 @@ mod tests {
         assert!(options.diverse);
         assert_eq!(options.query.as_deref(), Some("memory"));
         assert!(parse_options(&args(&["--diverse=true"])).is_err());
+    }
+
+    #[test]
+    fn parses_the_dedup_search_flag() {
+        let options = parse_options(&args(&["--dedup", "--query", "memory"])).unwrap();
+        assert!(options.dedup);
+        assert!(!options.diverse);
+        assert_eq!(options.query.as_deref(), Some("memory"));
+        assert!(parse_options(&args(&["--dedup=true"])).is_err());
     }
 
     #[test]

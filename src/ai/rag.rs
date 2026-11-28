@@ -809,6 +809,13 @@ pub struct RagIndex {
     bm25: Bm25Index,
 }
 
+/// Reranking controls shared by the search entry points.
+#[derive(Clone, Copy, Debug, Default)]
+struct SearchRerank {
+    diversity: Option<f32>,
+    deduplicate: bool,
+}
+
 impl RagIndex {
     pub fn new(
         provider: impl Into<String>,
@@ -1110,7 +1117,56 @@ impl RagIndex {
         limit: usize,
         filter: &SearchFilter,
     ) -> Result<Vec<RetrievalHit>, AiError> {
-        self.search_inner(query, query_vector, mode, limit, filter, None)
+        self.search_inner(
+            query,
+            query_vector,
+            mode,
+            limit,
+            filter,
+            SearchRerank::default(),
+        )
+    }
+
+    /// Search with exact-text deduplication across the ranked candidate pool.
+    ///
+    /// Chunks whose trimmed text is identical are suppressed before truncation,
+    /// keeping the highest-ranked copy. The candidate pool is widened so a
+    /// duplicate-heavy corpus can still fill `limit`. Deduplication is exact
+    /// text matching only: it does not detect near-duplicates, paraphrases, or
+    /// semantic redundancy. MMR diversity reranking already performs this
+    /// suppression.
+    pub fn search_dedup(
+        &self,
+        query: &str,
+        query_vector: Option<&Vector>,
+        mode: SearchMode,
+        limit: usize,
+    ) -> Result<Vec<RetrievalHit>, AiError> {
+        self.search_with_filter_dedup(query, query_vector, mode, limit, &SearchFilter::default())
+    }
+
+    /// Filtered search with exact-text deduplication across the ranked pool.
+    ///
+    /// See [`RagIndex::search_dedup`] for the matching rules.
+    pub fn search_with_filter_dedup(
+        &self,
+        query: &str,
+        query_vector: Option<&Vector>,
+        mode: SearchMode,
+        limit: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<RetrievalHit>, AiError> {
+        self.search_inner(
+            query,
+            query_vector,
+            mode,
+            limit,
+            filter,
+            SearchRerank {
+                diversity: None,
+                deduplicate: true,
+            },
+        )
     }
 
     /// Search with deterministic maximal-marginal-relevance (MMR) reranking.
@@ -1146,7 +1202,17 @@ impl RagIndex {
         filter: &SearchFilter,
         lambda: f32,
     ) -> Result<Vec<RetrievalHit>, AiError> {
-        self.search_inner(query, query_vector, mode, limit, filter, Some(lambda))
+        self.search_inner(
+            query,
+            query_vector,
+            mode,
+            limit,
+            filter,
+            SearchRerank {
+                diversity: Some(lambda),
+                deduplicate: false,
+            },
+        )
     }
 
     fn search_inner(
@@ -1156,8 +1222,12 @@ impl RagIndex {
         mode: SearchMode,
         limit: usize,
         filter: &SearchFilter,
-        diversity: Option<f32>,
+        rerank: SearchRerank,
     ) -> Result<Vec<RetrievalHit>, AiError> {
+        let SearchRerank {
+            diversity,
+            deduplicate,
+        } = rerank;
         let filter = filter.compile()?;
         if let Some(lambda) = diversity
             && (!lambda.is_finite() || !(0.0..=1.0).contains(&lambda))
@@ -1210,10 +1280,11 @@ impl RagIndex {
 
         // A filter may discard most candidates, so rank the whole index before
         // truncating. Unfiltered searches keep the cheaper bounded candidate set.
-        // Diversity reranking needs a wider pool than the final top-k.
+        // Diversity reranking and deduplication need a wider pool than the final
+        // top-k so duplicates cannot starve the result.
         let candidate_limit = if filter.is_active() {
             self.chunks.len()
-        } else if diversity.is_some() {
+        } else if diversity.is_some() || deduplicate {
             diversity_candidates(limit)
         } else {
             match mode {
@@ -1241,7 +1312,7 @@ impl RagIndex {
             Vec::new()
         };
 
-        let mut hits: Vec<RetrievalHit> = match mode {
+        let hits: Vec<RetrievalHit> = match mode {
             SearchMode::Lexical => lexical
                 .into_iter()
                 .filter(|hit| self.source_matches(&hit.id, &filter))
@@ -1323,6 +1394,11 @@ impl RagIndex {
             }
         };
 
+        let mut hits = if deduplicate {
+            deduplicate_hits(hits)
+        } else {
+            hits
+        };
         if let Some(lambda) = diversity {
             self.diversify_hits(hits, lambda, limit)
         } else {
@@ -2424,6 +2500,62 @@ mod tests {
         assert_eq!(jaccard_similarity(&left, &left), 1.0);
         assert_eq!(jaccard_similarity(&left, &right), 1.0 / 3.0);
         assert_eq!(jaccard_similarity(&left, &HashSet::new()), 0.0);
+    }
+
+    #[test]
+    fn deduplicated_search_keeps_the_best_copy_and_fills_top_k() {
+        let duplicate = "Rust memory safety";
+        let chunks = vec![
+            chunk("a.md", 1, 1, duplicate),
+            chunk("b.md", 1, 1, duplicate),
+            chunk(
+                "c.md",
+                1,
+                1,
+                "Rust memory safety depends on ownership, borrowing rules, and a long \
+                 explanation of how references work in practice.",
+            ),
+            chunk("d.md", 1, 1, "Python is popular for data science."),
+        ];
+        let index = RagIndex::lexical("lexical", "none", chunks).unwrap();
+
+        let baseline = index
+            .search("rust memory safety", None, SearchMode::Lexical, 2)
+            .unwrap();
+        assert_eq!(baseline.len(), 2);
+        assert_eq!(baseline[0].text.trim(), baseline[1].text.trim());
+
+        let deduped = index
+            .search_dedup("rust memory safety", None, SearchMode::Lexical, 2)
+            .unwrap();
+        assert_eq!(deduped.len(), 2);
+        let texts: HashSet<&str> = deduped.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), 2);
+        assert_eq!(deduped[0], baseline[0]);
+        assert!(deduped.iter().any(|hit| hit.source == "c.md"));
+
+        let filtered = index
+            .search_with_filter_dedup(
+                "rust memory safety",
+                None,
+                SearchMode::Lexical,
+                2,
+                &SearchFilter {
+                    exclude_source_prefix: Some("a.md".into()),
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered.iter().all(|hit| hit.source != "a.md"));
+        let texts: HashSet<&str> = filtered.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), filtered.len());
+
+        let single = index
+            .search_dedup("rust memory safety", None, SearchMode::Lexical, 1)
+            .unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], baseline[0]);
     }
 
     #[test]

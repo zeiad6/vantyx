@@ -2936,6 +2936,175 @@ fn rag_ask_uses_a_loopback_openai_endpoint() {
 }
 
 #[test]
+fn rag_search_and_ask_deduplicate_exact_chunk_text() {
+    let root = temp_path("rag-dedup-corpus");
+    fs::create_dir_all(&root).unwrap();
+    let duplicate = "# Rust\nRust memory safety\n";
+    fs::write(root.join("a.md"), duplicate).unwrap();
+    fs::write(root.join("b.md"), duplicate).unwrap();
+    fs::write(
+        root.join("c.md"),
+        "# Rust\nRust memory safety depends on ownership, borrowing rules, and a long \
+         explanation of how references work in practice.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("d.md"),
+        "# Python\nPython is popular for data science.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-dedup-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--mode", "lexical", "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let baseline = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index_arg,
+            "--query",
+            "rust memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "2",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(baseline.status, 0, "{}", baseline.stderr);
+    let value = vantyx::ai::parse(baseline.stdout.trim()).expect("baseline search JSON");
+    assert_eq!(
+        value.get("dedup").and_then(|value| value.as_bool()),
+        Some(false)
+    );
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("baseline hits");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(
+        hits[0]
+            .get("text")
+            .and_then(|value| value.as_str())
+            .map(str::trim),
+        hits[1]
+            .get("text")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+    );
+
+    let deduped = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index_arg,
+            "--query",
+            "rust memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "2",
+            "--dedup",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(deduped.status, 0, "{}", deduped.stderr);
+    let value = vantyx::ai::parse(deduped.stdout.trim()).expect("dedup search JSON");
+    assert_eq!(
+        value.get("dedup").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("dedup hits");
+    assert_eq!(hits.len(), 2);
+    let mut texts: Vec<&str> = hits
+        .iter()
+        .filter_map(|hit| hit.get("text").and_then(|value| value.as_str()))
+        .map(str::trim)
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    assert_eq!(texts.len(), 2);
+    assert!(
+        hits.iter()
+            .any(|hit| hit.get("source").and_then(|value| value.as_str()) == Some("c.md"))
+    );
+
+    let ask = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "rust memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "2",
+            "--dedup",
+            "--provider",
+            "mock",
+            "--response",
+            "Rust memory safety [1].",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(ask.status, 0, "{}", ask.stderr);
+    let value = vantyx::ai::parse(ask.stdout.trim()).expect("dedup ask JSON");
+    assert_eq!(
+        value.get("dedup").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        value.get("sources").and_then(|value| value.as_u64()),
+        Some(2)
+    );
+    assert_eq!(
+        value
+            .get("answer")
+            .and_then(|value| value.get("status"))
+            .and_then(|value| value.as_str()),
+        Some("cited")
+    );
+
+    let index_refused = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--dedup",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(index_refused.status, 64);
+    assert!(index_refused.stderr.contains("--dedup"));
+
+    let eval_refused = vantyx(&["ai", "eval", "--index", index_arg, "--dedup"], None, &[]);
+    assert_eq!(eval_refused.status, 64);
+    assert!(eval_refused.stderr.contains("--dedup"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
 fn rag_diverse_search_deduplicates_and_marks_reranking() {
     let root = temp_path("rag-diverse-corpus");
     fs::create_dir_all(&root).unwrap();
