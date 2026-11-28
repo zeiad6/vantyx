@@ -14,6 +14,14 @@ fn literal_key(value: &LiteralPattern) -> String {
     }
 }
 
+/// Where a destructuring pattern gets its value, used only to word
+/// diagnostics. The shape rules are identical for bindings and loop bindings.
+#[derive(Clone, Copy)]
+enum PatternContext {
+    Initializer,
+    ForElement,
+}
+
 pub const BUILTINS: &[&str] = &[
     "print",
     "len",
@@ -790,7 +798,13 @@ impl<'a> Checker<'a> {
     /// Declares the bindings of a `let`/`var` destructuring pattern. Tuple
     /// arity is checked against the initializer type; a dynamic `Any`
     /// initializer defers the shape check to runtime.
-    fn check_let_pattern(&mut self, pattern: &LetPattern, ty: &Type, mutable: bool) {
+    fn check_let_pattern(
+        &mut self,
+        pattern: &LetPattern,
+        ty: &Type,
+        mutable: bool,
+        context: PatternContext,
+    ) {
         match pattern {
             LetPattern::Name { name, name_span } => {
                 self.declare(name, ty.clone(), mutable, *name_span);
@@ -799,41 +813,48 @@ impl<'a> Checker<'a> {
             LetPattern::Tuple { elements, span } => match ty {
                 Type::Tuple(types) if types.len() == elements.len() => {
                     for (element, element_ty) in elements.iter().zip(types.iter()) {
-                        self.check_let_pattern(element, element_ty, mutable);
+                        self.check_let_pattern(element, element_ty, mutable, context);
                     }
                 }
                 Type::Tuple(_) => {
+                    let message = match context {
+                        PatternContext::Initializer => format!(
+                            "binding pattern has {} element(s), but the initializer has type `{ty}`",
+                            elements.len()
+                        ),
+                        PatternContext::ForElement => format!(
+                            "binding pattern has {} element(s), but each iterated value has type `{ty}`",
+                            elements.len()
+                        ),
+                    };
                     self.diagnostics.push(
-                            Diagnostic::error(
-                                "E0301",
-                                format!(
-                                    "binding pattern has {} element(s), but the initializer has type `{ty}`",
-                                    elements.len()
-                                ),
-                                *span,
-                            )
+                        Diagnostic::error("E0301", message, *span)
                             .with_help("bind every tuple element, or use `_` to ignore one"),
-                        );
+                    );
                     for element in elements {
-                        self.check_let_pattern(element, &Type::Any, mutable);
+                        self.check_let_pattern(element, &Type::Any, mutable, context);
                     }
                 }
                 Type::Any => {
                     for element in elements {
-                        self.check_let_pattern(element, &Type::Any, mutable);
+                        self.check_let_pattern(element, &Type::Any, mutable, context);
                     }
                 }
                 other => {
-                    self.diagnostics.push(
-                        Diagnostic::error(
-                            "E0301",
+                    let (message, help) = match context {
+                        PatternContext::Initializer => (
                             format!("cannot destructure a value of type `{other}`"),
-                            *span,
-                        )
-                        .with_help("the initializer must be a tuple of the same arity"),
-                    );
+                            "the initializer must be a tuple of the same arity",
+                        ),
+                        PatternContext::ForElement => (
+                            format!("cannot destructure an iterated value of type `{other}`"),
+                            "each iterated value must be a tuple of the same arity",
+                        ),
+                    };
+                    self.diagnostics
+                        .push(Diagnostic::error("E0301", message, *span).with_help(help));
                     for element in elements {
-                        self.check_let_pattern(element, &Type::Any, mutable);
+                        self.check_let_pattern(element, &Type::Any, mutable, context);
                     }
                 }
             },
@@ -874,7 +895,7 @@ impl<'a> Checker<'a> {
                     self.expect(&init_ty, expected, init.span, " in a binding pattern");
                 }
                 let binding_ty = expected.unwrap_or(init_ty);
-                self.check_let_pattern(pattern, &binding_ty, *mutable);
+                self.check_let_pattern(pattern, &binding_ty, *mutable, PatternContext::Initializer);
             }
             StmtKind::Assign { target, op, value } => {
                 let target_ty = self.check_lvalue(target);
@@ -922,8 +943,7 @@ impl<'a> Checker<'a> {
                 self.loop_depth -= 1;
             }
             StmtKind::For {
-                name,
-                name_span,
+                pattern,
                 iter,
                 body,
             } => {
@@ -946,7 +966,7 @@ impl<'a> Checker<'a> {
                     }
                 };
                 self.scopes.push(HashMap::new());
-                self.declare(name, elem_ty, false, *name_span);
+                self.check_let_pattern(pattern, &elem_ty, false, PatternContext::ForElement);
                 self.loop_depth += 1;
                 self.check_stmts(&body.stmts);
                 self.loop_depth -= 1;

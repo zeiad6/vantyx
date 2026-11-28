@@ -847,11 +847,10 @@ impl<'a> Interpreter<'a> {
                 Ok(Flow::Normal)
             }
             StmtKind::For {
-                name,
-                name_span,
+                pattern,
                 iter,
                 body,
-            } => self.exec_for(name, *name_span, iter, body),
+            } => self.exec_for(pattern, iter, body),
             StmtKind::Match { scrutinee, arms } => self.exec_match_stmt(scrutinee, arms, stmt.span),
             StmtKind::Return(value) => {
                 let value = match value {
@@ -867,8 +866,7 @@ impl<'a> Interpreter<'a> {
 
     fn exec_for(
         &mut self,
-        name: &str,
-        name_span: Span,
+        pattern: &LetPattern,
         iter: &Expr,
         body: &Block,
     ) -> Result<Flow, RuntimeError> {
@@ -886,7 +884,7 @@ impl<'a> Interpreter<'a> {
                             None => break,
                         }
                     };
-                    match self.exec_for_iteration(name, name_span, item, body)? {
+                    match self.exec_for_iteration(pattern, item, body)? {
                         Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -898,7 +896,7 @@ impl<'a> Interpreter<'a> {
                 let characters: Vec<Value> =
                     text.chars().map(|c| Value::str(c.to_string())).collect();
                 for character in characters {
-                    match self.exec_for_iteration(name, name_span, character, body)? {
+                    match self.exec_for_iteration(pattern, character, body)? {
                         Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -914,7 +912,7 @@ impl<'a> Interpreter<'a> {
                     .map(|(key, _)| key.clone())
                     .collect();
                 for key in keys {
-                    match self.exec_for_iteration(name, name_span, key, body)? {
+                    match self.exec_for_iteration(pattern, key, body)? {
                         Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(value) => return Ok(Flow::Return(value)),
@@ -933,13 +931,20 @@ impl<'a> Interpreter<'a> {
 
     fn exec_for_iteration(
         &mut self,
-        name: &str,
-        name_span: Span,
+        pattern: &LetPattern,
         value: Value,
         body: &Block,
     ) -> Result<Flow, RuntimeError> {
         self.scopes.push(HashMap::new());
-        self.bind(name, value, false, Type::Any, name_span)?;
+        // The checker has already validated the element shape for static
+        // iterables. An `Any` iterable can still deliver a non-tuple or a
+        // tuple of the wrong arity, which `collect_let_bindings` reports as
+        // `R0005` before the body runs.
+        let mut bindings = Vec::new();
+        self.collect_let_bindings(pattern, &value, &Type::Any, &mut bindings)?;
+        for (name, value, ty, span) in bindings {
+            self.bind(&name, value, false, ty, span)?;
+        }
         let result = self.exec_block(body);
         self.scopes.pop();
         result

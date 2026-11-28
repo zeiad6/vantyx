@@ -82,7 +82,9 @@ pointer-identity shortcut.
   binding is rejected like any other `Unit` global, while a `Unit` wildcard
   position is allowed.
 - There is still no tuple mutation, tuple iteration, tuple spread, named tuple
-  fields, or tuple destructuring in function parameters or `for` bindings.
+  fields, or tuple destructuring in function parameters. `for` binding
+  destructuring was implemented by T-146; see
+  `INTEGRATION_FOR_TUPLE_DESTRUCTURING.md`.
 
 ## 4. Implementation
 

@@ -1103,6 +1103,17 @@ fn main():
     print(make_pair({a + b}))
     print(make_pair({a - b}).1)
     print(sum_pair(({a}, {b})))
+    var loop_total = 0
+    for (left, right) in [(1, 2), ({a}, {b})]:
+        loop_total = loop_total + left + right
+        print("loop", left, right)
+    print("loop-total", loop_total)
+    for (value, (loop_text, loop_flag)) in [({a}, ("{text}", {flag}))]:
+        print("loop-nested", value, loop_text, loop_flag)
+    for (_, value) in [(0, {b}), (1, {a})]:
+        print("loop-wild", value)
+    for _ in range(2):
+        print("loop-range")
     let xs: List[(Int, Str)] = [(1, "one"), ({a}, "{text}")]
     print(xs)
     print(xs[{index}])
@@ -1111,6 +1122,8 @@ fn main():
     let table: Map[(Int, Str), Int] = {{({a}, "{text}"): {b}}}
     print(table)
     print(table[({a}, "{text}")])
+    for (key, label) in table:
+        print("loop-key", key, label)
     let box = PairBox(pair, [(1, 2), ({a}, {b})])
     print(box)
     print(box.pair.1)

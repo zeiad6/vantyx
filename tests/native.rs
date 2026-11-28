@@ -7183,3 +7183,92 @@ fn top_level_tuple_unit_binding_is_rejected_with_e0401() {
     assert!(stderr.contains("error[E0401]"), "{stderr}");
     assert!(stderr.contains("Unit"), "{stderr}");
 }
+
+#[test]
+fn for_loop_tuple_destructuring_matches() {
+    assert_same(
+        "for-tuples",
+        "struct Pair:\n\
+         \x20   left: Int\n\
+         \x20   right: Str\n\
+         \n\
+         fn pairs() -> List[(Int, Str)]:\n\
+         \x20   print(\"source\")\n\
+         \x20   return [(1, \"a\"), (2, \"b\")]\n\
+         \n\
+         fn side() -> Unit:\n\
+         \x20   print(\"side\")\n\
+         \n\
+         fn main():\n\
+         \x20   var total = 0\n\
+         \x20   var text = \"\"\n\
+         \x20   for (n, s) in pairs():\n\
+         \x20       total = total + n\n\
+         \x20       text = text + s\n\
+         \x20   print(total, text)\n\
+         \x20   for (a, (b, c)) in [(1, (2, \"x\")), (3, (4, \"y\"))]:\n\
+         \x20       print(a, b, c)\n\
+         \x20   for (single,) in [(9,), (10,)]:\n\
+         \x20       print(single)\n\
+         \x20   for (_, v) in [(1, 2), (3, 4)]:\n\
+         \x20       print(v)\n\
+         \x20   for _ in range(2):\n\
+         \x20       print(\"tick\")\n\
+         \x20   let table: Map[(Int, Str), Bool] = {(1, \"a\"): true, (2, \"b\"): false}\n\
+         \x20   for (k, tag) in table:\n\
+         \x20       print(k, tag)\n\
+         \x20   let outer = 100\n\
+         \x20   for (outer, inner) in [(5, 6)]:\n\
+         \x20       print(outer, inner)\n\
+         \x20   print(outer)\n\
+         \x20   for (p, n) in [(Pair(7, \"p\"), 8)]:\n\
+         \x20       print(p.left, p.right, n)\n\
+         \x20   for (n, s) in [(1, \"skip\"), (2, \"keep\"), (3, \"stop\")]:\n\
+         \x20       if n == 1:\n\
+         \x20           continue\n\
+         \x20       if n == 3:\n\
+         \x20           break\n\
+         \x20       print(n, s)\n\
+         \x20   for (u, x) in [(side(), 7)]:\n\
+         \x20       print(u, x)\n",
+    );
+}
+
+#[test]
+fn for_loop_tuple_destructuring_runtime_errors_match() {
+    let Some(engines) = run_engines(
+        "for-tuples-runtime-error",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   for (a, b) in [(1, 2), (3, 4)]:\n\
+         \x20       print(xs[a + 1], b)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn for_loop_over_dynamic_tuple_elements_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "for-tuples-any-elements",
+        "fn main():\n\
+         \x20   let rows: List[(Any, Int)] = [(1, 2)]\n\
+         \x20   for (a, b) in rows:\n\
+         \x20       print(a, b)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}

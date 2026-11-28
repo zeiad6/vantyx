@@ -140,8 +140,7 @@ pub enum StmtKind {
         body: Block,
     },
     For {
-        name: String,
-        name_span: Span,
+        pattern: LetPattern,
         iter: Expr,
         body: Block,
     },

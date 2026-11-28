@@ -5471,3 +5471,120 @@ fn tuple_match_expressions_and_or_patterns_work() {
     assert_eq!(run.code, 0, "stderr: {}", run.stderr);
     assert_eq!(run.stdout, "axis 5\naxis 3\nother\n(4, 5)\n5\n");
 }
+
+#[test]
+fn for_loop_tuple_destructuring_works() {
+    let run = run_file(
+        "for-tuples",
+        "struct Pair:\n    left: Int\n    right: Str\n\n\
+         fn pairs() -> List[(Int, Str)]:\n\
+         \x20   print(\"source\")\n\
+         \x20   return [(1, \"a\"), (2, \"b\")]\n\n\
+         fn side() -> Unit:\n\
+         \x20   print(\"side\")\n\n\
+         fn main():\n\
+         \x20   var total = 0\n\
+         \x20   var text = \"\"\n\
+         \x20   for (n, s) in pairs():\n\
+         \x20       total = total + n\n\
+         \x20       text = text + s\n\
+         \x20   print(total, text)\n\
+         \x20   for (a, (b, c)) in [(1, (2, \"x\")), (3, (4, \"y\"))]:\n\
+         \x20       print(a, b, c)\n\
+         \x20   for (single,) in [(9,), (10,)]:\n\
+         \x20       print(single)\n\
+         \x20   for (_, v) in [(1, 2), (3, 4)]:\n\
+         \x20       print(v)\n\
+         \x20   for _ in range(2):\n\
+         \x20       print(\"tick\")\n\
+         \x20   let table: Map[(Int, Str), Bool] = {(1, \"a\"): true, (2, \"b\"): false}\n\
+         \x20   for (k, tag) in table:\n\
+         \x20       print(k, tag)\n\
+         \x20   let outer = 100\n\
+         \x20   for (outer, inner) in [(5, 6)]:\n\
+         \x20       print(outer, inner)\n\
+         \x20   print(outer)\n\
+         \x20   for (n, s) in [(1, \"skip\"), (2, \"keep\"), (3, \"stop\")]:\n\
+         \x20       if n == 1:\n\
+         \x20           continue\n\
+         \x20       if n == 3:\n\
+         \x20           break\n\
+         \x20       print(n, s)\n\
+         \x20   for (u, x) in [(side(), 7)]:\n\
+         \x20       print(u, x)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "source\n3 ab\n1 2 x\n3 4 y\n9\n10\n2\n4\ntick\ntick\n1 a\n2 b\n5 6\n100\n2 keep\nside\n() 7\n"
+    );
+}
+
+#[test]
+fn for_loop_tuple_static_errors_are_rejected() {
+    for (name, source, code, message) in [
+        (
+            "for-tuple-element",
+            "fn main():\n    for (a, b) in [1, 2]:\n        print(a, b)\n",
+            "E0301",
+            "cannot destructure an iterated value of type `Int`",
+        ),
+        (
+            "for-tuple-arity",
+            "fn main():\n    for (a, b, c) in [(1, 2)]:\n        print(a)\n",
+            "E0301",
+            "binding pattern has 3 element(s), but each iterated value has type `(Int, Int)`",
+        ),
+        (
+            "for-tuple-assign",
+            "fn main():\n    for (a, b) in [(1, 2)]:\n        a = 5\n",
+            "E0203",
+            "cannot assign to immutable binding `a`",
+        ),
+    ] {
+        let run = check_file(name, source);
+        assert_eq!(run.code, 1, "{name}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&format!("error[{code}]")),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn for_loop_tuple_bindings_check_any_shapes_at_runtime() {
+    let run = run_file(
+        "for-tuples-any",
+        "fn main():\n\
+         \x20   let items: Any = [(1, \"a\"), (2, \"b\")]\n\
+         \x20   for (n, s) in items:\n\
+         \x20       print(n, s)\n\
+         \x20   let bad: Any = [1, 2]\n\
+         \x20   for (n, s) in bad:\n\
+         \x20       print(n, s)\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "1 a\n2 b\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("expected a 2-element tuple"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn for_loop_bindings_are_not_linted_as_unused() {
+    let run = lint_file(
+        "lint-for-bindings",
+        "fn main():\n\
+         \x20   for (unused_a, used_b) in [(1, 2)]:\n\
+         \x20       print(used_b)\n\
+         \x20   for unused_c in [3]:\n\
+         \x20       print(\"ok\")\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(!run.stderr.contains("unused binding"), "{}", run.stderr);
+}

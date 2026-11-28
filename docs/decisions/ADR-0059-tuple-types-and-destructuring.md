@@ -1,9 +1,9 @@
 # ADR-0059: Structural tuple types, destructuring, and tuple patterns
 
-- Status: Accepted; interpreter and native backend Stage 1 through Stage 3
+- Status: Accepted; interpreter and native backend Stage 1 through Stage 4
   implemented. Native supports tuple types, literals, field access, local and
-  top-level `let`/`var` destructuring, tuple patterns, display, equality, and
-  nesting.
+  top-level `let`/`var` destructuring, `for` binding destructuring, tuple
+  patterns, display, equality, and nesting.
 - Date: 2026-11-28
 - Related: ADR-0003 (gradual typing), ADR-0019 (nested patterns), ADR-0037
   (lints), ADR-0057 (container element contracts)
@@ -65,6 +65,9 @@ zero-element tuple value exists. This keeps the existing `Unit` semantics for
   at local or file scope. The pattern grammar is a separate `LetPattern` so
   existing `let name = ...` checking, linting, and REPL completion paths stay
   intact.
+- `for` binding destructuring: `for (key, value) in pairs:` and nested forms
+  use the same `LetPattern` grammar in place of the single loop variable.
+  A plain name keeps the existing form and behavior.
 - Match patterns: `(pattern, ...)` may nest literals, ranges, variants, tuple
   patterns, bindings, and `_`. A one-element tuple pattern needs the trailing
   comma.
@@ -96,10 +99,11 @@ zero-element tuple value exists. This keeps the existing `Unit` semantics for
 
 ### Lints and tooling
 
-Destructured names are declared like ordinary bindings, so `L0001` (unused
-binding) and `L0002` (`var` never reassigned) apply. Tuple expressions and
-patterns are traversed for the existing lints. REPL completion collects
-destructured names.
+Destructured `let`/`var` names are declared like ordinary bindings, so `L0001`
+(unused binding) and `L0002` (`var` never reassigned) apply. `for` binding
+names are not reported, matching the existing loop-variable policy. Tuple
+expressions and patterns are traversed for the existing lints. REPL completion
+collects destructured names.
 
 ### Native backend
 
@@ -133,6 +137,16 @@ access, local and top-level destructuring, tuple patterns, guards, display,
 equality, runtime errors, evaluation order, and nesting; the rejection tests
 cover the remaining boundaries.
 
+Stage 4 (T-146) adds tuple patterns to `for` bindings in both engines. The
+checker resolves the iterable element type and checks the pattern against it;
+the interpreter collects the pattern bindings for each iterated value and
+reports a non-tuple or wrong-arity element as `R0005`. The native backend keeps
+the existing `ForRange`/`ForList`/`ForStr`/`ForMap` statements and lowers a
+non-name pattern to a hidden loop temporary followed by the existing local
+destructuring statements at the start of the body. A plain name takes the
+original single-variable path, so existing native output is unchanged. Loop
+bindings remain immutable, and `for _ in ...` binds nothing.
+
 ## Alternatives considered
 
 1. **Nominal record syntax without declarations**, e.g. `{a: 1, b: 2}`. This
@@ -160,10 +174,11 @@ cover the remaining boundaries.
   equality, conformance, and lint traversal. Every exhaustive match over `Type`
   must handle `Tuple`; the compiler enforces this, which is why the change is
   larger than the syntax suggests.
-- Tuple programs now build natively for the Stage 1 through Stage 3 subsets,
-  including tuple patterns and top-level destructuring. `Unit` bindings remain a
-  visible `E0401` boundary shared with ordinary globals, documented in the
-  specification and covered by tests rather than silently compiled.
+- Tuple programs now build natively for the Stage 1 through Stage 4 subsets,
+  including tuple patterns, top-level destructuring, and `for` binding
+  destructuring. A named `Unit` file-scope binding remains a visible `E0401`
+  boundary shared with ordinary globals, documented in the specification and
+  covered by tests rather than silently compiled.
 - The lexer change (digits after `.` lex as an integer) is observable only in
   expressions that previously failed to lex or parsed as floats. `1.5` and
   `1.0` still lex as floats because the dot is followed by a digit at the start
@@ -182,7 +197,7 @@ and checker paths are additive. Keeping the syntax while changing representation
 ## Reconsideration criteria
 
 Revisit if tuple mutation, named tuple fields, or tuple destructuring in
-parameters and `for` bindings becomes a common request; if native `Unit` global
-bindings become representable; or if generics make variadic tuples tractable.
+function parameters becomes a common request; if native `Unit` global bindings
+become representable; or if generics make variadic tuples tractable.
 Any further native implementation must keep the interpreter as the oracle and
 extend the differential behavior tests.

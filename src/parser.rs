@@ -678,7 +678,9 @@ impl<'a> Parser<'a> {
                     "a parenthesized binding needs a trailing comma to form a one-tuple",
                     open.span.merge(close.span),
                 )
-                .with_help("write `let name = ...` for a single binding, or `let (name,) = ...`"),
+                .with_help(
+                    "write a single name without parentheses, or add a trailing comma for a one-element tuple",
+                ),
             );
             return Err(());
         }
@@ -761,15 +763,14 @@ impl<'a> Parser<'a> {
 
     fn parse_for(&mut self) -> Result<Stmt, ()> {
         let start = self.advance().span;
-        let (name, name_span) = self.expect_ident("a loop variable")?;
-        self.expect(TokenKind::In, " after the loop variable")?;
+        let pattern = self.parse_let_pattern_element()?;
+        self.expect(TokenKind::In, " after the loop binding")?;
         let iter = self.parse_expr()?;
         let body = self.parse_suite("after the `for` iterable")?;
         let span = start.merge(body.span);
         Ok(Stmt {
             kind: StmtKind::For {
-                name,
-                name_span,
+                pattern,
                 iter,
                 body,
             },

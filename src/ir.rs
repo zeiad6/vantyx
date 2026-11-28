@@ -1310,8 +1310,11 @@ impl<'a> Builder<'a> {
                 }])
             }
             StmtKind::For {
-                name, iter, body, ..
-            } => self.lower_for(stmt.span, name, iter, body),
+                pattern,
+                iter,
+                body,
+                ..
+            } => self.lower_for(stmt.span, pattern, iter, body),
             StmtKind::Return(value) => {
                 let value = match value {
                     Some(expr) => Some(self.lower_expr(expr)?),
@@ -2159,7 +2162,7 @@ impl<'a> Builder<'a> {
     fn lower_for(
         &mut self,
         span: Span,
-        name: &str,
+        pattern: &LetPattern,
         iter: &Expr,
         body: &Block,
     ) -> Result<Vec<IrStmt>, IrError> {
@@ -2171,7 +2174,7 @@ impl<'a> Builder<'a> {
             && let ExprKind::Var(function) = &callee.kind
             && function == "range"
         {
-            return self.lower_for_range(span, name, iter, args, body);
+            return self.lower_for_range(span, pattern, iter, args, body);
         }
 
         let iter_ty = self.expr_type(iter)?;
@@ -2184,14 +2187,15 @@ impl<'a> Builder<'a> {
                 ));
             }
             self.local_scopes.push(HashMap::new());
-            self.declare_local(name, IrType::Str);
+            let (loop_name, mut prefix) = self.lower_for_binding(pattern, IrType::Str, span)?;
             let body = self.lower_scoped_block(body)?;
             self.local_scopes.pop();
+            prefix.extend(body);
             return Ok(vec![IrStmt {
                 kind: IrStmtKind::ForStr {
-                    name: name.to_string(),
+                    name: loop_name,
                     text,
-                    body,
+                    body: prefix,
                 },
                 span,
             }]);
@@ -2207,14 +2211,15 @@ impl<'a> Builder<'a> {
             };
             let element_ty = (**inner).clone();
             self.local_scopes.push(HashMap::new());
-            self.declare_local(name, element_ty);
+            let (loop_name, mut prefix) = self.lower_for_binding(pattern, element_ty, span)?;
             let body = self.lower_scoped_block(body)?;
             self.local_scopes.pop();
+            prefix.extend(body);
             return Ok(vec![IrStmt {
                 kind: IrStmtKind::ForList {
-                    name: name.to_string(),
+                    name: loop_name,
                     list,
-                    body,
+                    body: prefix,
                 },
                 span,
             }]);
@@ -2230,14 +2235,15 @@ impl<'a> Builder<'a> {
             }
             let key_ty = self.native_type(&key, iter.span, "map key")?;
             self.local_scopes.push(HashMap::new());
-            self.declare_local(name, key_ty);
+            let (loop_name, mut prefix) = self.lower_for_binding(pattern, key_ty, span)?;
             let body = self.lower_scoped_block(body)?;
             self.local_scopes.pop();
+            prefix.extend(body);
             return Ok(vec![IrStmt {
                 kind: IrStmtKind::ForMap {
-                    name: name.to_string(),
+                    name: loop_name,
                     map,
-                    body,
+                    body: prefix,
                 },
                 span,
             }]);
@@ -2249,7 +2255,7 @@ impl<'a> Builder<'a> {
     fn lower_for_range(
         &mut self,
         span: Span,
-        name: &str,
+        pattern: &LetPattern,
         iter: &Expr,
         args: &[Arg],
         body: &Block,
@@ -2295,20 +2301,42 @@ impl<'a> Builder<'a> {
         };
 
         self.local_scopes.push(HashMap::new());
-        self.declare_local(name, IrType::Int);
+        let (loop_name, mut prefix) = self.lower_for_binding(pattern, IrType::Int, span)?;
         let body = self.lower_scoped_block(body)?;
         self.local_scopes.pop();
+        prefix.extend(body);
 
         Ok(vec![IrStmt {
             kind: IrStmtKind::ForRange {
-                name: name.to_string(),
+                name: loop_name,
                 start,
                 end,
                 step,
-                body,
+                body: prefix,
             },
             span,
         }])
+    }
+
+    /// Declares the binding introduced by a `for` loop. A plain name binds the
+    /// loop variable directly, exactly as before. Any other pattern binds a
+    /// hidden temporary and prepends destructuring statements to the body, so
+    /// codegen keeps one loop variable and the pattern reads its fields.
+    fn lower_for_binding(
+        &mut self,
+        pattern: &LetPattern,
+        element_ty: IrType,
+        span: Span,
+    ) -> Result<(String, Vec<IrStmt>), IrError> {
+        if let LetPattern::Name { name, .. } = pattern {
+            self.declare_local(name, element_ty);
+            return Ok((name.clone(), Vec::new()));
+        }
+        let temp = self.fresh_temp();
+        self.declare_local(&temp, element_ty.clone());
+        let mut prefix = Vec::new();
+        self.lower_let_pattern(pattern, &temp, &element_ty, span, &mut prefix)?;
+        Ok((temp, prefix))
     }
 
     fn unsupported_for(&self, span: Span) -> IrError {
