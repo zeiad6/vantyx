@@ -7071,15 +7071,115 @@ fn tuple_with_any_elements_is_rejected_with_e0401() {
 }
 
 #[test]
-fn top_level_tuple_destructuring_is_rejected_with_e0401() {
+fn top_level_tuple_destructuring_matches() {
+    assert_same(
+        "tuple-global-destructure",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         enum Shape:\n\
+         \x20   Circle(radius: Int)\n\
+         \x20   Rect(w: Int, h: Int)\n\
+         \n\
+         fn pair() -> (Int, Str):\n\
+         \x20   return (7, \"seven\")\n\
+         \n\
+         fn side() -> (Int, Int):\n\
+         \x20   print(\"init\")\n\
+         \x20   return (10, 20)\n\
+         \n\
+         fn total() -> Int:\n\
+         \x20   return a + f\n\
+         \n\
+         let (a, b) = (1, \"one\")\n\
+         let (c, (d, e)) = (2, (true, \"two\"))\n\
+         var (f, _) = (4, 99)\n\
+         let (single,) = (8,)\n\
+         let (p, s) = (Point(3, 4), Circle(5))\n\
+         let (g, h) = pair()\n\
+         let table: Map[(Int, Str), Int] = {(1, \"a\"): 9}\n\
+         let (k, v) = ((1, \"a\"), table)\n\
+         let (m, n) = side()\n\
+         let (_, unit_ignored) = (print(\"side\"), 1)\n\
+         let (ann_a, ann_b): (Int, Str) = (11, \"eleven\")\n\
+         \n\
+         print(a, b)\n\
+         print(c, d, e)\n\
+         print(f)\n\
+         f = f + 1\n\
+         print(f)\n\
+         print(single)\n\
+         print(p.x, p.y)\n\
+         print(s)\n\
+         print(g, h)\n\
+         print(k, v[(1, \"a\")])\n\
+         print(m, n)\n\
+         print(unit_ignored)\n\
+         print(ann_a, ann_b)\n\
+         print(total())\n\
+         print(b == \"one\")\n",
+    );
+}
+
+#[test]
+fn top_level_tuple_destructuring_errors_match() {
     let Some(engines) = run_engines(
-        "tuple-global-destructure-unsupported",
-        "let (a, b) = (1, 2)\n\nfn main():\n    print(a, b)\n",
+        "tuple-global-destructure-error",
+        "fn fail() -> (Int, Int):\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   return (xs[3], 2)\n\
+         \n\
+         let (q, r) = fail()\n\
+         print(q, r)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn top_level_tuple_destructuring_keeps_global_init_order() {
+    let Some(engines) = run_engines(
+        "tuple-global-destructure-order",
+        "fn read_later() -> Int:\n\
+         \x20   return later\n\
+         \n\
+         let (early, _) = (read_later(), 1)\n\
+         let later = 5\n\
+         print(early)\n",
+    ) else {
+        return;
+    };
+    assert!(engines.build.status.success());
+    let native = engines
+        .native
+        .expect("native output after successful build");
+    assert_eq!(native.status.code(), Some(2));
+    assert_eq!(
+        first_error_line(&engines.interpreter),
+        first_error_line(&native)
+    );
+}
+
+#[test]
+fn top_level_tuple_unit_binding_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "tuple-global-destructure-unit",
+        "let (u, x) = (print(\"side\"), 1)\nprint(x)\n",
     ) else {
         return;
     };
     assert_eq!(engines.build.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&engines.build.stderr);
     assert!(stderr.contains("error[E0401]"), "{stderr}");
-    assert!(stderr.contains("top-level tuple destructuring"), "{stderr}");
+    assert!(stderr.contains("Unit"), "{stderr}");
 }

@@ -1083,6 +1083,9 @@ fn sum_pair(pair: (Int, Int)) -> Int:
     let (left, right) = pair
     return left + right
 
+let (global_a, global_b) = ({a}, "{text}")
+var (global_c, _) = ({b}, 0)
+
 fn main():
     let pair = ({a}, "{text}")
     print(pair)
@@ -1121,6 +1124,8 @@ fn main():
     let single = ({a},)
     print(single)
     print(single == ({a},))
+    global_c = global_c + 1
+    print(global_a, global_b, global_c)
     match (pair.0, pair.1):
         (1, text):
             print("pattern one", text)
@@ -1140,6 +1145,8 @@ fn main():
         (0, text): text
         (n, _): "non-zero"
     print(chosen)
+
+main()
 """
 
 

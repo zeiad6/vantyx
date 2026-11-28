@@ -1,9 +1,9 @@
 # ADR-0059: Structural tuple types, destructuring, and tuple patterns
 
-- Status: Accepted; interpreter and native backend Stage 1 and Stage 2
-  implemented. Native supports tuple types, literals, field access, local
-  `let`/`var` destructuring, tuple patterns, display, equality, and nesting;
-  top-level tuple destructuring remains `E0401`.
+- Status: Accepted; interpreter and native backend Stage 1 through Stage 3
+  implemented. Native supports tuple types, literals, field access, local and
+  top-level `let`/`var` destructuring, tuple patterns, display, equality, and
+  nesting.
 - Date: 2026-11-28
 - Related: ADR-0003 (gradual typing), ADR-0019 (nested patterns), ADR-0037
   (lints), ADR-0057 (container element contracts)
@@ -61,9 +61,10 @@ zero-element tuple value exists. This keeps the existing `Unit` semantics for
   non-negative integer literal. To make chained access lex without spaces, the
   lexer treats digits immediately after `.` as an integer token; ordinary float
   literals such as `1.5` are unchanged.
-- `let`/`var` destructuring: `let (a, (b, c)) = init`, `var (x, _) = init`.
-  The pattern grammar is a separate `LetPattern` so existing `let name = ...`
-  checking, linting, and REPL completion paths stay intact.
+- `let`/`var` destructuring: `let (a, (b, c)) = init`, `var (x, _) = init`,
+  at local or file scope. The pattern grammar is a separate `LetPattern` so
+  existing `let name = ...` checking, linting, and REPL completion paths stay
+  intact.
 - Match patterns: `(pattern, ...)` may nest literals, ranges, variants, tuple
   patterns, bindings, and `_`. A one-element tuple pattern needs the trailing
   comma.
@@ -117,14 +118,20 @@ positional field tests and binding paths that mix enum payload steps and tuple
 indexes. Literal, nested, range, enum, guard, and top-level or-pattern
 combinations match the interpreter. An irrefutable tuple pattern with a guard
 declares its bindings inside the guard condition, so the guard can read them
-without changing arm scope. Stage 1 had kept tuple patterns and top-level
-destructuring as `E0401`; only top-level destructuring remains, because it
-needs a global initialization-order design. Local destructuring lowers to one
-temporary plus per-element reads, so evaluation order and wildcard behavior
-match the interpreter. The native differential suite exercises construction,
-field access, destructuring, tuple patterns, guards, display, equality, runtime
-errors, evaluation order, and nesting; the rejection tests cover the remaining
-boundary.
+without changing arm scope.
+
+Stage 3 (T-145) lowers top-level destructuring by registering every bound name
+as a global in pattern order, evaluating the initializer once into a local
+temporary in the top-level entry, and emitting ordered `GlobalInit` statements
+from the temporary's fields. A `Unit` binding is still `E0401` like any other
+`Unit` global, while a `Unit` wildcard position is allowed because it binds
+nothing. This preserves declaration order and `R0009` for reads of globals that
+are not initialized yet. Local destructuring lowers to one temporary plus
+per-element reads, so evaluation order and wildcard behavior match the
+interpreter. The native differential suite exercises construction, field
+access, local and top-level destructuring, tuple patterns, guards, display,
+equality, runtime errors, evaluation order, and nesting; the rejection tests
+cover the remaining boundaries.
 
 ## Alternatives considered
 
@@ -153,10 +160,10 @@ boundary.
   equality, conformance, and lint traversal. Every exhaustive match over `Type`
   must handle `Tuple`; the compiler enforces this, which is why the change is
   larger than the syntax suggests.
-- Tuple programs now build natively for the Stage 1 and Stage 2 subsets,
-  including tuple patterns. Top-level tuple destructuring remains a visible
-  `E0401` boundary, documented in the specification and covered by tests rather
-  than silently compiled.
+- Tuple programs now build natively for the Stage 1 through Stage 3 subsets,
+  including tuple patterns and top-level destructuring. `Unit` bindings remain a
+  visible `E0401` boundary shared with ordinary globals, documented in the
+  specification and covered by tests rather than silently compiled.
 - The lexer change (digits after `.` lex as an integer) is observable only in
   expressions that previously failed to lex or parsed as floats. `1.5` and
   `1.0` still lex as floats because the dot is followed by a digit at the start
@@ -175,7 +182,7 @@ and checker paths are additive. Keeping the syntax while changing representation
 ## Reconsideration criteria
 
 Revisit if tuple mutation, named tuple fields, or tuple destructuring in
-parameters and `for` bindings becomes a common request; if native top-level
-tuple destructuring is implemented; or if generics make variadic tuples
-tractable. Any further native implementation must keep the interpreter as the
-oracle and extend the differential behavior tests.
+parameters and `for` bindings becomes a common request; if native `Unit` global
+bindings become representable; or if generics make variadic tuples tractable.
+Any further native implementation must keep the interpreter as the oracle and
+extend the differential behavior tests.

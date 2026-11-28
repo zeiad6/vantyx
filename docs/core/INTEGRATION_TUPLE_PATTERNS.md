@@ -55,8 +55,8 @@ checker accepted. There is no new syntax and no new error code.
 
 ## 3. Remaining `E0401` boundaries
 
-- Top-level tuple destructuring (`let (a, b) = ...` outside a function) is still
-  rejected; bind each element at the top level instead.
+- Top-level tuple destructuring (`let (a, b) = ...` outside a function) was
+  implemented by T-145; see `INTEGRATION_TOP_LEVEL_TUPLE_DESTRUCTURING.md`.
 - `Any`-typed tuple elements, tuple types containing `Any`, and `match` on
   `Any` remain rejected because the native backend has no `Any` representation.
 - There is still no tuple mutation, tuple iteration, tuple spread, named tuple
@@ -166,8 +166,8 @@ coordinator should add, after applying the T-128 through T-143 proposals:
 
 ## 9. Remaining work
 
-- Native top-level tuple destructuring needs a global-initialization design
-  that preserves declaration order and `R0009` behavior.
+- Native top-level tuple destructuring was implemented by T-145; see
+  `INTEGRATION_TOP_LEVEL_TUPLE_DESTRUCTURING.md`.
 - Tuple destructuring in function parameters and `for` bindings is not
   implemented in either engine.
 - Tuple reclamation is part of the staged ADR-0056 work and is not attempted

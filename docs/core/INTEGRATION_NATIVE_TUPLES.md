@@ -72,14 +72,15 @@ pointer-identity shortcut.
 
 ## 3. Remaining `E0401` boundaries
 
-- Tuple patterns in `match` arms (`(a, b):`, `(1, b):`, nested tuple patterns)
-  are rejected with a concrete help message. A `match` on a tuple whose arms
-  are only wildcards is accepted because it does not lower a tuple pattern.
-- Top-level tuple destructuring (`let (a, b) = ...` outside a function) is
-  rejected; bind each element at the top level instead.
+- Tuple patterns in `match` arms were implemented by T-144; see
+  `INTEGRATION_TUPLE_PATTERNS.md`.
+- Top-level tuple destructuring (`let (a, b) = ...` outside a function) was
+  implemented by T-145; see `INTEGRATION_TOP_LEVEL_TUPLE_DESTRUCTURING.md`.
 - `Any`-typed tuple elements, tuple types containing `Any`, and dynamically
   typed tuple operations are rejected because the native backend has no `Any`
-  representation. Programs that need them must use `vantyx run`.
+  representation. Programs that need them must use `vantyx run`. A `Unit`
+  binding is rejected like any other `Unit` global, while a `Unit` wildcard
+  position is allowed.
 - There is still no tuple mutation, tuple iteration, tuple spread, named tuple
   fields, or tuple destructuring in function parameters or `for` bindings.
 
@@ -193,7 +194,7 @@ coordinator should add:
 
 - Native tuple match patterns, including nested and literal tuple patterns,
   were implemented by T-144; see `INTEGRATION_TUPLE_PATTERNS.md`.
-- Native top-level tuple destructuring needs a global-initialization design
-  that preserves declaration order and `R0009` behavior.
+- Native top-level tuple destructuring was implemented by T-145; see
+  `INTEGRATION_TOP_LEVEL_TUPLE_DESTRUCTURING.md`.
 - Tuple reclamation is part of the staged ADR-0056 work and is not attempted
   here.

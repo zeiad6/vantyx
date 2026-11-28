@@ -648,14 +648,23 @@ impl<'a> Builder<'a> {
             let Item::Stmt(stmt) = item else {
                 continue;
             };
+            if let StmtKind::LetPattern {
+                pattern, ty, init, ..
+            } = &stmt.kind
+            {
+                let declared = match ty {
+                    Some(expr) => Some(self.resolve_type(expr)?),
+                    None => None,
+                };
+                let ty = match declared {
+                    Some(ty) => ty,
+                    None => self.expr_type(init)?,
+                };
+                let ty = self.native_type(&ty, stmt.span, "global binding")?;
+                self.collect_global_pattern(pattern, &ty, stmt.span)?;
+                continue;
+            }
             let StmtKind::Let { name, ty, init, .. } = &stmt.kind else {
-                if matches!(&stmt.kind, StmtKind::LetPattern { .. }) {
-                    return Err(IrError::unsupported(
-                        "native top-level tuple destructuring is not supported",
-                        stmt.span,
-                        "bind each element at the top level (`let first = pair.0`) or run this program with `vantyx run`",
-                    ));
-                }
                 continue;
             };
             let declared = match ty {
@@ -683,6 +692,61 @@ impl<'a> Builder<'a> {
             });
         }
         Ok(())
+    }
+
+    /// Registers every name bound by a top-level destructuring pattern as a
+    /// file-scope global, in pattern order. Wildcards bind nothing.
+    fn collect_global_pattern(
+        &mut self,
+        pattern: &LetPattern,
+        ty: &IrType,
+        span: Span,
+    ) -> Result<(), IrError> {
+        match pattern {
+            LetPattern::Name { name, name_span } => {
+                if matches!(ty, IrType::Unit) {
+                    return Err(IrError::unsupported(
+                        format!("global `{name}` has type Unit"),
+                        *name_span,
+                        "native globals require a concrete value type",
+                    ));
+                }
+                self.global_names.insert(name.clone());
+                self.global_types.insert(name.clone(), ty.clone());
+                self.globals.push(IrGlobal {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    span,
+                });
+                Ok(())
+            }
+            LetPattern::Wildcard { .. } => Ok(()),
+            LetPattern::Tuple {
+                elements,
+                span: pattern_span,
+            } => {
+                let IrType::Tuple(types) = ty else {
+                    return Err(IrError::internal(
+                        format!("let tuple pattern does not match type `{}`", ty.name()),
+                        *pattern_span,
+                    ));
+                };
+                if types.len() != elements.len() {
+                    return Err(IrError::internal(
+                        format!(
+                            "let tuple pattern has {} elements but its type has {}",
+                            elements.len(),
+                            types.len()
+                        ),
+                        *pattern_span,
+                    ));
+                }
+                for (element, element_ty) in elements.iter().zip(types) {
+                    self.collect_global_pattern(element, element_ty, *pattern_span)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     // ---- functions ----
@@ -992,6 +1056,103 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Lowers a top-level destructuring pattern into `GlobalInit` statements.
+    /// The initializer has already been stored in `base`, a local temporary in
+    /// `vantyx_top_level`, so every binding reads an already-evaluated value in
+    /// declaration order.
+    fn lower_global_pattern(
+        &mut self,
+        pattern: &LetPattern,
+        base: &str,
+        ty: &IrType,
+        span: Span,
+        out: &mut Vec<IrStmt>,
+    ) -> Result<(), IrError> {
+        match pattern {
+            LetPattern::Name { name, .. } => {
+                out.push(IrStmt {
+                    kind: IrStmtKind::GlobalInit {
+                        name: name.clone(),
+                        value: IrExpr {
+                            kind: IrExprKind::Var(base.to_string()),
+                            ty: ty.clone(),
+                            span,
+                        },
+                    },
+                    span,
+                });
+                Ok(())
+            }
+            LetPattern::Wildcard { .. } => Ok(()),
+            LetPattern::Tuple {
+                elements,
+                span: pattern_span,
+            } => {
+                let IrType::Tuple(types) = ty else {
+                    return Err(IrError::internal(
+                        format!("let tuple pattern does not match type `{}`", ty.name()),
+                        *pattern_span,
+                    ));
+                };
+                if types.len() != elements.len() {
+                    return Err(IrError::internal(
+                        format!(
+                            "let tuple pattern has {} elements but its type has {}",
+                            elements.len(),
+                            types.len()
+                        ),
+                        *pattern_span,
+                    ));
+                }
+                for (index, (element, element_ty)) in elements.iter().zip(types).enumerate() {
+                    let field = IrExpr {
+                        kind: IrExprKind::TupleField {
+                            base: Box::new(IrExpr {
+                                kind: IrExprKind::Var(base.to_string()),
+                                ty: ty.clone(),
+                                span: *pattern_span,
+                            }),
+                            index,
+                        },
+                        ty: element_ty.clone(),
+                        span: *pattern_span,
+                    };
+                    match element {
+                        LetPattern::Name { name, .. } => {
+                            out.push(IrStmt {
+                                kind: IrStmtKind::GlobalInit {
+                                    name: name.clone(),
+                                    value: field,
+                                },
+                                span: *pattern_span,
+                            });
+                        }
+                        LetPattern::Wildcard { .. } => {}
+                        LetPattern::Tuple { .. } => {
+                            let nested = self.fresh_temp();
+                            out.push(IrStmt {
+                                kind: IrStmtKind::Let {
+                                    name: nested.clone(),
+                                    ty: element_ty.clone(),
+                                    init: field,
+                                },
+                                span: *pattern_span,
+                            });
+                            self.lower_global_pattern(
+                                element,
+                                &nested,
+                                element_ty,
+                                *pattern_span,
+                                out,
+                            )?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn lower_stmt(&mut self, stmt: &Stmt, top_level: bool) -> Result<Vec<IrStmt>, IrError> {
         match &stmt.kind {
             StmtKind::Let { name, ty, init, .. } => {
@@ -1050,13 +1211,6 @@ impl<'a> Builder<'a> {
             StmtKind::LetPattern {
                 pattern, ty, init, ..
             } => {
-                if top_level && self.local_scopes.is_empty() {
-                    return Err(IrError::unsupported(
-                        "native top-level tuple destructuring is not supported",
-                        stmt.span,
-                        "bind each element at the top level (`let first = pair.0`) or run this program with `vantyx run`",
-                    ));
-                }
                 let mut prelude = Vec::new();
                 let init = match &init.kind {
                     ExprKind::Try { expr: operand } => {
@@ -1085,7 +1239,6 @@ impl<'a> Builder<'a> {
                     None => init.ty.clone(),
                 };
                 let temp = self.fresh_temp();
-                self.declare_local(&temp, value_ty.clone());
                 prelude.push(IrStmt {
                     kind: IrStmtKind::Let {
                         name: temp.clone(),
@@ -1094,7 +1247,12 @@ impl<'a> Builder<'a> {
                     },
                     span: stmt.span,
                 });
-                self.lower_let_pattern(pattern, &temp, &value_ty, stmt.span, &mut prelude)?;
+                if top_level && self.local_scopes.is_empty() {
+                    self.lower_global_pattern(pattern, &temp, &value_ty, stmt.span, &mut prelude)?;
+                } else {
+                    self.declare_local(&temp, value_ty.clone());
+                    self.lower_let_pattern(pattern, &temp, &value_ty, stmt.span, &mut prelude)?;
+                }
                 Ok(prelude)
             }
             StmtKind::Assign { target, op, value } => {
