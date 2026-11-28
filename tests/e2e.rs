@@ -5635,6 +5635,95 @@ fn for_loop_tuple_destructuring_works() {
 }
 
 #[test]
+fn enumerate_pairs_elements_with_indexes() {
+    let run = run_file(
+        "enumerate",
+        "fn main():\n\
+         \x20   let names = [\"a\", \"b\", \"c\"]\n\
+         \x20   let pairs = enumerate(names)\n\
+         \x20   print(pairs)\n\
+         \x20   print(pairs[1].0, pairs[1].1)\n\
+         \x20   for (index, name) in enumerate(names):\n\
+         \x20       print(index, name)\n\
+         \x20   print(enumerate([]))\n\
+         \x20   let nested = [[1], [2]]\n\
+         \x20   let enumerated = enumerate(nested)\n\
+         \x20   push(nested[0], 9)\n\
+         \x20   print(enumerated[0].1)\n\
+         \x20   print(len(nested), len(enumerated))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[(0, \"a\"), (1, \"b\"), (2, \"c\")]\n1 b\n0 a\n1 b\n2 c\n[]\n[1, 9]\n2 2\n"
+    );
+}
+
+#[test]
+fn enumerate_rejects_non_lists() {
+    let run = check_file(
+        "enumerate-non-list",
+        "fn main():\n    print(enumerate(1))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`enumerate` expects a List"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn enumerate_rejects_wrong_arity_and_non_lists() {
+    let run = check_file(
+        "enumerate-types",
+        "fn main():\n\
+         \x20   print(enumerate(3))\n\
+         \x20   print(enumerate(\"abc\"))\n\
+         \x20   print(enumerate())\n\
+         \x20   print(enumerate([1], [2]))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stderr.matches("error[E0301]").count(),
+        2,
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        run.stderr.matches("error[E0302]").count(),
+        2,
+        "{}",
+        run.stderr
+    );
+    for message in [
+        "`enumerate` expects a List, found `Int`",
+        "`enumerate` expects a List, found `Str`",
+        "`enumerate` expects 1 argument(s), found 0",
+        "`enumerate` expects 1 argument(s), found 2",
+    ] {
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn enumerate_dynamic_any_value_uses_runtime_type_checks() {
+    let run = run_file(
+        "enumerate-any",
+        "fn main():\n\
+         \x20   let list_value: Any = [\"x\", \"y\"]\n\
+         \x20   print(enumerate(list_value))\n\
+         \x20   let int_value: Any = 3\n\
+         \x20   print(enumerate(int_value))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "[(0, \"x\"), (1, \"y\")]\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(run.stderr.contains("in `enumerate`"), "{}", run.stderr);
+}
+
+#[test]
 fn for_loop_tuple_static_errors_are_rejected() {
     for (name, source, code, message) in [
         (

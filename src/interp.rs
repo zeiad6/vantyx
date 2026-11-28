@@ -2577,6 +2577,25 @@ impl<'a> Interpreter<'a> {
                 let reversed: Vec<Value> = list.items.borrow().iter().rev().cloned().collect();
                 Ok(Value::list_typed(reversed, elem_ty))
             }
+            "enumerate" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::List(list) = &args[0] else {
+                    return Err(self.type_error(" in `enumerate`", "`List`", &args[0], span));
+                };
+                let elem_ty = list.elem_ty.borrow().clone();
+                let items = list.items.borrow();
+                let pairs: Vec<Value> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| {
+                        Value::Tuple(vec![Value::Int(index as i64), value.clone()])
+                    })
+                    .collect();
+                Ok(Value::list_typed(
+                    pairs,
+                    Type::Tuple(vec![Type::Int, elem_ty]),
+                ))
+            }
             "lines" => {
                 self.arity(name, &args, 1, 1, span)?;
                 let text = match &args[0] {

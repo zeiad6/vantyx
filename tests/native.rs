@@ -1757,6 +1757,82 @@ fn dynamic_reverse_is_rejected_with_e0401() {
 }
 
 #[test]
+fn enumerate_lists_match() {
+    assert_same(
+        "enumerate",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   label: Str\n\
+         \n\
+         enum Item:\n\
+         \x20   Num(value: Int)\n\
+         \x20   Text(text: Str)\n\
+         \x20   Empty\n\
+         \n\
+         fn note(label: Str, value: Int) -> Int:\n\
+         \x20   print(label)\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let names = [\"a\", \"b\", \"c\"]\n\
+         \x20   let pairs = enumerate(names)\n\
+         \x20   print(pairs)\n\
+         \x20   print(pairs[1].0, pairs[1].1)\n\
+         \x20   for (index, name) in enumerate(names):\n\
+         \x20       print(index, name)\n\
+         \x20   print(enumerate(range(3)))\n\
+         \x20   let flags: List[Bool] = [true, false]\n\
+         \x20   print(enumerate(flags))\n\
+         \x20   let floats: List[Float] = [1.5, -0.0, float(\"NaN\")]\n\
+         \x20   print(enumerate(floats))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3], []]\n\
+         \x20   let enumerated_nested = enumerate(nested)\n\
+         \x20   print(enumerated_nested)\n\
+         \x20   push(nested[0], 9)\n\
+         \x20   print(enumerated_nested[0].1)\n\
+         \x20   let points: List[Point] = [Point(x=1, label=\"a\"), Point(x=2, label=\"b\")]\n\
+         \x20   print(enumerate(points))\n\
+         \x20   let items: List[Item] = [Num(1), Text(\"x\"), Empty()]\n\
+         \x20   let enumerated_items = enumerate(items)\n\
+         \x20   print(enumerated_items[1].1 == Text(\"x\"))\n\
+         \x20   let tuples: List[(Int, Str)] = [(1, \"x\"), (2, \"y\")]\n\
+         \x20   print(enumerate(tuples))\n\
+         \x20   print(enumerate([5, 6])[1] == (1, 6))\n\
+         \x20   let empty: List[Int] = []\n\
+         \x20   print(enumerate(empty))\n\
+         \x20   print(enumerate([note(\"left\", 1), note(\"right\", 2)]))\n",
+    );
+}
+
+#[test]
+fn dynamic_enumerate_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "enumerate-any-unsupported",
+        "fn main():\n    let value: Any = [1, 2, 3]\n    print(enumerate(value))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn untyped_empty_enumerate_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "enumerate-empty-unsupported",
+        "fn main():\n    print(enumerate([]))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
 fn float_display_matches() {
     assert_same(
         "float-display",

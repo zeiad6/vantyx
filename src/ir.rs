@@ -3323,6 +3323,24 @@ impl<'a> Builder<'a> {
                 };
                 IrType::List(inner.clone())
             }
+            "enumerate" => {
+                if lowered.len() != 1 {
+                    return Err(IrError::internal(
+                        "`enumerate` arity was not validated",
+                        span,
+                    ));
+                }
+                let IrType::List(inner) = &lowered[0].ty else {
+                    return Err(IrError::internal(
+                        "`enumerate` argument is not a List",
+                        args[0].value.span,
+                    ));
+                };
+                IrType::List(Box::new(IrType::Tuple(vec![
+                    IrType::Int,
+                    (**inner).clone(),
+                ])))
+            }
             "lines" => {
                 if lowered.len() != 1 {
                     return Err(IrError::internal("`lines` arity was not validated", span));

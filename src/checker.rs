@@ -95,6 +95,7 @@ pub const BUILTINS: &[&str] = &[
     "sorted",
     "sort",
     "reverse",
+    "enumerate",
     "keys",
     "values",
     "str",
@@ -3672,6 +3673,31 @@ impl<'a> Checker<'a> {
                             .with_help("pass a list; reversal preserves its element type"),
                         );
                         Type::List(Box::new(Type::Any))
+                    }
+                }
+            }
+            "enumerate" => {
+                if !arity(self, 1, 1) {
+                    return Type::List(Box::new(Type::Tuple(vec![Type::Int, Type::Any])));
+                }
+                let list_ty = arg_ty(self, 0, None);
+                match &list_ty {
+                    Type::List(inner) => {
+                        Type::List(Box::new(Type::Tuple(vec![Type::Int, (**inner).clone()])))
+                    }
+                    Type::Any => Type::Any,
+                    other => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0301",
+                                format!("`enumerate` expects a List, found `{other}`"),
+                                args[0].span,
+                            )
+                            .with_help(
+                                "pass a list; enumerate pairs each element with its zero-based index",
+                            ),
+                        );
+                        Type::List(Box::new(Type::Tuple(vec![Type::Int, Type::Any])))
                     }
                 }
             }

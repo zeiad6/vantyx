@@ -234,6 +234,9 @@ fn main():
     push(xs, {rng.randint(-5, 9)})
     print(xs)
     print(reverse(xs))
+    print(enumerate(xs))
+    for (index, value) in enumerate(xs):
+        print(index, value)
     print(len(xs))
     print(xs[len(xs) - 1])
     print(contains(xs, {values[0]}))
