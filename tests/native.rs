@@ -1414,6 +1414,95 @@ fn dynamic_swap_is_rejected_with_e0401() {
 }
 
 #[test]
+fn get_or_matches() {
+    assert_same(
+        "get-or-boundaries",
+        "fn note() -> Int:\n\
+         \x20   print(\"default\")\n\
+         \x20   return -1\n\
+         \n\
+         fn main():\n\
+         \x20   let scores: Map[Str, Int] = {\"a\": 1, \"b\": 2}\n\
+         \x20   print(get_or(scores, \"a\", 0))\n\
+         \x20   print(get_or(scores, \"b\", 0))\n\
+         \x20   print(get_or(scores, \"missing\", -1))\n\
+         \x20   print(get_or({}, \"x\", 7))\n\
+         \x20   print(get_or({}, true, \"v\"))\n\
+         \x20   let nested: Map[Str, List[Int]] = {\"xs\": [1, 2]}\n\
+         \x20   print(get_or(nested, \"xs\", []))\n\
+         \x20   print(get_or(nested, \"missing\", [9]))\n\
+         \x20   let by_key: Map[List[Int], Str] = {[1, 2]: \"pair\"}\n\
+         \x20   print(get_or(by_key, [1, 2], \"none\"))\n\
+         \x20   print(get_or(by_key, [2], \"none\"))\n\
+         \x20   print(get_or(scores, \"a\", note()))\n",
+    );
+}
+
+#[test]
+fn get_or_evaluation_order_matches() {
+    assert_same(
+        "get-or-order",
+        "fn make() -> Map[Str, Int]:\n\
+         \x20   print(\"map\")\n\
+         \x20   return {\"a\": 1}\n\
+         \n\
+         fn mark_key(what: Str, value: Str) -> Str:\n\
+         \x20   print(what)\n\
+         \x20   return value\n\
+         \n\
+         fn mark_value(what: Str, value: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(get_or(make(), mark_key(\"key\", \"a\"), mark_value(\"default\", 9)))\n\
+         \x20   print(get_or(make(), \"a\", mark_value(\"default2\", 9)))\n",
+    );
+}
+
+#[test]
+fn get_or_empty_map_inference_matches() {
+    assert_same(
+        "get-or-empty-maps",
+        "fn main():\n\
+         \x20   print(get_or({}, \"x\", 7))\n\
+         \x20   print(get_or({}, true, \"v\"))\n\
+         \x20   print(get_or({}, 1, 2.5))\n",
+    );
+}
+
+#[test]
+fn dynamic_get_or_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "get-or-any-target-unsupported",
+            "fn main():\n    let m: Any = {\"a\": 1}\n    print(get_or(m, \"a\", 0))\n",
+        ),
+        (
+            "get-or-any-key-unsupported",
+            "fn main():\n    let m: Map[Str, Int] = {\"a\": 1}\n    let k: Any = \"a\"\n    print(get_or(m, k, 0))\n",
+        ),
+        (
+            "get-or-any-default-unsupported",
+            "fn main():\n    let m: Map[Str, Int] = {\"a\": 1}\n    let d: Any = 0\n    print(get_or(m, \"a\", d))\n",
+        ),
+        (
+            "get-or-any-map-unsupported",
+            "fn main():\n    let m: Map[Any, Any] = {}\n    print(get_or(m, 1, 2))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

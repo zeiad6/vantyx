@@ -2784,6 +2784,26 @@ impl<'a> Builder<'a> {
                 self.expect_assignable(&lowered[1].ty, &key_ty, args[1].value.span)?;
                 IrType::Bool
             }
+            "get_or" => {
+                if lowered.len() != 3 {
+                    return Err(IrError::internal("`get_or` arity was not validated", span));
+                }
+                let IrType::Map(key, value) = &lowered[0].ty else {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `get_or` requires a Map, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "run this program with `vantyx run`",
+                    ));
+                };
+                let key_ty = (**key).clone();
+                let value_ty = (**value).clone();
+                self.expect_assignable(&lowered[1].ty, &key_ty, args[1].value.span)?;
+                self.expect_assignable(&lowered[2].ty, &value_ty, args[2].value.span)?;
+                value_ty
+            }
             "sorted" => {
                 if lowered.len() != 1 {
                     return Err(IrError::internal("`sorted` arity was not validated", span));

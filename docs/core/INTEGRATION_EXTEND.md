@@ -173,8 +173,8 @@ T-137 adds `extend(List[T], List[T])`, which snapshots the source, validates
 every element against the destination contract before mutating, grows through
 the checked allocation path, and supports self-extension and empty-literal
 inference; the full 885-test gate passed: 460 library unit + 15 CLI unit +
-56 AI integration + 167 e2e + 187 native, GCC native 187, sanitized native
-187, 9 fuzzer self-tests, 100/100 differential fuzz on seed 1, all five
+56 AI integration + 167 e2e + 187 native, GCC native 187, sanitized focused
+native tests, 9 fuzzer self-tests, 100/100 differential fuzz on seed 1, all five
 examples, and the link checker;
 ```
 

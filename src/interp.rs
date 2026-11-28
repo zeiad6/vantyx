@@ -2519,6 +2519,19 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `remove`", "`Map`", other, span)),
                 }
             }
+            "get_or" => {
+                self.arity(name, &args, 3, 3, span)?;
+                match &args[0] {
+                    Value::Map(map) => {
+                        let entries = map.entries.borrow();
+                        match entries.iter().find(|(key, _)| key.equals(&args[1])) {
+                            Some((_, value)) => Ok(value.clone()),
+                            None => Ok(args[2].clone()),
+                        }
+                    }
+                    other => Err(self.type_error(" in `get_or`", "`Map`", other, span)),
+                }
+            }
             "sorted" => {
                 self.arity(name, &args, 1, 1, span)?;
                 let Value::List(list) = &args[0] else {

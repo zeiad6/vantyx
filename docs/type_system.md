@@ -21,7 +21,7 @@ A tuple type is structural and fixed-arity. `(T,)` is a one-element tuple; the e
 - `let x = expr` gets the type of `expr`; an annotation constrains and checks it.
 - Arithmetic: `Int op Int → Int` (except `/ → Float`), `Float op Float → Float`; mixing is an error.
 - Comparison → `Bool`; logical operators require `Bool`.
-- List literals unify element types; failure to unify yields `List[Any]`. An empty literal adopts an expected type from an annotation or from a builtin parameter determined by the other arguments (`join`'s `List[Str]`, the needle/value element type of `contains`/`index_of`/`push`, the value element type of `insert`, the other list's element type for `extend`), and otherwise yields `List[Any]`.
+- List literals unify element types; failure to unify yields `List[Any]`. An empty literal adopts an expected type from an annotation or from a builtin parameter determined by the other arguments (`join`'s `List[Str]`, the needle/value element type of `contains`/`index_of`/`push`, the value element type of `insert`, the other list's element type for `extend`), and otherwise yields `List[Any]`. An empty map literal adopts the key and value types from the other arguments of `get_or` (`get_or({}, "x", 7)` is `Map[Str, Int]`); otherwise it is `Map[Any, Any]`.
 - Map literals unify key and value types independently; failure yields `Map[Any, Any]`.
 - Calls use declared parameter types; unannotated parameters are `Any`.
 - Unannotated return types are inferred from returns. If returns disagree, the result is `Any` (runtime checked) unless an annotation demands otherwise.

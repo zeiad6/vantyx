@@ -27,6 +27,7 @@ pub const BUILTINS: &[&str] = &[
     "slice",
     "contains",
     "remove",
+    "get_or",
     "sorted",
     "reverse",
     "keys",
@@ -3163,6 +3164,52 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Type::Bool
+            }
+            "get_or" => {
+                if !arity(self, 3, 3) {
+                    return Type::Any;
+                }
+                // A direct empty map literal adopts the key and value types
+                // from the key and default arguments.
+                if matches!(&args[0].value.kind, ExprKind::Map(entries) if entries.is_empty()) {
+                    let key_ty = arg_ty(self, 1, None);
+                    let default_ty = arg_ty(self, 2, None);
+                    let expected = Type::Map(Box::new(key_ty), Box::new(default_ty.clone()));
+                    arg_ty(self, 0, Some(&expected));
+                    return default_ty;
+                }
+                let map_ty = arg_ty(self, 0, None);
+                match &map_ty {
+                    Type::Map(key, value) => {
+                        let key_ty = arg_ty(self, 1, Some(key));
+                        self.expect(&key_ty, key, args[1].span, " as the key for `get_or`");
+                        let default_ty = arg_ty(self, 2, Some(value));
+                        self.expect(
+                            &default_ty,
+                            value,
+                            args[2].span,
+                            " as the default for `get_or`",
+                        );
+                        (**value).clone()
+                    }
+                    Type::Any => {
+                        arg_ty(self, 1, None);
+                        arg_ty(self, 2, None);
+                        Type::Any
+                    }
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0301",
+                            format!(
+                                "`get_or` expects a Map as its first argument, found `{other}`"
+                            ),
+                            args[0].span,
+                        ));
+                        arg_ty(self, 1, None);
+                        arg_ty(self, 2, None);
+                        Type::Any
+                    }
+                }
             }
             "sorted" => {
                 if !arity(self, 1, 1) {

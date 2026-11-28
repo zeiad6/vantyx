@@ -3793,6 +3793,102 @@ fn swap_dynamic_values_work_or_fail_at_runtime() {
 }
 
 #[test]
+fn get_or_reads_present_and_missing_keys() {
+    let run = run_file(
+        "get-or-boundaries",
+        "fn note() -> Int:\n\
+         \x20   print(\"default\")\n\
+         \x20   return -1\n\
+         \n\
+         fn main():\n\
+         \x20   let scores: Map[Str, Int] = {\"a\": 1, \"b\": 2}\n\
+         \x20   print(get_or(scores, \"a\", 0))\n\
+         \x20   print(get_or(scores, \"b\", 0))\n\
+         \x20   print(get_or(scores, \"missing\", -1))\n\
+         \x20   print(get_or({}, \"x\", 7))\n\
+         \x20   print(get_or({}, true, \"v\"))\n\
+         \x20   let nested: Map[Str, List[Int]] = {\"xs\": [1, 2]}\n\
+         \x20   print(get_or(nested, \"xs\", []))\n\
+         \x20   print(get_or(nested, \"missing\", [9]))\n\
+         \x20   let by_key: Map[List[Int], Str] = {[1, 2]: \"pair\"}\n\
+         \x20   print(get_or(by_key, [1, 2], \"none\"))\n\
+         \x20   print(get_or(by_key, [2], \"none\"))\n\
+         \x20   print(get_or(scores, \"a\", note()))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "1\n2\n-1\n7\nv\n[1, 2]\n[9]\npair\nnone\ndefault\n1\n"
+    );
+}
+
+#[test]
+fn get_or_rejects_static_errors() {
+    let run = check_file(
+        "get-or-static",
+        "fn main():\n\
+         \x20   get_or(1, \"a\", 0)\n\
+         \x20   get_or({\"a\": 1}, 1, 0)\n\
+         \x20   get_or({\"a\": 1}, \"a\", \"x\")\n\
+         \x20   get_or({\"a\": 1}, \"a\")\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("`get_or` expects a Map as its first argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the key for `get_or`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the default for `get_or`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn get_or_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "get-or-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let scores: Map[Str, Int] = {\"a\": 1}\n\
+         \x20   let alias: Any = scores\n\
+         \x20   print(get_or(alias, \"a\", 0))\n\
+         \x20   print(get_or(alias, echo(\"missing\"), echo(9)))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "1\n9\n");
+
+    let bad_target = run_file(
+        "get-or-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   get_or(bad, \"a\", 0)\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `get_or`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

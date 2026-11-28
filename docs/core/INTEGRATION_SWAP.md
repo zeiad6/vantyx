@@ -166,8 +166,8 @@ Append after the T-138 section:
 T-139 adds `swap(List[T], Int, Int)`, which checks both indexes before an
 allocation-free in-place exchange; the full 899-test gate passed: 460 library
 unit + 15 CLI unit + 56 AI integration + 173 e2e + 195 native, GCC native 195,
-sanitized native 195, 9 fuzzer self-tests, 100/100 differential fuzz on seed 1,
-all five examples, and the link checker;
+sanitized focused native tests, 9 fuzzer self-tests, 100/100 differential fuzz
+on seed 1, all five examples, and the link checker;
 ```
 
 (b) Builtin inventory, line beginning `- Builtins: ...`: add `swap` after

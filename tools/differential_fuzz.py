@@ -273,6 +273,8 @@ fn main():
     print(keys(m))
     print(values(m))
     print(contains(m, "b"))
+    print(get_or(m, "b", -1))
+    print(get_or(m, "missing", -1))
     print(len(m))
     let p = Point({rng.randint(0, 9)}, {rng.randint(0, 9)})
     let q = bump(p)

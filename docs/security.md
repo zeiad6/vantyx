@@ -48,7 +48,7 @@ For the supported subset:
 - Generated C uses libc/libm only.
 - CI runs the native differential suite with generated programs compiled under AddressSanitizer and UndefinedBehaviorSanitizer (`tools/clang-sanitize.sh`); leak detection is disabled because native allocations are intentionally leaked in v0.1.
 - Native calls are limited to depth 256 (`R0012`); the diagnostic names the failing call site in both engines, including across modules (T-104).
-- List and string indexes, positional list mutation (`insert`, `swap`, `remove_at`), and `slice` ranges are bounds-checked; missing map keys raise `R0008`.
+- List and string indexes, positional list mutation (`insert`, `swap`, `remove_at`), and `slice` ranges are bounds-checked; missing map keys raise `R0008`. `get_or` is a checked alternative to `m[k]`: it reads a structurally equal key and falls back to its already-evaluated default instead of raising.
 - List and map growth checks overflow and `SIZE_MAX` before allocating (`R0004`). `insert` grows through the same checked reserve path and shifts elements with `memmove`; `remove_at` copies the removed element before compacting. `swap` checks both indexes before a byte-wise exchange that allocates no temporary buffer and is a no-op for equal indexes. `slice` validates both bounds before allocating, then copies at most `end - start` elements or bytes into a fresh buffer. `extend` validates every source element against the destination contract before growing, then copies a snapshotted range through the checked reserve path; self-extension copies adjacent, non-overlapping ranges.
 - Structural equality is cycle-safe and matches the interpreter's coinductive semantics.
 

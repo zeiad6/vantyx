@@ -2324,6 +2324,23 @@ impl<'a> Emitter<'a> {
                     "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; vantyx_map_remove({map_name}, &{key_name}); }})"
                 )
             }
+            "get_or" => {
+                let IrType::Map(key, value) = &args[0].ty else {
+                    unreachable!("IR rejected get_or on this type");
+                };
+                let map_text = self.expr(&args[0]);
+                let key_text = self.expr(&args[1]);
+                let default_text = self.expr(&args[2]);
+                let map_name = self.fresh("map");
+                let key_name = self.fresh("key");
+                let default_name = self.fresh("default");
+                let result_name = self.fresh("result");
+                let key_ctype = self.ctype(key);
+                let value_ctype = self.ctype(value);
+                format!(
+                    "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; {value_ctype} {default_name} = {default_text}; {value_ctype} {result_name}; vantyx_map_get_or({map_name}, &{key_name}, &{default_name}, &{result_name}); {result_name}; }})"
+                )
+            }
             "sorted" => {
                 let IrType::List(inner) = &args[0].ty else {
                     unreachable!("IR rejected sorted on this type");
@@ -6069,6 +6086,17 @@ static void* vantyx_map_get(VantyxMap* map, const void* key, int line, int colum
 
 static bool vantyx_map_contains(VantyxMap* map, const void* key) {
     return vantyx_map_find(map, key) >= 0;
+}
+
+/* Copy the value stored for `key`, or `fallback` when the key is absent.
+   `out` and `fallback` point at caller-local values of the map's value type. */
+static void vantyx_map_get_or(VantyxMap* map, const void* key, const void* fallback,
+                              void* out) {
+    int64_t index = vantyx_map_find(map, key);
+    const void* source = index >= 0
+                             ? (const char*)map->values + index * map->value_size
+                             : fallback;
+    memcpy(out, source, (size_t)map->value_size);
 }
 
 static void vantyx_map_set_raw(VantyxMap* map, const void* key, const void* value,
