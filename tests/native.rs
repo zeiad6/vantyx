@@ -1242,6 +1242,82 @@ fn dynamic_extend_is_rejected_with_e0401() {
 }
 
 #[test]
+fn list_index_of_matches() {
+    assert_same(
+        "list-index-of",
+        "fn main():\n\
+         \x20   let xs = [10, 20, 30, 20]\n\
+         \x20   print(index_of(xs, 10))\n\
+         \x20   print(index_of(xs, 20))\n\
+         \x20   print(index_of(xs, 30))\n\
+         \x20   print(index_of(xs, 40))\n\
+         \x20   print(index_of([], 1))\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"a\"]\n\
+         \x20   print(index_of(words, \"a\"))\n\
+         \x20   print(index_of(words, \"c\"))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3]]\n\
+         \x20   print(index_of(nested, [2, 3]))\n\
+         \x20   print(index_of(nested, []))\n",
+    );
+}
+
+#[test]
+fn list_index_of_evaluation_order_matches() {
+    assert_same(
+        "list-index-of-order",
+        "fn mark(what: Str, n: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return n\n\
+         \n\
+         fn make() -> List[Int]:\n\
+         \x20   print(\"target\")\n\
+         \x20   return [1, 2, 3]\n\
+         \n\
+         fn main():\n\
+         \x20   print(index_of(make(), mark(\"needle\", 2)))\n",
+    );
+}
+
+#[test]
+fn list_index_of_empty_literal_inference_matches() {
+    assert_same(
+        "list-index-of-empty",
+        "fn main():\n\
+         \x20   print(index_of([], 1))\n\
+         \x20   print(index_of([], \"x\"))\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   print(index_of(xs, 1))\n",
+    );
+}
+
+#[test]
+fn dynamic_list_index_of_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "list-index-of-any-target",
+            "fn main():\n    let xs: Any = [1]\n    print(index_of(xs, 1))\n",
+        ),
+        (
+            "list-index-of-any-needle",
+            "fn main():\n    let xs: List[Int] = [1]\n    let n: Any = 1\n    print(index_of(xs, n))\n",
+        ),
+        (
+            "list-index-of-any-elements",
+            "fn main():\n    let xs: List[Any] = [1, \"two\"]\n    print(index_of(xs, 1))\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

@@ -2828,7 +2828,7 @@ fn text_index_of_rejects_non_str_arguments() {
     assert_eq!(run.code, 1);
     assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
     assert!(
-        run.stderr.contains("as the text for `index_of`"),
+        run.stderr.contains("as the target for `index_of`"),
         "{}",
         run.stderr
     );
@@ -3453,6 +3453,120 @@ fn extend_dynamic_values_work_or_fail_at_runtime() {
     );
     assert!(
         bad_target.stderr.contains(" in `extend`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
+fn list_index_of_uses_structural_equality() {
+    let run = run_file(
+        "list-index-of",
+        "fn main():\n\
+         \x20   let xs = [10, 20, 30, 20]\n\
+         \x20   print(index_of(xs, 10))\n\
+         \x20   print(index_of(xs, 20))\n\
+         \x20   print(index_of(xs, 30))\n\
+         \x20   print(index_of(xs, 40))\n\
+         \x20   print(index_of([], 1))\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"a\"]\n\
+         \x20   print(index_of(words, \"a\"))\n\
+         \x20   print(index_of(words, \"b\"))\n\
+         \x20   print(index_of(words, \"c\"))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3]]\n\
+         \x20   print(index_of(nested, [2, 3]))\n\
+         \x20   print(index_of(nested, [3]))\n\
+         \x20   print(index_of(nested, []))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "0\n1\n2\n-1\n-1\n0\n1\n-1\n1\n-1\n-1\n");
+}
+
+#[test]
+fn list_index_of_rejects_static_errors() {
+    let run = check_file(
+        "list-index-of-static",
+        "fn main():\n\
+         \x20   index_of(1, 2)\n\
+         \x20   index_of(\"abc\", 1)\n\
+         \x20   index_of([1], \"a\")\n\
+         \x20   index_of([1])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the target for `index_of`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("type mismatch for `index_of`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn list_index_of_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "list-index-of-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2, 1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(index_of(alias, 1))\n\
+         \x20   let text: Any = \"banana\"\n\
+         \x20   print(index_of(text, \"na\"))\n\
+         \x20   print(index_of(echo([1, 2]), echo(2)))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "0\n2\n1\n");
+
+    let bad_needle = run_file(
+        "list-index-of-dynamic-bad-needle",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let text: Any = \"banana\"\n\
+         \x20   print(index_of(text, echo(1)))\n",
+    );
+    assert_eq!(bad_needle.code, 2, "stderr: {}", bad_needle.stderr);
+    assert!(
+        bad_needle.stderr.contains("error[R0005]"),
+        "{}",
+        bad_needle.stderr
+    );
+    assert!(
+        bad_needle.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        bad_needle.stderr
+    );
+
+    let bad_target = run_file(
+        "list-index-of-dynamic-bad-target",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(index_of(echo(1), 2))\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `index_of`"),
         "{}",
         bad_target.stderr
     );

@@ -171,7 +171,7 @@ Known native limits:
 
 - `split`, `lines`, `join`, `trim`, `trim_start`, `trim_end`, `repeat`,
   `starts_with`, `ends_with`, `index_of`, and `replace` operate only on
-  in-memory strings; they do not touch the filesystem or network.
+  in-memory strings or lists; they do not touch the filesystem or network.
 - `split`, `lines`, `join`, `replace`, and `repeat` allocate results
   proportional to their input and output sizes. There is no streaming API or
   output-size cap, so a very large input, replacement, or repeat count can
@@ -181,7 +181,9 @@ Known native limits:
   final empty element after a trailing newline, and preserves a lone `\r`. It
   is not a general line-ending normalizer.
 - `index_of` returns a zero-based Unicode scalar index or `-1`; it is not a
-  byte offset, performs no normalization, and allocates no result string.
+  byte offset, performs no normalization, and allocates no result string. On a
+  list it performs a read-only structural scan and allocates nothing; a very
+  long list is O(n) time with no index or hash acceleration.
 - `trim`, `trim_start`, and `trim_end` remove exactly the Unicode
   `White_Space` set from both ends, the leading end, and the trailing end
   respectively. They do not remove zero-width or format characters, and they

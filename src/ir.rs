@@ -2904,25 +2904,33 @@ impl<'a> Builder<'a> {
                         span,
                     ));
                 }
-                if lowered[0].ty != IrType::Str {
-                    return Err(IrError::unsupported(
-                        format!(
-                            "native `index_of` requires a Str text, found `{}`",
-                            lowered[0].ty.name()
-                        ),
-                        span,
-                        "annotate the text as Str or run with `vantyx run`",
-                    ));
-                }
-                if lowered[1].ty != IrType::Str {
-                    return Err(IrError::unsupported(
-                        format!(
-                            "native `index_of` requires a Str needle, found `{}`",
-                            lowered[1].ty.name()
-                        ),
-                        span,
-                        "annotate the needle as Str or run with `vantyx run`",
-                    ));
+                match &lowered[0].ty {
+                    IrType::Str => {
+                        if lowered[1].ty != IrType::Str {
+                            return Err(IrError::unsupported(
+                                format!(
+                                    "native `index_of` requires a Str needle, found `{}`",
+                                    lowered[1].ty.name()
+                                ),
+                                span,
+                                "annotate the needle as Str or run with `vantyx run`",
+                            ));
+                        }
+                    }
+                    IrType::List(inner) => {
+                        let element_ty = (**inner).clone();
+                        self.expect_assignable(&lowered[1].ty, &element_ty, args[1].value.span)?;
+                    }
+                    other => {
+                        return Err(IrError::unsupported(
+                            format!(
+                                "native `index_of` requires a Str or List target, found `{}`",
+                                other.name()
+                            ),
+                            span,
+                            "annotate the target or run with `vantyx run`",
+                        ));
+                    }
                 }
                 IrType::Int
             }

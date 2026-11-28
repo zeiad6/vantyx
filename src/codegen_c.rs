@@ -2371,15 +2371,28 @@ impl<'a> Emitter<'a> {
                     "({{ vantyx_str {text_name} = {text}; int64_t {count_name} = {count}; vantyx_text_repeat({text_name}, {count_name}, {line}, {column}); }})"
                 )
             }
-            "index_of" => {
-                let text = self.expr(&args[0]);
-                let needle = self.expr(&args[1]);
-                let text_name = self.fresh("text");
-                let needle_name = self.fresh("needle");
-                format!(
-                    "({{ vantyx_str {text_name} = {text}; vantyx_str {needle_name} = {needle}; vantyx_text_index_of({text_name}, {needle_name}); }})"
-                )
-            }
+            "index_of" => match &args[0].ty {
+                IrType::Str => {
+                    let text = self.expr(&args[0]);
+                    let needle = self.expr(&args[1]);
+                    let text_name = self.fresh("text");
+                    let needle_name = self.fresh("needle");
+                    format!(
+                        "({{ vantyx_str {text_name} = {text}; vantyx_str {needle_name} = {needle}; vantyx_text_index_of({text_name}, {needle_name}); }})"
+                    )
+                }
+                IrType::List(inner) => {
+                    let list_text = self.expr(&args[0]);
+                    let needle_text = self.expr(&args[1]);
+                    let list_name = self.fresh("list");
+                    let needle_name = self.fresh("needle");
+                    let ctype = self.ctype(inner);
+                    format!(
+                        "({{ VantyxList* {list_name} = {list_text}; {ctype} {needle_name} = {needle_text}; vantyx_list_index_of({list_name}, &{needle_name}); }})"
+                    )
+                }
+                _ => unreachable!("IR rejected index_of on this type"),
+            },
             "starts_with" | "ends_with" => {
                 let function = if name == "starts_with" {
                     "vantyx_text_starts_with"
@@ -6219,5 +6232,16 @@ static bool vantyx_list_contains(VantyxList* list, const void* needle) {
         if (vantyx_value_equals(item, needle, list->elem_desc, 0)) return true;
     }
     return false;
+}
+
+/* First structurally equal element, or -1. Uses the same descriptor equality
+   as `contains(list, value)`, so structs, enums, and nested collections match
+   by value. */
+static int64_t vantyx_list_index_of(VantyxList* list, const void* needle) {
+    for (int64_t index = 0; index < list->len; index++) {
+        const void* item = (const char*)list->items + index * list->elem_size;
+        if (vantyx_value_equals(item, needle, list->elem_desc, 0)) return index;
+    }
+    return -1;
 }
 "#;

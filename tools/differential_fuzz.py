@@ -247,6 +247,8 @@ fn main():
     print(xs)
     extend(xs, xs)
     print(xs)
+    print(index_of(xs, {values[-1]}))
+    print(index_of(xs, 99))
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))

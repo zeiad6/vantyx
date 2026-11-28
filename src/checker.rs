@@ -3310,20 +3310,43 @@ impl<'a> Checker<'a> {
                 if !arity(self, 2, 2) {
                     return Type::Int;
                 }
-                let text_ty = arg_ty(self, 0, Some(&Type::Str));
-                self.expect(
-                    &text_ty,
-                    &Type::Str,
-                    args[0].span,
-                    " as the text for `index_of`",
-                );
-                let needle_ty = arg_ty(self, 1, Some(&Type::Str));
-                self.expect(
-                    &needle_ty,
-                    &Type::Str,
-                    args[1].span,
-                    " as the needle for `index_of`",
-                );
+                // A direct empty list literal takes its element type from the
+                // needle, mirroring `contains`.
+                if matches!(&args[0].value.kind, ExprKind::List(elements) if elements.is_empty()) {
+                    let needle_ty = arg_ty(self, 1, None);
+                    let expected = Type::List(Box::new(needle_ty));
+                    arg_ty(self, 0, Some(&expected));
+                    return Type::Int;
+                }
+                let target_ty = arg_ty(self, 0, None);
+                match &target_ty {
+                    Type::Str => {
+                        let needle_ty = arg_ty(self, 1, Some(&Type::Str));
+                        self.expect(
+                            &needle_ty,
+                            &Type::Str,
+                            args[1].span,
+                            " as the needle for `index_of`",
+                        );
+                    }
+                    Type::List(inner) => {
+                        let needle_ty = arg_ty(self, 1, Some(&**inner));
+                        self.expect(&needle_ty, inner, args[1].span, " for `index_of`");
+                    }
+                    Type::Any => {
+                        arg_ty(self, 1, None);
+                    }
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0301",
+                            format!(
+                                "type mismatch as the target for `index_of`: expected `Str` or `List`, found `{other}`"
+                            ),
+                            args[0].span,
+                        ));
+                        arg_ty(self, 1, None);
+                    }
+                }
                 Type::Int
             }
             "starts_with" | "ends_with" => {

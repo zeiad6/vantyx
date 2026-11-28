@@ -2622,33 +2622,37 @@ impl<'a> Interpreter<'a> {
             }
             "index_of" => {
                 self.arity(name, &args, 2, 2, span)?;
-                let text = match &args[0] {
-                    Value::Str(text) => text,
-                    other => {
-                        return Err(self.type_error(
-                            " as the text for `index_of`",
-                            "`Str`",
-                            other,
-                            span,
-                        ));
+                match &args[0] {
+                    Value::Str(text) => {
+                        let needle = match &args[1] {
+                            Value::Str(needle) => needle,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the needle for `index_of`",
+                                    "`Str`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let index = text
+                            .find(&needle[..])
+                            .map(|byte| text[..byte].chars().count() as i64)
+                            .unwrap_or(-1);
+                        Ok(Value::Int(index))
                     }
-                };
-                let needle = match &args[1] {
-                    Value::Str(needle) => needle,
-                    other => {
-                        return Err(self.type_error(
-                            " as the needle for `index_of`",
-                            "`Str`",
-                            other,
-                            span,
-                        ));
+                    Value::List(list) => {
+                        let index = list
+                            .items
+                            .borrow()
+                            .iter()
+                            .position(|item| item.equals(&args[1]))
+                            .map(|index| index as i64)
+                            .unwrap_or(-1);
+                        Ok(Value::Int(index))
                     }
-                };
-                let index = text
-                    .find(&needle[..])
-                    .map(|byte| text[..byte].chars().count() as i64)
-                    .unwrap_or(-1);
-                Ok(Value::Int(index))
+                    other => Err(self.type_error(" in `index_of`", "`Str` or `List`", other, span)),
+                }
             }
             "starts_with" | "ends_with" => {
                 self.arity(name, &args, 2, 2, span)?;

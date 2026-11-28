@@ -187,3 +187,18 @@ Adds bulk append:
 - Both engines require the same static element type. Native `Any` targets and
   sources are rejected with `E0401`; the interpreter dispatches dynamically and
   raises `R0005` for a non-list argument or a wrong-typed element.
+
+## Update (T-138, 2026-11-28)
+
+Extends `index_of` to lists:
+
+- `index_of(list, value)` returns the first structurally equal element index or
+  `-1`, using the same descriptor equality helper as `contains(list, value)`.
+  It is a read-only O(n) scan with no allocation.
+- Native lowering requires a statically typed list and an element assignable to
+  its element type; `List[Any]` and `Any` arguments are rejected with `E0401`.
+- The interpreter dispatches on the runtime value: a `Str` target keeps the
+  scalar-index string behavior, a `List` target scans structurally, and any
+  other target raises `R0005` naming `index_of`.
+- A direct empty list literal takes its element type from the value, matching
+  `contains`; `index_of([], 1)` builds natively as `List[Int]`.
