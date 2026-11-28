@@ -170,9 +170,9 @@ Known native limits:
 ## Text processing boundary
 
 - `split`, `split_whitespace`, `lines`, `join`, `trim`, `trim_start`,
-  `trim_end`, `repeat`, `starts_with`, `ends_with`, `index_of`, and `replace`
-  operate only on in-memory strings or lists; they do not touch the filesystem
-  or network.
+  `trim_end`, `repeat`, `starts_with`, `ends_with`, `index_of`, `replace`,
+  `ord`, and `chr` operate only on in-memory strings or integers; they do not
+  touch the filesystem or network.
 - `split`, `split_whitespace`, `lines`, `join`, `replace`, and `repeat`
   allocate results proportional to their input and output sizes. There is no
   streaming API or output-size cap, so a very large input, replacement, or
@@ -199,6 +199,12 @@ Known native limits:
   conversion, Unicode normalization, locale handling, or grapheme-cluster API.
   Do not assume that these builtins normalize or validate user text for a
   downstream system.
+- `ord` accepts exactly one Unicode scalar value and returns its numeric value;
+  empty or multi-scalar text raises `R0016`. `chr` encodes one non-NUL Unicode
+  scalar value and raises `R0016` for NUL, negatives, surrogates, and values
+  above `0x10FFFF`. NUL is rejected because native strings are NUL-terminated
+  and the language has no embedded-NUL representation. Neither builtin is a
+  sanitizer, normalizer, or validator for untrusted text.
 - Native text results are immutable and intentionally leaked like other native
   strings in v0.1.
 

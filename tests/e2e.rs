@@ -2727,6 +2727,120 @@ fn text_repeat_rejects_static_type_and_arity_errors() {
 }
 
 #[test]
+fn text_ord_chr_round_trip() {
+    let run = run_file(
+        "text-ord-chr",
+        "fn mark(text: Str) -> Str:\n\
+         \x20   print(\"mark\")\n\
+         \x20   return text\n\
+         \n\
+         fn main():\n\
+         \x20   print(ord(\"A\"))\n\
+         \x20   print(ord(\"é\"))\n\
+         \x20   print(ord(\"€\"))\n\
+         \x20   print(ord(\"😀\"))\n\
+         \x20   print(chr(65))\n\
+         \x20   print(chr(233))\n\
+         \x20   print(chr(8364))\n\
+         \x20   print(chr(128512))\n\
+         \x20   print(chr(ord(\"é\")))\n\
+         \x20   print(len(chr(128512)))\n\
+         \x20   print(ord(mark(\"z\")))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "65\n233\n8364\n128512\nA\né\n€\n😀\né\n1\nmark\n122\n"
+    );
+}
+
+#[test]
+fn text_ord_chr_domain_errors_are_runtime_errors() {
+    for (name, source, message) in [
+        (
+            "text-ord-empty",
+            "fn main():\n    print(ord(\"\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 0",
+        ),
+        (
+            "text-ord-multiple",
+            "fn main():\n    print(ord(\"ab\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 2",
+        ),
+        (
+            "text-ord-multibyte-multiple",
+            "fn main():\n    print(ord(\"éé\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 2",
+        ),
+        (
+            "text-chr-negative",
+            "fn main():\n    print(chr(-1))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found -1",
+        ),
+        (
+            "text-chr-nul",
+            "fn main():\n    print(chr(0))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 0",
+        ),
+        (
+            "text-chr-too-large",
+            "fn main():\n    print(chr(1114112))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 1114112",
+        ),
+        (
+            "text-chr-surrogate",
+            "fn main():\n    print(chr(55296))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 55296",
+        ),
+    ] {
+        let run = run_file(name, source);
+        assert_eq!(run.code, 2, "{name}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{name}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("error[R0016]"),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn text_ord_chr_reject_static_type_and_arity_errors() {
+    let run = check_file(
+        "text-ord-chr-types",
+        "fn main():\n\
+         \x20   print(ord(1))\n\
+         \x20   print(chr(\"a\"))\n\
+         \x20   print(ord())\n\
+         \x20   print(chr(1, 2))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("for `ord`"), "{}", run.stderr);
+    assert!(run.stderr.contains("for `chr`"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+}
+
+#[test]
+fn text_ord_chr_dynamic_arguments_use_runtime_type_checks() {
+    let run = run_file(
+        "text-ord-chr-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(ord(echo(\"x\")))\n\
+         \x20   print(chr(echo(65)))\n\
+         \x20   print(ord(echo(65)))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "120\nA\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(run.stderr.contains("in `ord`"), "{}", run.stderr);
+}
+
+#[test]
 fn text_lines_boundaries() {
     let run = run_file(
         "text-lines",

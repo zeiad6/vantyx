@@ -9,7 +9,7 @@ failure; the program is printed and can be saved for a regression test.
 The thirteen program shapes cover scalar expressions and control flow,
 collections/structs/enums, guarded/range/or-pattern matching, nested
 collections with aliasing, typed functions with early returns and recursion,
-string escapes/interpolation/UTF-8 builtins, numeric formatting and
+string escapes/interpolation/UTF-8 builtins and Unicode scalar conversion, numeric formatting and
 conversions, result-enum `?` propagation, runtime-error agreement, loop-heavy
 control flow with `break`/`continue`, match statements, map iteration, and
 guard side effects, global initialization order, recursive/cyclic display
@@ -673,6 +673,10 @@ fn main():
     print(ends_with({word}, {suffix}))
     print({index_word}[{index}])
     print(len({index_word}))
+    print(ord("A"))
+    print(ord({index_word}[{index}]))
+    print(chr(65 + {index}))
+    print(chr(ord({index_word}[{index}])))
     print(describe({word}, {number}))
     print("nested={{describe(word, number)}}")
     print({word} == {other})

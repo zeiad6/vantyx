@@ -4768,6 +4768,113 @@ fn text_repeat_overflow_matches() {
 }
 
 #[test]
+fn text_ord_chr_match() {
+    assert_same(
+        "text-ord-chr",
+        "fn mark(text: Str) -> Str:\n\
+         \x20   print(\"mark\")\n\
+         \x20   return text\n\
+         \n\
+         fn main():\n\
+         \x20   print(ord(\"A\"))\n\
+         \x20   print(ord(\"é\"))\n\
+         \x20   print(ord(\"€\"))\n\
+         \x20   print(ord(\"😀\"))\n\
+         \x20   print(chr(65))\n\
+         \x20   print(chr(233))\n\
+         \x20   print(chr(8364))\n\
+         \x20   print(chr(128512))\n\
+         \x20   print(chr(ord(\"é\")))\n\
+         \x20   print(len(chr(128512)))\n\
+         \x20   print(ord(mark(\"z\")))\n",
+    );
+}
+
+#[test]
+fn text_ord_chr_domain_errors_match() {
+    for (name, source, message) in [
+        (
+            "text-ord-empty",
+            "fn main():\n    print(ord(\"\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 0",
+        ),
+        (
+            "text-ord-multiple",
+            "fn main():\n    print(ord(\"éé\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 2",
+        ),
+        (
+            "text-chr-negative",
+            "fn main():\n    print(chr(-1))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found -1",
+        ),
+        (
+            "text-chr-nul",
+            "fn main():\n    print(chr(0))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 0",
+        ),
+        (
+            "text-chr-surrogate",
+            "fn main():\n    print(chr(55296))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 55296",
+        ),
+        (
+            "text-chr-too-large",
+            "fn main():\n    print(chr(1114112))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 1114112",
+        ),
+    ] {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert!(
+            engines.build.status.success(),
+            "{name}: build failed: {}",
+            String::from_utf8_lossy(&engines.build.stderr)
+        );
+        let native = engines.native.expect("native output");
+        assert_eq!(engines.interpreter.status.code(), Some(2), "{name}");
+        assert_eq!(native.status.code(), Some(2), "{name}");
+        assert_eq!(
+            first_error_line(&engines.interpreter),
+            first_error_line(&native),
+            "{name}"
+        );
+        for stderr in [&engines.interpreter.stderr, &native.stderr] {
+            let stderr = String::from_utf8_lossy(stderr);
+            assert!(stderr.contains("error[R0016]"), "{name}: {stderr}");
+            assert!(stderr.contains(message), "{name}: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn any_ord_chr_arguments_are_rejected_with_e0401() {
+    for (name, source) in [
+        (
+            "ord-any-unsupported",
+            "fn main():\n\
+             \x20   let text: Any = \"a\"\n\
+             \x20   print(ord(text))\n",
+        ),
+        (
+            "chr-any-unsupported",
+            "fn main():\n\
+             \x20   let code: Any = 65\n\
+             \x20   print(chr(code))\n",
+        ),
+    ] {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn dynamic_repeat_is_rejected_with_e0401() {
     let Some(engines) = run_engines(
         "repeat-any-unsupported",

@@ -243,3 +243,33 @@ Adds one builtin to the same family:
 - Verification adds interpreter boundary, static type, and dynamic `Any`
   tests; native differential boundary, evaluation-order, and `E0401` tests;
   and `split_whitespace` coverage in the differential fuzz string program.
+
+## Amendment (T-148, 2026-11-28)
+
+Adds Unicode scalar conversion to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `ord` | `(Str) -> Int` | Numeric value of a one-scalar string |
+| `chr` | `(Int) -> Str` | One-scalar string for a non-NUL Unicode scalar value |
+
+- `ord` requires exactly one Unicode scalar value. Empty text and text with two
+  or more scalar values raise `R0016` with the scalar count. It counts scalar
+  values, not bytes or grapheme clusters.
+- `chr` accepts `1..=0x10FFFF` excluding the surrogate range
+  `0xD800..=0xDFFF`. NUL, negative values, surrogates, and values above
+  `0x10FFFF` raise `R0016`. NUL is rejected because native strings are
+  NUL-terminated and the language has no embedded-NUL representation.
+- `chr(ord(text)) == text` and `ord(chr(code)) == code` for every accepted
+  value. There is no `char` type; a one-scalar value is still a `Str`.
+- The checker types the two calls as `Str -> Int` and `Int -> Str`; a static
+  type mismatch is `E0301`, wrong arity is `E0302`, and a dynamic `Any` value
+  of the wrong type raises `R0005`. The native backend rejects `Any` or
+  non-`Str`/non-`Int` arguments with `E0401`.
+- The interpreter uses Rust `char` guarantees for both directions. Native
+  helpers count decoded scalar values and encode through the shared UTF-8
+  encoder; `ord` allocates nothing and `chr` allocates one string.
+- Verification adds interpreter round-trip, domain-error, static-type, and
+  dynamic-`Any` tests; native differential round-trip and domain-error tests;
+  an `Any`/`E0401` boundary test; and `ord`/`chr` coverage in the differential
+  fuzz string program.

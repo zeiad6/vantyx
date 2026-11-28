@@ -2630,6 +2630,8 @@ impl<'a> Emitter<'a> {
                 };
                 format!("{function}({})", self.expr(&args[0]))
             }
+            "ord" => format!("vantyx_text_ord({}, {line}, {column})", self.expr(&args[0])),
+            "chr" => format!("vantyx_text_chr({}, {line}, {column})", self.expr(&args[0])),
             "repeat" => {
                 let text = self.expr(&args[0]);
                 let count = self.expr(&args[1]);
@@ -4528,6 +4530,42 @@ static size_t vantyx_utf8_encode(uint32_t code, char* out) {
     out[2] = (char)(0x80 | ((code >> 6) & 0x3F));
     out[3] = (char)(0x80 | (code & 0x3F));
     return 4;
+}
+
+/* `ord` requires exactly one Unicode scalar value. The interpreter counts
+   scalar values with Rust's `chars`, so count decoded characters here rather
+   than bytes to keep the error message identical for multi-byte text. */
+static int64_t vantyx_text_ord(vantyx_str text, int line, int column) {
+    size_t count = 0;
+    const char* cursor = text;
+    while (*cursor != '\0') {
+        cursor += vantyx_utf8_char_len((const unsigned char)*cursor);
+        count++;
+    }
+    if (count != 1) {
+        char message[160];
+        snprintf(message, sizeof message,
+                 "`ord` requires exactly one Unicode scalar value, found %zu",
+                 count);
+        vantyx_rt_error("R0016", message, line, column);
+    }
+    int bytes = 0;
+    uint32_t code = vantyx_utf8_decode((const unsigned char*)text, &bytes);
+    return (int64_t)code;
+}
+
+static vantyx_str vantyx_text_chr(int64_t code, int line, int column) {
+    if (code <= 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+        char message[160];
+        snprintf(message, sizeof message,
+                 "`chr` requires a non-NUL Unicode scalar value, found %lld",
+                 (long long)code);
+        vantyx_rt_error("R0016", message, line, column);
+    }
+    char buffer[5];
+    size_t bytes = vantyx_utf8_encode((uint32_t)code, buffer);
+    buffer[bytes] = '\0';
+    return vantyx_strdup(buffer);
 }
 
 static bool vantyx_text_is_whitespace(uint32_t code) {

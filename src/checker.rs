@@ -80,6 +80,8 @@ pub const BUILTINS: &[&str] = &[
     "starts_with",
     "ends_with",
     "replace",
+    "ord",
+    "chr",
     "path_join",
     "path_parent",
     "path_name",
@@ -3452,6 +3454,22 @@ impl<'a> Checker<'a> {
                     args[0].span,
                     &format!(" as the text for `{name}`"),
                 );
+                Type::Str
+            }
+            "ord" => {
+                if !arity(self, 1, 1) {
+                    return Type::Int;
+                }
+                let text_ty = arg_ty(self, 0, Some(&Type::Str));
+                self.expect(&text_ty, &Type::Str, args[0].span, " for `ord`");
+                Type::Int
+            }
+            "chr" => {
+                if !arity(self, 1, 1) {
+                    return Type::Str;
+                }
+                let code_ty = arg_ty(self, 0, Some(&Type::Int));
+                self.expect(&code_ty, &Type::Int, args[0].span, " for `chr`");
                 Type::Str
             }
             "repeat" => {

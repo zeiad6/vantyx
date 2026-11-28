@@ -3420,6 +3420,38 @@ impl<'a> Builder<'a> {
                 }
                 IrType::Str
             }
+            "ord" => {
+                if lowered.len() != 1 {
+                    return Err(IrError::internal("`ord` arity was not validated", span));
+                }
+                if lowered[0].ty != IrType::Str {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `ord` requires a Str, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "annotate the text as Str or run with `vantyx run`",
+                    ));
+                }
+                IrType::Int
+            }
+            "chr" => {
+                if lowered.len() != 1 {
+                    return Err(IrError::internal("`chr` arity was not validated", span));
+                }
+                if lowered[0].ty != IrType::Int {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `chr` requires an Int, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "annotate the code point as Int or run with `vantyx run`",
+                    ));
+                }
+                IrType::Str
+            }
             "repeat" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal("`repeat` arity was not validated", span));

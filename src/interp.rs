@@ -2689,6 +2689,49 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(&format!(" in `{name}`"), "`Str`", other, span)),
                 }
             }
+            "ord" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::Str(text) = &args[0] else {
+                    return Err(self.type_error(" in `ord`", "`Str`", &args[0], span));
+                };
+                let mut chars = text.chars();
+                let Some(value) = chars.next() else {
+                    return Err(self.rt(
+                        "R0016",
+                        "`ord` requires exactly one Unicode scalar value, found 0",
+                        span,
+                    ));
+                };
+                if chars.next().is_some() {
+                    return Err(self.rt(
+                        "R0016",
+                        format!(
+                            "`ord` requires exactly one Unicode scalar value, found {}",
+                            text.chars().count()
+                        ),
+                        span,
+                    ));
+                }
+                Ok(Value::Int(value as i64))
+            }
+            "chr" => {
+                self.arity(name, &args, 1, 1, span)?;
+                let Value::Int(code) = &args[0] else {
+                    return Err(self.type_error(" in `chr`", "`Int`", &args[0], span));
+                };
+                let value = u32::try_from(*code)
+                    .ok()
+                    .filter(|value| *value != 0)
+                    .and_then(char::from_u32)
+                    .ok_or_else(|| {
+                        self.rt(
+                            "R0016",
+                            format!("`chr` requires a non-NUL Unicode scalar value, found {code}"),
+                            span,
+                        )
+                    })?;
+                Ok(Value::str(value.to_string()))
+            }
             "repeat" => {
                 self.arity(name, &args, 2, 2, span)?;
                 let text = match &args[0] {
