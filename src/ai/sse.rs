@@ -71,14 +71,12 @@ impl SseParser {
 
     /// Feeds a chunk and returns every event completed by it. Chunks may split
     /// lines or UTF-8 sequences at arbitrary boundaries.
+    ///
+    /// The size limit applies to one event (or one pending line), not to the
+    /// chunk as a whole: a chunk that carries several complete small events is
+    /// valid even when their combined size exceeds the limit.
     pub fn push(&mut self, chunk: &str) -> Result<Vec<SseEvent>, SseError> {
         self.buffer.push_str(chunk);
-        if self.buffer.len() > self.max_event_bytes {
-            return Err(SseError::new(format!(
-                "SSE event exceeds the {} byte limit",
-                self.max_event_bytes
-            )));
-        }
         let mut events = Vec::new();
         while let Some(newline) = self.buffer.find('\n') {
             let mut line = self.buffer[..newline].to_string();
@@ -89,6 +87,14 @@ impl SseParser {
             if let Some(event) = self.process_line(&line)? {
                 events.push(event);
             }
+        }
+        // Only the incomplete trailing line remains. Complete lines were
+        // checked individually by `process_line`.
+        if self.buffer.len() > self.max_event_bytes {
+            return Err(SseError::new(format!(
+                "SSE event exceeds the {} byte limit",
+                self.max_event_bytes
+            )));
         }
         Ok(events)
     }
@@ -155,6 +161,12 @@ impl SseParser {
     fn process_line(&mut self, line: &str) -> Result<Option<SseEvent>, SseError> {
         if line.is_empty() {
             return Ok(self.dispatch());
+        }
+        if line.len() > self.max_event_bytes {
+            return Err(SseError::new(format!(
+                "SSE line exceeds the {} byte limit",
+                self.max_event_bytes
+            )));
         }
         if line.starts_with(':') {
             return Ok(None);
@@ -262,6 +274,29 @@ mod tests {
     fn enforces_the_event_limit() {
         let mut parser = SseParser::new(8);
         assert!(parser.push("data: 123456789\n\n").is_err());
+    }
+
+    #[test]
+    fn accepts_multiple_complete_events_that_together_exceed_the_limit() {
+        let mut parser = SseParser::new(16);
+        let events = parser.push("data: a\n\ndata: b\n\ndata: c\n\n").unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].data, "a");
+        assert_eq!(events[2].data, "c");
+    }
+
+    #[test]
+    fn rejects_an_incomplete_line_over_the_limit() {
+        let mut parser = SseParser::new(8);
+        let error = parser.push("data: 123456789").unwrap_err();
+        assert!(error.message.contains("byte limit"));
+    }
+
+    #[test]
+    fn rejects_a_complete_line_over_the_limit() {
+        let mut parser = SseParser::new(8);
+        let error = parser.push("data: 123456789\n").unwrap_err();
+        assert!(error.message.contains("byte limit"));
     }
 
     #[test]

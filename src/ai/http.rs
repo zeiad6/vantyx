@@ -413,8 +413,11 @@ impl HttpTransport {
         }
         let parsed = parse_url(url)?;
         self.policy.check(&parsed)?;
+        // A per-request timeout may shorten the configured limit, never extend
+        // it. Without the cap a caller could request up to an hour and hold a
+        // connection open far past the transport's global deadline.
         let timeout = requested_timeout
-            .map(|timeout| timeout.clamp(Duration::from_millis(1), Duration::from_secs(3600)))
+            .map(|timeout| timeout.clamp(Duration::from_millis(1), self.timeout))
             .unwrap_or(self.timeout);
         Ok((parsed, timeout))
     }
@@ -528,6 +531,7 @@ impl HttpTransport {
         command
             .arg("--silent")
             .arg("--show-error")
+            .arg("--include")
             .arg("--proto")
             .arg("=https")
             .arg("--proto-redir")
@@ -539,7 +543,9 @@ impl HttpTransport {
             .arg("--connect-timeout")
             .arg(&connect_seconds)
             .arg("--request")
-            .arg(method);
+            .arg(method)
+            .arg("--header")
+            .arg("Expect:");
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
@@ -588,9 +594,13 @@ impl HttpTransport {
             .take()
             .ok_or_else(|| AiError::new(AI_E_CONNECT, "cannot read curl stdout"))?;
         let mut output = Vec::new();
-        let read_limit = self.max_response_bytes.saturating_add(129) as u64;
+        let max_output = self
+            .max_response_bytes
+            .saturating_add(MAX_HEADER_BYTES)
+            .saturating_add(128);
+        let read_limit = max_output.saturating_add(1) as u64;
         let read_result = stdout.take(read_limit).read_to_end(&mut output);
-        if read_result.is_err() || output.len() > self.max_response_bytes.saturating_add(128) {
+        if read_result.is_err() || output.len() > max_output {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_file(&stderr_path);
@@ -618,24 +628,25 @@ impl HttpTransport {
                 "curl response did not include an HTTP status",
             )
         })?;
-        let (body, status_text) = text.split_at(split);
-        let status = status_text
+        let (response, status_text) = text.split_at(split);
+        let wire_status = status_text
             .trim()
             .parse::<u16>()
             .map_err(|_| AiError::new(AI_E_PROVIDER, "curl returned an invalid HTTP status"))?;
-        if body.len() > self.max_response_bytes {
+        let (status, headers, body) =
+            parse_curl_response(response.as_bytes(), self.max_response_bytes)?;
+        if status != wire_status {
             return Err(AiError::new(
-                AI_E_RESPONSE_TOO_LARGE,
+                AI_E_PROVIDER,
                 format!(
-                    "response exceeds the {} byte limit",
-                    self.max_response_bytes
+                    "curl reported HTTP status {wire_status} but the response headers reported {status}"
                 ),
             ));
         }
         Ok(HttpResponse {
             status,
-            headers: Vec::new(),
-            body: body.to_string(),
+            headers,
+            body,
         })
     }
 
@@ -994,6 +1005,9 @@ fn read_response(
 
 type ResponseHead = (Vec<u8>, u16, Vec<(String, String)>);
 
+/// Status, headers, and UTF-8 body parsed from a complete HTTP response.
+type ParsedCurlResponse = (u16, Vec<(String, String)>, String);
+
 fn parse_response_head(data: &[u8]) -> Result<Option<ResponseHead>, AiError> {
     let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n") else {
         return Ok(None);
@@ -1027,6 +1041,60 @@ fn parse_response_head(data: &[u8]) -> Result<Option<ResponseHead>, AiError> {
         headers.push((name.trim().to_string(), value.trim().to_string()));
     }
     Ok(Some((data[position + 4..].to_vec(), status, headers)))
+}
+
+/// Returns true when a header block is curl's proxy `200 Connection
+/// established` preamble rather than an origin response.
+fn is_connect_tunnel(block: &[u8]) -> bool {
+    let line_end = block
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .unwrap_or(block.len());
+    std::str::from_utf8(&block[..line_end])
+        .is_ok_and(|line| line.to_ascii_lowercase().contains("connection established"))
+}
+
+/// Parses the output of `curl --include` after the trailing `--write-out`
+/// status has been removed. The response starts with one or more HTTP header
+/// blocks; interim 1xx responses are skipped.
+fn parse_curl_response(
+    response: &[u8],
+    max_response_bytes: usize,
+) -> Result<ParsedCurlResponse, AiError> {
+    let mut remaining = response.to_vec();
+    let mut header_bytes = 0usize;
+    let (status, headers, body) = loop {
+        let (rest, status, headers) = parse_response_head(&remaining)?.ok_or_else(|| {
+            AiError::new(AI_E_PROVIDER, "curl response did not include HTTP headers")
+        })?;
+        header_bytes = header_bytes.saturating_add(remaining.len().saturating_sub(rest.len()));
+        if header_bytes > MAX_HEADER_BYTES {
+            return Err(AiError::new(
+                AI_E_RESPONSE_TOO_LARGE,
+                format!("response headers exceed the {MAX_HEADER_BYTES} byte limit"),
+            ));
+        }
+        if (100..200).contains(&status) {
+            remaining = rest;
+            continue;
+        }
+        // A proxy CONNECT tunnel is reported by curl as an extra `200
+        // Connection established` header block before the origin response.
+        if status == 200 && is_connect_tunnel(&remaining) {
+            remaining = rest;
+            continue;
+        }
+        break (status, headers, rest);
+    };
+    if body.len() > max_response_bytes {
+        return Err(AiError::new(
+            AI_E_RESPONSE_TOO_LARGE,
+            format!("response exceeds the {max_response_bytes} byte limit"),
+        ));
+    }
+    let body = String::from_utf8(body)
+        .map_err(|_| AiError::new(AI_E_PROVIDER, "HTTPS response is not valid UTF-8"))?;
+    Ok((status, headers, body))
 }
 
 fn read_headers(stream: &mut TcpStream, deadline: Instant) -> Result<ResponseHead, AiError> {
@@ -1563,6 +1631,44 @@ mod tests {
         assert_eq!(error.code, AI_E_CONNECT);
     }
 
+    #[test]
+    fn per_request_timeouts_cannot_extend_the_transport_limit() {
+        let transport =
+            HttpTransport::new(NetworkPolicy::local_only()).with_timeout(Duration::from_secs(2));
+        let (_, timeout) = transport
+            .prepare_request(
+                "GET",
+                "http://127.0.0.1:1/",
+                &[],
+                None,
+                Some(Duration::from_secs(3600)),
+            )
+            .unwrap();
+        assert_eq!(timeout, Duration::from_secs(2));
+
+        let (_, timeout) = transport
+            .prepare_request(
+                "GET",
+                "http://127.0.0.1:1/",
+                &[],
+                None,
+                Some(Duration::from_millis(250)),
+            )
+            .unwrap();
+        assert_eq!(timeout, Duration::from_millis(250));
+
+        let (_, timeout) = transport
+            .prepare_request(
+                "GET",
+                "http://127.0.0.1:1/",
+                &[],
+                None,
+                Some(Duration::ZERO),
+            )
+            .unwrap();
+        assert_eq!(timeout, Duration::from_millis(1));
+    }
+
     fn collect_stream(
         transport: &HttpTransport,
         url: &str,
@@ -1675,6 +1781,56 @@ mod tests {
         assert_eq!(error.code, AI_E_TIMEOUT);
         assert!(error.retryable);
         assert!(error.message.contains("example.com"));
+    }
+
+    #[test]
+    fn parses_curl_headers_and_preserves_retry_after() {
+        let response = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Type: application/json\r\n\r\n{\"error\":\"slow down\"}";
+        let (status, headers, body) = parse_curl_response(response, 1024).unwrap();
+        assert_eq!(status, 429);
+        assert_eq!(body, r#"{"error":"slow down"}"#);
+        let response = HttpResponse {
+            status,
+            headers,
+            body,
+        };
+        assert_eq!(response.header("retry-after"), Some("7"));
+        assert_eq!(response.header("Retry-After"), Some("7"));
+    }
+
+    #[test]
+    fn skips_interim_curl_responses() {
+        let response =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let (status, headers, body) = parse_curl_response(response, 1024).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "ok");
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0].0, "Content-Length");
+    }
+
+    #[test]
+    fn skips_proxy_connect_preamble() {
+        let response = b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\n\r\nslow";
+        let (status, headers, body) = parse_curl_response(response, 1024).unwrap();
+        assert_eq!(status, 429);
+        assert_eq!(body, "slow");
+        assert!(
+            headers
+                .iter()
+                .any(|(name, value)| name.eq_ignore_ascii_case("retry-after") && value == "3")
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_or_oversized_curl_responses() {
+        assert!(parse_curl_response(b"", 1024).is_err());
+        assert!(parse_curl_response(b"not http\r\n\r\n", 1024).is_err());
+        let response = b"HTTP/1.1 200 OK\r\n\r\n0123456789";
+        assert_eq!(
+            parse_curl_response(response, 4).unwrap_err().code,
+            AI_E_RESPONSE_TOO_LARGE
+        );
     }
 
     #[test]
