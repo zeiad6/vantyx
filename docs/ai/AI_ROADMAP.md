@@ -10,7 +10,9 @@ turns (an interactive CLI cancellation keybinding is open; cloud live evidence
 recorded); AI-4 host-side embeddings, retrieval, citations,
 evaluation, MMR diversity reranking, structured source/extension filtering,
 opt-in exact-text result deduplication, and grounded answers with verified
-citation targets and exact quotes complete
+citation targets and exact quotes complete; AI-6 request-side multimodal
+validation, media limits, and capability rejection are implemented offline (no
+live multimodal backend is verified)
 Date: 2026-11-28
 Related: `AI_ARCHITECTURE.md`, `AI_RESEARCH.md`, `AI_SECURITY.md`,
 `RESEARCH/HISTORICAL_REQUIREMENTS_AUDIT.md`
@@ -266,12 +268,23 @@ validation, atomic `0600` writes, and no replay of a completed tool batch.
 ## Phase AI-6 — Multimodal
 
 - [x] Typed text and image content parts in the provider protocol.
-- [ ] Audio and video content parts.
-- [ ] Size/format validation and resource limits.
-- [ ] Capability checks per model.
+- [ ] Audio and video content parts: typed `AudioUrl`/`VideoUrl` variants exist,
+      but no verified provider path ships. The OpenAI-compatible adapter rejects
+      video unconditionally and accepts audio only when `audio_input` is enabled
+      explicitly.
+- [x] Size/format validation and resource limits: provider-neutral chat-request
+      validation accepts `https`, `http`, or base64 `data` URLs only, checks
+      media MIME types and base64 payload shape, restricts image `detail`, and
+      caps parts, messages, text, URLs, and total content. It does not fetch or
+      decode media. See `MULTIMODAL_REQUESTS.md`.
+- [x] Capability checks per model: the OpenAI-compatible adapter rejects image
+      content without `vision`, audio without `audio_input`, and video always;
+      the mock provider advertises no vision. This is provider-capability
+      granularity, not per-model probing.
 - [ ] Image understanding example; audio transcription example when a backend is
       available.
-- [ ] Clear "not supported by this model" errors.
+- [x] Clear "not supported by this model" errors: capability mismatches return
+      `AI_E_UNSUPPORTED` naming the provider and parameter.
 
 Exit gate: at least one real multimodal request works on a verified backend; all
 unsupported combinations fail clearly.

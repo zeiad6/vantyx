@@ -58,7 +58,7 @@ Rust API while language-level integration remains blocked.
 | Module | Responsibility | Must not do |
 | --- | --- | --- |
 | `ai/json.rs` | Strict JSON value, parser, writer, schema subset | Accept trailing garbage or NaN |
-| `ai/provider.rs` | Typed chat and embedding requests/responses, roles, content parts, usage, capabilities, errors, default `embed` | Pretend all providers support all fields |
+| `ai/provider.rs` | Typed chat and embedding requests/responses, roles, content parts, bounded request validation, usage, capabilities, errors, default `embed` | Pretend all providers support all fields |
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
 | `ai/openai.rs` | OpenAI-compatible request/response mapping | Log secrets or prompts by default |
@@ -177,6 +177,30 @@ vision, audio_in, audio_out, seed, stop, max_context_tokens
 The caller checks capabilities before building a request. Example: if a provider
 does not support `json_schema`, the caller may use `json_object` plus local
 validation, or fail with a clear error. It must not claim constrained decoding.
+
+## Request validation
+
+`ChatRequest::validate` runs before any provider transport call and is
+provider-neutral:
+
+- 1–2,048 messages, at most 64 content parts per message, at most 1 Mi
+  characters per text part or tool-call argument, and at most 16 Mi characters
+  of total content per request.
+- Tool calls appear only on assistant messages. Tool results carry a non-empty
+  `tool_call_id`, contain no tool calls, and are text-only. Tool-call ids are
+  non-empty and unique within a message.
+- Media parts accept `https://`, `http://`, or `data:` URLs only. A data URL
+  must be `data:<mime>;base64,<payload>` with a supported image, audio, or video
+  media type and a non-empty base64 payload. Image `detail` is `auto`, `low`,
+  or `high`.
+- URLs may not contain whitespace or control characters and are capped at 8 Mi
+  characters. Validation errors never echo a URL.
+
+Validation is a shape and resource guard. It does not fetch a URL, decode a
+payload, prove that a model accepts a modality, or replace the provider
+capability check. `AI_E_INVALID_REQUEST` reports a malformed request;
+`AI_E_UNSUPPORTED` reports a capability mismatch. See
+[MULTIMODAL_REQUESTS.md](MULTIMODAL_REQUESTS.md).
 
 ## Local inference path
 
@@ -621,6 +645,11 @@ See [ADR-0058](../decisions/ADR-0058-bounded-provider-retries.md).
   last resumable checkpoint at the step limit.
 - Security tests for denied capabilities, secret redaction, oversized responses,
   timeouts, and prompt-injection labels.
+- Request-validation tests cover message roles, tool-result linkage, duplicate
+  tool-call ids, media URL schemes and MIME types, base64 payloads, image
+  `detail` values, and part/message/total size caps. The OpenAI adapter test
+  proves image, audio, and video capability rejection returns
+  `AI_E_UNSUPPORTED`.
 - No test requires a real model or API key. Live tests are opt-in and documented.
 
 ## What is deliberately not in this layer

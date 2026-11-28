@@ -1671,6 +1671,47 @@ mod tests {
     }
 
     #[test]
+    fn rejects_media_parts_without_capability() {
+        let mut capabilities = ProviderCapabilities::openai_compatible();
+        capabilities.vision = false;
+        let provider = make_provider(200, response_body()).with_capabilities(capabilities);
+        let mut budget = Budget::default();
+        let mut request = ChatRequest::new(
+            "m",
+            vec![Message {
+                role: Role::User,
+                content: vec![ContentPart::ImageUrl {
+                    url: "https://example.com/image.png".into(),
+                    detail: None,
+                }],
+                name: None,
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            }],
+        );
+        assert_eq!(
+            provider.chat(&request, &mut budget).unwrap_err().code,
+            AI_E_UNSUPPORTED
+        );
+
+        request.messages[0].content = vec![ContentPart::AudioUrl {
+            url: "https://example.com/audio.wav".into(),
+        }];
+        assert_eq!(
+            provider.chat(&request, &mut budget).unwrap_err().code,
+            AI_E_UNSUPPORTED
+        );
+
+        request.messages[0].content = vec![ContentPart::VideoUrl {
+            url: "https://example.com/video.mp4".into(),
+        }];
+        assert_eq!(
+            provider.chat(&request, &mut budget).unwrap_err().code,
+            AI_E_UNSUPPORTED
+        );
+    }
+
+    #[test]
     fn enforces_the_token_budget_before_transport() {
         let provider = make_provider(200, response_body());
         let mut budget = Budget::default().with_tokens(1);
