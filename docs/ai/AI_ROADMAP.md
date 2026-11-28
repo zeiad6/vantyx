@@ -7,7 +7,8 @@ blocked; AI-3 structured extraction, streamed text chat, cancellable streams,
 and bounded streamed tool-call assembly complete, with opt-in streamed agent
 turns (an interactive CLI cancellation keybinding is open; cloud live evidence
 recorded); AI-4 host-side embeddings, retrieval, citations,
-evaluation, and MMR diversity reranking complete
+evaluation, MMR diversity reranking, and structured source/extension filtering
+complete
 Date: 2026-11-28
 Related: `AI_ARCHITECTURE.md`, `AI_RESEARCH.md`, `AI_SECURITY.md`,
 `RESEARCH/HISTORICAL_REQUIREMENTS_AUDIT.md`
@@ -184,13 +185,15 @@ CLI cancellation keybinding and local-model evidence remain open.
 - [x] Stable line-cited chunks with overlap and pathological-line handling.
 - [x] Citations on every hit; no answer-grounding claim.
 - [x] Retrieval evaluation: recall@k, precision@k, MRR, and per-query hits.
-- [x] Relative source-prefix metadata filtering before top-k.
+- [x] Structured source filtering before top-k: an included prefix, an
+      excluded prefix, and a bounded case-insensitive extension allowlist
+      (`SearchFilter`; `--source-prefix`, `--exclude-prefix`, `--ext`).
 - [x] Incremental semantic re-indexing with stable-chunk vector reuse,
       deletion pruning, and an explicit empty-index representation (ADR-0024).
 - [x] Deterministic MMR diversity reranking with exact-duplicate suppression
       and cosine/Jaccard similarity (`--diverse`, ADR-0025).
-- [ ] Arbitrary metadata fields, cross-source deduplication, and measured
-      reranking quality.
+- [ ] Arbitrary key/value metadata fields, cross-source deduplication, and
+      measured reranking quality.
 - [ ] Licensed multi-document corpus; latency and memory measurements.
 - [ ] Grounded generation after retrieval evaluation.
 

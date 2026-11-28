@@ -91,6 +91,7 @@ Options:
   --index <file>          Index path for `search` and `eval`
   --query <text>          Search query for `search` (or positional text)
   --source-prefix <path>  Only search chunks whose relative source starts with this path
+  --exclude-prefix <path> Exclude chunks whose relative source starts with this path
   --fixture <file>        Evaluation fixture for `eval`
   --mode <name>           lexical, semantic, or hybrid (default: inferred)
   --top-k <n>             Results or evaluation depth, 1 to 100
@@ -98,7 +99,8 @@ Options:
                           diversity (relevance weight 0.7)
   --chunk-chars <n>       Maximum characters per chunk (default 900)
   --overlap-chars <n>     Chunk overlap in characters (default 120)
-  --ext <ext>             Indexed extension; repeat or comma-separate
+  --ext <ext>             Indexed extension for `index`, or allowed search extension;
+                          repeat or comma-separate
   --incremental           Update an existing semantic index, reusing vectors
                           for unchanged chunks and pruning deleted chunks
   --stream                Print OpenAI-compatible text deltas as they arrive
@@ -141,6 +143,7 @@ struct Options {
     index: Option<PathBuf>,
     query: Option<String>,
     source_prefix: Option<String>,
+    exclude_prefix: Option<String>,
     fixture: Option<PathBuf>,
     mode: Option<String>,
     top_k: Option<usize>,
@@ -758,6 +761,10 @@ fn rag_index(args: &[String]) -> i32 {
         eprintln!("error: --source-prefix is only supported by `vantyx ai search`");
         return 64;
     }
+    if options.exclude_prefix.is_some() {
+        eprintln!("error: --exclude-prefix is only supported by `vantyx ai search`");
+        return 64;
+    }
     if options.diverse {
         eprintln!("error: --diverse is only supported by `vantyx ai search`");
         return 64;
@@ -1194,6 +1201,14 @@ fn rag_search(args: &[String]) -> i32 {
         }
     };
     let top_k = options.top_k.unwrap_or(5);
+    let filter = ai::SearchFilter {
+        source_prefix: options.source_prefix.clone(),
+        exclude_source_prefix: options.exclude_prefix.clone(),
+        extensions: options.extensions.clone(),
+    };
+    if let Err(error) = filter.validate() {
+        return report_error(&error);
+    }
     let config = resolve_config(&options);
     let query_vector = if mode == ai::SearchMode::Lexical {
         None
@@ -1231,22 +1246,16 @@ fn rag_search(args: &[String]) -> i32 {
         }
     };
     let hits = match if options.diverse {
-        index.search_with_source_diverse(
+        index.search_with_filter_diverse(
             &query,
             query_vector.as_ref(),
             mode,
             top_k,
-            options.source_prefix.as_deref(),
+            &filter,
             ai::DEFAULT_MMR_LAMBDA,
         )
     } else {
-        index.search_with_source(
-            &query,
-            query_vector.as_ref(),
-            mode,
-            top_k,
-            options.source_prefix.as_deref(),
-        )
+        index.search_with_filter(&query, query_vector.as_ref(), mode, top_k, &filter)
     } {
         Ok(hits) => hits,
         Err(error) => return report_error(&error),
@@ -1304,6 +1313,36 @@ fn rag_search(args: &[String]) -> i32 {
                     ai::Json::from(if options.diverse { "mmr" } else { "none" }),
                 ),
                 ("query", ai::Json::from(query)),
+                (
+                    "filters",
+                    ai::Json::object([
+                        (
+                            "source_prefix",
+                            options
+                                .source_prefix
+                                .clone()
+                                .map_or(ai::Json::Null, ai::Json::from),
+                        ),
+                        (
+                            "exclude_source_prefix",
+                            options
+                                .exclude_prefix
+                                .clone()
+                                .map_or(ai::Json::Null, ai::Json::from),
+                        ),
+                        (
+                            "extensions",
+                            ai::Json::Array(
+                                options
+                                    .extensions
+                                    .iter()
+                                    .cloned()
+                                    .map(ai::Json::from)
+                                    .collect(),
+                            ),
+                        ),
+                    ]),
+                ),
                 ("hits", ai::Json::Array(entries)),
             ])
         );
@@ -1356,6 +1395,10 @@ fn rag_eval(args: &[String]) -> i32 {
     }
     if options.source_prefix.is_some() {
         eprintln!("error: --source-prefix is only supported by `vantyx ai search`");
+        return 64;
+    }
+    if options.exclude_prefix.is_some() {
+        eprintln!("error: --exclude-prefix is only supported by `vantyx ai search`");
         return 64;
     }
     if options.diverse {
@@ -2608,6 +2651,13 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     return Err("--source-prefix must not be empty".to_string());
                 }
                 options.source_prefix = Some(value);
+            }
+            "--exclude-prefix" => {
+                let value = take_value(flag, inline, args, &mut index)?;
+                if value.is_empty() {
+                    return Err("--exclude-prefix must not be empty".to_string());
+                }
+                options.exclude_prefix = Some(value);
             }
             "--fixture" => {
                 options.fixture = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?));

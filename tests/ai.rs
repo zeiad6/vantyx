@@ -2439,6 +2439,11 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
         "# Python\nPython is used for data science and automation.\n",
     )
     .unwrap();
+    fs::write(
+        root.join("notes.txt"),
+        "General notes about tooling and releases.\n",
+    )
+    .unwrap();
     let index = temp_path("rag-index.json");
     let run = vantyx(
         &[
@@ -2461,7 +2466,7 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
     let value = vantyx::ai::parse(run.stdout.trim()).expect("index JSON");
     assert_eq!(
         value.get("chunks").and_then(|value| value.as_u64()),
-        Some(2)
+        Some(3)
     );
     assert_eq!(
         value.get("dimensions").and_then(|value| value.as_u64()),
@@ -2544,6 +2549,94 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
             .and_then(|value| value.as_str())
             .is_some_and(|source| source.starts_with("sub/"))
     }));
+
+    let excluded = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index.to_str().unwrap(),
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--exclude-prefix",
+            "sub/",
+            "--top-k",
+            "2",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(excluded.status, 0, "{}", excluded.stderr);
+    let value = vantyx::ai::parse(excluded.stdout.trim()).expect("excluded search JSON");
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("excluded hits");
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|hit| {
+        hit.get("source")
+            .and_then(|value| value.as_str())
+            .is_some_and(|source| !source.starts_with("sub/"))
+    }));
+
+    let markdown = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index.to_str().unwrap(),
+            "--query",
+            "data science",
+            "--mode",
+            "lexical",
+            "--ext",
+            "md",
+            "--top-k",
+            "2",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(markdown.status, 0, "{}", markdown.stderr);
+    let value = vantyx::ai::parse(markdown.stdout.trim()).expect("extension search JSON");
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("extension hits");
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|hit| {
+        hit.get("source")
+            .and_then(|value| value.as_str())
+            .is_some_and(|source| source.to_ascii_lowercase().ends_with(".md"))
+    }));
+    assert!(
+        value
+            .get("filters")
+            .and_then(|value| value.get("extensions"))
+            .and_then(|value| value.as_array())
+            .is_some_and(|extensions| extensions.len() == 1)
+    );
+
+    let refused = vantyx(
+        &[
+            "ai",
+            "index",
+            "--root",
+            root.to_str().unwrap(),
+            "--out",
+            temp_path("rag-refused.json").to_str().unwrap(),
+            "--exclude-prefix",
+            "sub/",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(refused.status, 64);
+    assert!(refused.stderr.contains("--exclude-prefix"));
 
     let fixture = temp_path("rag-eval.json");
     fs::write(

@@ -1,6 +1,6 @@
 # AI Architecture
 
-Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete (a cloud embedding model was exercised on 2026-11-24; local embedding models pending); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
+Status: AI-0 design complete; AI-1 host foundation implemented and verified offline; AI-2 compatible adapters implemented and the cloud path verified live on 2026-11-24 (local-model verification still blocked), with bounded provider retries and metadata-only agent traces added on 2026-11-28; AI-3 structured output, streamed text chat, bounded streamed tool-call assembly, and cancellable streaming complete (an interactive CLI keybinding is pending); AI-4 host-side embeddings and retrieval complete with structured source/extension search filters (a cloud embedding model was exercised on 2026-11-24; local embedding models pending); offline GGUF/Safetensors inspection and Safetensors shard-index aggregation with SHA-256 provenance implemented (no weight loading); bounded JSONL dataset validation with optional schema validation, field/type summaries, and streamed SHA-256 implemented; deterministic train/held-out dataset splitting, label-stratified splitting, and exact duplicate-record removal implemented
 Date: 2026-11-28
 Related: `AI_RESEARCH.md`, `AI_SECURITY.md`, `AI_ROADMAP.md`, ADR-0007,
 ADR-0014, ADR-0015, ADR-0017, ADR-0018, ADR-0024, ADR-0025, ADR-0058
@@ -24,7 +24,7 @@ This avoids two failure modes:
 | Track | Scope | Current state |
 | --- | --- | --- |
 | A — Core Vantyx | Lexer, parser, checker, interpreter, native backend, memory, modules, tooling | v0.1 subset verified; modules implemented; async/generics missing |
-| B — AI Vantyx | Providers, local inference, structured output, embeddings, RAG, tools, agents, evaluation | Offline foundation, compatible-endpoint adapter, structured extraction, streamed text chat and tool-call assembly, cancellable streams, optional agent streaming, embedding providers/cache, local retrieval/evaluation, incremental vector reuse, and MMR diversity reranking implemented; a live cloud provider and embedding model were verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, while local live providers, an interactive CLI cancellation keybinding, and grounded generation remain pending; cloud access is not guaranteed |
+| B — AI Vantyx | Providers, local inference, structured output, embeddings, RAG, tools, agents, evaluation | Offline foundation, compatible-endpoint adapter, structured extraction, streamed text chat and tool-call assembly, cancellable streams, optional agent streaming, embedding providers/cache, local retrieval/evaluation, structured source/extension filters, incremental vector reuse, and MMR diversity reranking implemented; a live cloud provider and embedding model were verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, while local live providers, an interactive CLI cancellation keybinding, and grounded generation remain pending; cloud access is not guaranteed |
 
 Track B must not wait for the entire Track A roadmap. It may use the host CLI and
 Rust API while language-level integration remains blocked.
@@ -71,7 +71,7 @@ Rust API while language-level integration remains blocked.
 | `ai/extract.rs` | Strict JSON extraction, schema validation, bounded repair, usage accounting | Return unvalidated model output or exceed the repair limit |
 | `ai/embedding.rs` | Vector math, normalization, in-memory index | Hide O(n) search cost |
 | `ai/bm25.rs` | Deterministic lexical retrieval | Claim semantic retrieval |
-| `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
+| `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
 | `ai/agent.rs` | Bounded plan/act loop, cancellation, state | Run without step/token/time limits |
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
@@ -453,8 +453,13 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   rejects duplicate/out-of-range indexes, validates count and dimensions, and
   records provider usage.
 - Cosine similarity requires equal dimensions; dimension mismatch is an error.
-- An optional relative `--source-prefix` filter ranks only matching chunks before
-  top-k. It is a retrieval convenience, not an access-control boundary.
+- An optional relative source filter ranks only matching chunks before top-k.
+  `SearchFilter` combines an included prefix (`--source-prefix`), an excluded
+  prefix (`--exclude-prefix`), and a case-insensitive extension allowlist
+  (`--ext`). A filtered search ranks the whole index before truncation so a
+  narrow filter can still fill `limit`; filters are bounded to 1,024-byte
+  prefixes and 16 extensions of 16 alphanumeric bytes. They are retrieval
+  conveniences, not an access-control boundary.
 - BM25 is lexical. Hybrid retrieval fuses lexical and semantic ranks with
   reciprocal-rank fusion (k = 60) and deterministic id tie breaking. Results
   label both scores and both ranks.

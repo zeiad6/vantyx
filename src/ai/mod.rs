@@ -78,8 +78,9 @@ pub use provider::{
 };
 pub use rag::{
     Chunk, ChunkOptions, DEFAULT_MMR_LAMBDA, Document, EvalQuery, EvalReport, IncrementalPlan,
-    IngestOptions, RagIndex, RetrievalHit, ReuseStats, SearchMode, chunk_document,
-    collect_documents, embed_chunks, embed_query, evaluate, parse_eval_queries,
+    IngestOptions, MAX_FILTER_EXTENSION_BYTES, MAX_FILTER_EXTENSIONS, RagIndex, RetrievalHit,
+    ReuseStats, SearchFilter, SearchMode, chunk_document, collect_documents, embed_chunks,
+    embed_query, evaluate, parse_eval_queries,
 };
 pub use retry::{
     DEFAULT_MAX_RETRIES, MAX_RETRIES, RetryPolicy, RetryingProvider, retry_after_from_header,

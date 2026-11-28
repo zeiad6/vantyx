@@ -40,8 +40,9 @@ privilege, and honest documentation of residual risk.
   size/dimension mismatches before search state is rebuilt. Saves use an atomic
   rename and mode 0600 on Unix. Index files contain full chunk text and vectors,
   so they are sensitive local data and are **not encrypted** by this layer.
-- The optional search source-prefix filter only narrows ranked chunks after the
-  index is loaded; it is not a filesystem or authorization boundary.
+- Search filters (included prefix, excluded prefix, and extension allowlist)
+  only narrow ranked chunks after the index is loaded; they are bounded
+  metadata selectors, not a filesystem or authorization boundary.
 - Every retrieval hit carries a source path and line range. No answer is
   generated, so no grounding claim is made; retrieved text is untrusted input.
 - JSON and JSON Schema validation enforce depth, size, duplicate-key, and
