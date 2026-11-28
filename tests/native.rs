@@ -1150,6 +1150,98 @@ fn dynamic_slice_is_rejected_with_e0401() {
 }
 
 #[test]
+fn extend_appends_in_order_matches() {
+    assert_same(
+        "extend-boundaries",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   extend(xs, [1, 2])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [3])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, xs)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   extend(alias, [9])\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\"]\n\
+         \x20   extend(words, [\"b\", \"c\"])\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1]]\n\
+         \x20   extend(nested, [[2], []])\n\
+         \x20   print(nested)\n\
+         \x20   let extra = nested\n\
+         \x20   extend(nested, extra)\n\
+         \x20   print(nested)\n",
+    );
+}
+
+#[test]
+fn extend_evaluation_order_matches() {
+    assert_same(
+        "extend-order",
+        "fn mark(what: Str) -> List[Int]:\n\
+         \x20   print(what)\n\
+         \x20   return [1, 2]\n\
+         \n\
+         fn make() -> List[Int]:\n\
+         \x20   print(\"target\")\n\
+         \x20   return [0]\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = make()\n\
+         \x20   extend(xs, mark(\"source\"))\n\
+         \x20   print(xs)\n",
+    );
+}
+
+#[test]
+fn extend_empty_literal_inference_matches() {
+    assert_same(
+        "extend-empty-literals",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   extend(xs, [1, 2])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [])\n\
+         \x20   print(xs)\n\
+         \x20   extend([], [3, 4])\n\
+         \x20   let ys: List[Str] = [\"a\"]\n\
+         \x20   extend(ys, [])\n\
+         \x20   print(ys)\n",
+    );
+}
+
+#[test]
+fn dynamic_extend_is_rejected_with_e0401() {
+    let cases = [
+        (
+            "extend-any-target-unsupported",
+            "fn main():\n    let xs: Any = [1]\n    extend(xs, [2])\n",
+        ),
+        (
+            "extend-any-source-unsupported",
+            "fn main():\n    let xs: List[Int] = [1]\n    let ys: Any = [2]\n    extend(xs, ys)\n",
+        ),
+        (
+            "extend-empty-literals-unsupported",
+            "fn main():\n    extend([], [])\n",
+        ),
+    ];
+    for (name, source) in cases {
+        let Some(engines) = run_engines(name, source) else {
+            return;
+        };
+        assert_eq!(engines.build.status.code(), Some(1), "{name}");
+        let stderr = String::from_utf8_lossy(&engines.build.stderr);
+        assert!(stderr.contains("error[E0401]"), "{name}: {stderr}");
+        assert!(stderr.contains("Any"), "{name}: {stderr}");
+    }
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",

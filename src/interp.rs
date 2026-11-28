@@ -2296,6 +2296,34 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `insert`", "`List`", other, span)),
                 }
             }
+            "extend" => {
+                self.arity(name, &args, 2, 2, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let Value::List(source) = &args[1] else {
+                            return Err(self.type_error(
+                                " as the second argument for `extend`",
+                                "`List`",
+                                &args[1],
+                                span,
+                            ));
+                        };
+                        // Snapshot the source so `extend(xs, xs)` doubles the
+                        // list and so no RefCell borrow is held across the
+                        // destination mutation.
+                        let incoming: Vec<Value> = source.items.borrow().clone();
+                        let elem_ty = list.elem_ty.borrow().clone();
+                        // Validate every value before mutating: a contract
+                        // failure leaves the destination unchanged.
+                        for value in &incoming {
+                            self.validate(value, &elem_ty, span, " in `extend`")?;
+                        }
+                        list.items.borrow_mut().extend(incoming);
+                        Ok(Value::Unit)
+                    }
+                    other => Err(self.type_error(" in `extend`", "`List`", other, span)),
+                }
+            }
             "pop" => {
                 self.arity(name, &args, 1, 1, span)?;
                 match &args[0] {

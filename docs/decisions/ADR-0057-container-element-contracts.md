@@ -143,3 +143,10 @@ contract. Slicing is read-only with respect to the source: it neither
 strengthens nor weakens the source contract, and the new list enforces the
 inherited contract on later writes. String slicing is unrelated to container
 contracts.
+
+## Update (T-137, 2026-11-28)
+
+`extend(list, values)` validates every source value against the destination's
+element contract before mutating, so a wrong-typed value through a dynamic
+alias raises `R0005` and leaves the destination unchanged. The check does not
+strengthen the contract: the destination keeps the contract it already had.

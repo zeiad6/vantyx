@@ -242,6 +242,11 @@ fn main():
     print(remove_at(xs, {rng.randint(0, n)}))
     print(xs)
     print(slice(xs, {slice_start}, {slice_end}))
+    let extra: List[Int] = [{rng.randint(-5, 9)}, {rng.randint(-5, 9)}]
+    extend(xs, extra)
+    print(xs)
+    extend(xs, xs)
+    print(xs)
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))

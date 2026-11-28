@@ -2213,6 +2213,15 @@ impl<'a> Emitter<'a> {
                     "({{ VantyxList* {list_name} = {list_text}; int64_t {index_name} = {index_text}; {ctype} {value_name} = {value_text}; vantyx_list_insert_raw({list_name}, {index_name}, &{value_name}, {line}, {column}); (vantyx_unit)0; }})"
                 )
             }
+            "extend" => {
+                let list_text = self.expr(&args[0]);
+                let source_text = self.expr(&args[1]);
+                let list_name = self.fresh("list");
+                let source_name = self.fresh("source");
+                format!(
+                    "({{ VantyxList* {list_name} = {list_text}; VantyxList* {source_name} = {source_text}; vantyx_list_extend_raw({list_name}, {source_name}, {line}, {column}); (vantyx_unit)0; }})"
+                )
+            }
             "pop" => {
                 let IrType::List(inner) = &args[0].ty else {
                     unreachable!("IR rejected pop on this type");
@@ -3957,6 +3966,25 @@ static void vantyx_list_remove_at_raw(VantyxList* list, int64_t index, void* out
             base + (index + 1) * list->elem_size,
             (size_t)(list->len - index - 1) * (size_t)list->elem_size);
     list->len--;
+}
+
+/* Append every element of `source` to `list`. The source length is captured
+   before growth, so `extend(xs, xs)` doubles the list. When both arguments are
+   the same list, `vantyx_list_reserve` may reallocate the shared buffer; the
+   destination offset is computed after the reserve and the two ranges are
+   adjacent, so the copy does not overlap. */
+static void vantyx_list_extend_raw(VantyxList* list, VantyxList* source,
+                                   int line, int column) {
+    int64_t count = source->len;
+    if (count <= 0) return;
+    if (count > INT64_MAX - list->len) {
+        vantyx_rt_error("R0004", "list capacity overflow", line, column);
+    }
+    vantyx_list_reserve(list, list->len + count, line, column);
+    memcpy((char*)list->items + list->len * list->elem_size,
+           source->items,
+           (size_t)count * (size_t)list->elem_size);
+    list->len += count;
 }
 
 /* Returns a new list with the elements in reverse order. The input is not

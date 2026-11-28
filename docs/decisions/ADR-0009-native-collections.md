@@ -167,3 +167,23 @@ Adds half-open `slice` for lists and strings:
 - The interpreter returns a new list that keeps the source's element contract;
   native lists carry the same descriptor. `slice` cannot introduce or observe a
   wrong-typed element, so it needs no runtime contract check.
+
+## Update (T-137, 2026-11-28)
+
+Adds bulk append:
+
+- `extend(list, values)` appends every element of `values` in order. The native
+  helper captures `source->len` before growth, checks `count > INT64_MAX -
+  list->len`, reserves through the checked path, and `memcpy`s the snapshotted
+  range. When both arguments are the same list, the reserve may reallocate the
+  shared buffer; the destination offset is computed afterwards and the ranges
+  are adjacent, so the copy is non-overlapping.
+- The interpreter snapshots the source values, validates each against the
+  destination's element contract, and only then appends, so a contract failure
+  leaves the destination unchanged.
+- `extend([], values)` adopts the element type of `values`, and
+  `extend(list, [])` lets the empty literal adopt the destination element type.
+  A bare `extend([], [])` stays `List[Any]` and is rejected with `E0401`.
+- Both engines require the same static element type. Native `Any` targets and
+  sources are rejected with `E0401`; the interpreter dispatches dynamically and
+  raises `R0005` for a non-list argument or a wrong-typed element.

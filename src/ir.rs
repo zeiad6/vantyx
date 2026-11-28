@@ -2590,6 +2590,39 @@ impl<'a> Builder<'a> {
                 self.expect_assignable(&lowered[2].ty, &element_ty, args[2].value.span)?;
                 IrType::Unit
             }
+            "extend" => {
+                if lowered.len() != 2 {
+                    return Err(IrError::internal("`extend` arity was not validated", span));
+                }
+                let IrType::List(inner) = &lowered[0].ty else {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `extend` requires a List, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "run this program with `vantyx run` for dynamic collections",
+                    ));
+                };
+                let expected = IrType::List(inner.clone());
+                match &lowered[1].ty {
+                    IrType::List(source_inner) => {
+                        let found = IrType::List(source_inner.clone());
+                        self.expect_assignable(&found, &expected, args[1].value.span)?;
+                    }
+                    other => {
+                        return Err(IrError::unsupported(
+                            format!(
+                                "native `extend` requires a List as its second argument, found `{}`",
+                                other.name()
+                            ),
+                            args[1].value.span,
+                            "pass a list with the same element type or run with `vantyx run`",
+                        ));
+                    }
+                }
+                IrType::Unit
+            }
             "pop" => {
                 if lowered.len() != 1 {
                     return Err(IrError::internal("`pop` arity was not validated", span));

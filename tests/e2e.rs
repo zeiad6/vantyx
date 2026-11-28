@@ -3305,6 +3305,160 @@ fn slice_out_of_range_reports_the_range() {
 }
 
 #[test]
+fn extend_appends_in_order_and_aliases() {
+    let run = run_file(
+        "extend-boundaries",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   extend(xs, [1, 2])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [3])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, xs)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   extend(alias, [9])\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\"]\n\
+         \x20   extend(words, [\"b\", \"c\"])\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1]]\n\
+         \x20   extend(nested, [[2], []])\n\
+         \x20   print(nested)\n\
+         \x20   let extra = nested\n\
+         \x20   extend(nested, extra)\n\
+         \x20   print(nested)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[1, 2]\n\
+         [1, 2, 3]\n\
+         [1, 2, 3]\n\
+         [1, 2, 3, 1, 2, 3]\n\
+         [1, 2, 3, 1, 2, 3, 9]\n\
+         [\"a\", \"b\", \"c\"]\n\
+         [[1], [2], []]\n\
+         [[1], [2], [], [1], [2], []]\n"
+    );
+}
+
+#[test]
+fn extend_rejects_static_errors() {
+    let run = check_file(
+        "extend-static",
+        "fn main():\n\
+         \x20   extend(1, [2])\n\
+         \x20   extend([1], 2)\n\
+         \x20   let words: List[Str] = [\"a\"]\n\
+         \x20   extend([1], words)\n\
+         \x20   extend([1])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("`extend` expects a List as its first argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("`extend` expects a List as its second argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("for `extend`"), "{}", run.stderr);
+}
+
+#[test]
+fn extend_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "extend-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   extend(alias, echo([2, 3]))\n\
+         \x20   print(xs)\n\
+         \x20   let source: Any = [4]\n\
+         \x20   extend(xs, source)\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[1, 2, 3]\n[1, 2, 3, 4]\n");
+
+    let bad_value = run_file(
+        "extend-dynamic-bad-value",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   extend(alias, echo([\"x\"]))\n",
+    );
+    assert_eq!(bad_value.code, 2, "stderr: {}", bad_value.stderr);
+    assert!(
+        bad_value.stderr.contains("error[R0005]"),
+        "{}",
+        bad_value.stderr
+    );
+    assert!(
+        bad_value.stderr.contains(" in `extend`"),
+        "{}",
+        bad_value.stderr
+    );
+
+    let bad_source = run_file(
+        "extend-dynamic-bad-source",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   extend(alias, echo(1))\n",
+    );
+    assert_eq!(bad_source.code, 2, "stderr: {}", bad_source.stderr);
+    assert!(
+        bad_source.stderr.contains("error[R0005]"),
+        "{}",
+        bad_source.stderr
+    );
+    assert!(
+        bad_source
+            .stderr
+            .contains("as the second argument for `extend`"),
+        "{}",
+        bad_source.stderr
+    );
+
+    let bad_target = run_file(
+        "extend-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   extend(bad, [2])\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `extend`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

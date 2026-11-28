@@ -20,6 +20,7 @@ pub const BUILTINS: &[&str] = &[
     "range",
     "push",
     "insert",
+    "extend",
     "pop",
     "remove_at",
     "slice",
@@ -2913,6 +2914,61 @@ impl<'a> Checker<'a> {
                 let value_ty = arg_ty(self, 2, element_ty.as_ref());
                 if let Some(element_ty) = &element_ty {
                     self.expect(&value_ty, element_ty, args[2].span, " for `insert`");
+                }
+                Type::Unit
+            }
+            "extend" => {
+                if !arity(self, 2, 2) {
+                    return Type::Unit;
+                }
+                // `extend([], values)` adopts the element type of `values`,
+                // mirroring `push`'s empty-list rule.
+                if matches!(&args[0].value.kind, ExprKind::List(elements) if elements.is_empty()) {
+                    let values_ty = arg_ty(self, 1, None);
+                    let expected = match &values_ty {
+                        Type::List(inner) => Type::List(inner.clone()),
+                        _ => Type::List(Box::new(Type::Any)),
+                    };
+                    arg_ty(self, 0, Some(&expected));
+                    if !matches!(values_ty, Type::List(_) | Type::Any) {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0301",
+                            format!(
+                                "`extend` expects a List as its second argument, found `{values_ty}`"
+                            ),
+                            args[1].span,
+                        ));
+                    }
+                    return Type::Unit;
+                }
+                let list_ty = arg_ty(self, 0, None);
+                let expected_source = match &list_ty {
+                    Type::List(inner) => Some(Type::List(inner.clone())),
+                    _ => None,
+                };
+                let source_ty = arg_ty(self, 1, expected_source.as_ref());
+                if !matches!(&list_ty, Type::List(_) | Type::Any) {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0301",
+                        format!("`extend` expects a List as its first argument, found `{list_ty}`"),
+                        args[0].span,
+                    ));
+                }
+                match &source_ty {
+                    Type::List(_) | Type::Any => {}
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0301",
+                            format!(
+                                "`extend` expects a List as its second argument, found `{other}`"
+                            ),
+                            args[1].span,
+                        ));
+                    }
+                }
+                if let (Type::List(_), Type::List(_)) = (&list_ty, &source_ty) {
+                    let expected = expected_source.expect("list target has a list type");
+                    self.expect(&source_ty, &expected, args[1].span, " for `extend`");
                 }
                 Type::Unit
             }
