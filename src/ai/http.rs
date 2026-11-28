@@ -731,6 +731,7 @@ impl HttpTransport {
             .ok_or_else(|| AiError::new(AI_E_CONNECT, "cannot read curl stdout"))?;
         let stream_result = (|| {
             let mut header_bytes = Vec::new();
+            let mut header_bytes_total = 0usize;
             let mut started = false;
             let mut received = 0_usize;
             loop {
@@ -750,12 +751,8 @@ impl HttpTransport {
                         ));
                     }
                     if let Some((rest, status, response_headers)) =
-                        parse_response_head(&header_bytes)?
+                        take_final_response_head(&mut header_bytes, &mut header_bytes_total)?
                     {
-                        if (100..200).contains(&status) {
-                            header_bytes = rest;
-                            continue;
-                        }
                         (handlers.on_start)(status, &response_headers)?;
                         started = true;
                         emit_body(
@@ -1029,6 +1026,7 @@ fn parse_response_head(data: &[u8]) -> Result<Option<ResponseHead>, AiError> {
     let status = parts
         .next()
         .and_then(|code| code.parse::<u16>().ok())
+        .filter(|status| (100..=999).contains(status))
         .ok_or_else(|| AiError::new(AI_E_PROVIDER, "invalid HTTP status code"))?;
     let mut headers = Vec::new();
     for line in lines {
@@ -1054,6 +1052,33 @@ fn is_connect_tunnel(block: &[u8]) -> bool {
         .is_ok_and(|line| line.to_ascii_lowercase().contains("connection established"))
 }
 
+/// Consumes complete interim 1xx and proxy CONNECT header blocks from
+/// `buffer` and returns the final response head once it is complete. Every
+/// consumed header byte, including skipped blocks, counts toward
+/// `header_bytes` so a stream of interim responses cannot bypass the cap.
+fn take_final_response_head(
+    buffer: &mut Vec<u8>,
+    header_bytes: &mut usize,
+) -> Result<Option<ResponseHead>, AiError> {
+    loop {
+        let Some((rest, status, headers)) = parse_response_head(buffer)? else {
+            return Ok(None);
+        };
+        *header_bytes = header_bytes.saturating_add(buffer.len() - rest.len());
+        if *header_bytes > MAX_HEADER_BYTES {
+            return Err(AiError::new(
+                AI_E_RESPONSE_TOO_LARGE,
+                format!("response headers exceed the {MAX_HEADER_BYTES} byte limit"),
+            ));
+        }
+        if (100..200).contains(&status) || (status == 200 && is_connect_tunnel(buffer)) {
+            *buffer = rest;
+            continue;
+        }
+        return Ok(Some((rest, status, headers)));
+    }
+}
+
 /// Parses the output of `curl --include` after the trailing `--write-out`
 /// status has been removed. The response starts with one or more HTTP header
 /// blocks; interim 1xx responses are skipped.
@@ -1063,29 +1088,8 @@ fn parse_curl_response(
 ) -> Result<ParsedCurlResponse, AiError> {
     let mut remaining = response.to_vec();
     let mut header_bytes = 0usize;
-    let (status, headers, body) = loop {
-        let (rest, status, headers) = parse_response_head(&remaining)?.ok_or_else(|| {
-            AiError::new(AI_E_PROVIDER, "curl response did not include HTTP headers")
-        })?;
-        header_bytes = header_bytes.saturating_add(remaining.len().saturating_sub(rest.len()));
-        if header_bytes > MAX_HEADER_BYTES {
-            return Err(AiError::new(
-                AI_E_RESPONSE_TOO_LARGE,
-                format!("response headers exceed the {MAX_HEADER_BYTES} byte limit"),
-            ));
-        }
-        if (100..200).contains(&status) {
-            remaining = rest;
-            continue;
-        }
-        // A proxy CONNECT tunnel is reported by curl as an extra `200
-        // Connection established` header block before the origin response.
-        if status == 200 && is_connect_tunnel(&remaining) {
-            remaining = rest;
-            continue;
-        }
-        break (status, headers, rest);
-    };
+    let (body, status, headers) = take_final_response_head(&mut remaining, &mut header_bytes)?
+        .ok_or_else(|| AiError::new(AI_E_PROVIDER, "curl response did not include HTTP headers"))?;
     if body.len() > max_response_bytes {
         return Err(AiError::new(
             AI_E_RESPONSE_TOO_LARGE,
@@ -1099,8 +1103,16 @@ fn parse_curl_response(
 
 fn read_headers(stream: &mut TcpStream, deadline: Instant) -> Result<ResponseHead, AiError> {
     let mut data = Vec::new();
+    let mut header_bytes = 0usize;
     loop {
         if let Some(head) = parse_response_head(&data)? {
+            header_bytes = header_bytes.saturating_add(data.len() - head.0.len());
+            if header_bytes > MAX_HEADER_BYTES {
+                return Err(AiError::new(
+                    AI_E_RESPONSE_TOO_LARGE,
+                    format!("response headers exceed the {MAX_HEADER_BYTES} byte limit"),
+                ));
+            }
             if (100..200).contains(&head.1) {
                 data = head.0;
                 continue;
@@ -1820,6 +1832,58 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name.eq_ignore_ascii_case("retry-after") && value == "3")
         );
+    }
+
+    #[test]
+    fn take_final_response_head_consumes_interim_blocks_without_more_input() {
+        let mut buffer =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+        let mut consumed = 0;
+        let (rest, status, headers) = take_final_response_head(&mut buffer, &mut consumed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 200);
+        assert!(rest.is_empty());
+        assert_eq!(headers.len(), 1);
+        assert!(consumed > 0);
+    }
+
+    #[test]
+    fn take_final_response_head_skips_a_proxy_connect_preamble() {
+        let mut buffer = b"HTTP/1.1 200 Connection established\r\nProxy-Agent: test\r\n\r\nHTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\r\n{}".to_vec();
+        let mut consumed = 0;
+        let (rest, status, headers) = take_final_response_head(&mut buffer, &mut consumed)
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 401);
+        assert_eq!(rest, b"{}");
+        assert!(
+            headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        );
+    }
+
+    #[test]
+    fn take_final_response_head_caps_skipped_interim_bytes() {
+        let mut buffer = Vec::new();
+        for _ in 0..3_000 {
+            buffer.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n\r\n");
+        }
+        let mut consumed = 0;
+        let error = take_final_response_head(&mut buffer, &mut consumed).unwrap_err();
+        assert_eq!(error.code, AI_E_RESPONSE_TOO_LARGE);
+    }
+
+    #[test]
+    fn rejects_complete_response_headers_above_the_limit() {
+        let filler = "x".repeat(MAX_HEADER_BYTES);
+        let response = format!("HTTP/1.1 200 OK\r\nX-Fill: {filler}\r\nContent-Length: 0\r\n\r\n");
+        let (url, handle) = serve_once(response.into_bytes());
+        let transport = HttpTransport::new(NetworkPolicy::local_only());
+        let error = transport.request("GET", &url, &[], None).unwrap_err();
+        assert_eq!(error.code, AI_E_RESPONSE_TOO_LARGE);
+        handle.join().unwrap();
     }
 
     #[test]
