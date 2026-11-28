@@ -2861,6 +2861,240 @@ fn text_index_of_dynamic_arguments_fail_at_runtime() {
 }
 
 #[test]
+fn list_insert_and_remove_at_boundaries() {
+    let run = run_file(
+        "list-insert-remove-at",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   insert(xs, 0, 1)\n\
+         \x20   print(xs)\n\
+         \x20   insert(xs, 0, 0)\n\
+         \x20   print(xs)\n\
+         \x20   insert(xs, 2, 2)\n\
+         \x20   print(xs)\n\
+         \x20   insert(xs, 3, 3)\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 0))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 2))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 1))\n\
+         \x20   print(xs)\n\
+         \x20   let ys: List[Str] = [\"b\", \"d\"]\n\
+         \x20   insert(ys, 1, \"c\")\n\
+         \x20   insert(ys, 0, \"a\")\n\
+         \x20   insert(ys, 4, \"e\")\n\
+         \x20   print(ys)\n\
+         \x20   print(remove_at(ys, 4))\n\
+         \x20   print(ys)\n\
+         \x20   let nested: List[List[Int]] = [[1], [3]]\n\
+         \x20   insert(nested, 1, [2])\n\
+         \x20   print(nested)\n\
+         \x20   print(remove_at(nested, 1))\n\
+         \x20   print(nested)\n\
+         \x20   let alias = xs\n\
+         \x20   insert(alias, 0, 9)\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(alias, 0))\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[1]\n\
+         [0, 1]\n\
+         [0, 1, 2]\n\
+         [0, 1, 2, 3]\n\
+         0\n\
+         [1, 2, 3]\n\
+         3\n\
+         [1, 2]\n\
+         2\n\
+         [1]\n\
+         [\"a\", \"b\", \"c\", \"d\", \"e\"]\n\
+         e\n\
+         [\"a\", \"b\", \"c\", \"d\"]\n\
+         [[1], [2], [3]]\n\
+         [2]\n\
+         [[1], [3]]\n\
+         [9, 1]\n\
+         9\n\
+         [1]\n"
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_reject_static_errors() {
+    let run = check_file(
+        "list-insert-remove-at-static",
+        "fn main():\n\
+         \x20   insert(1, 0, 2)\n\
+         \x20   insert([1], \"0\", 2)\n\
+         \x20   insert([1], 0, \"x\")\n\
+         \x20   insert([1], 0)\n\
+         \x20   remove_at(1, 0)\n\
+         \x20   remove_at([1], \"0\")\n\
+         \x20   remove_at([1])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`insert` expects a List"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the index for `insert`"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("for `insert`"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`remove_at` expects a List"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the index for `remove_at`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_dynamic_values_fail_at_runtime() {
+    let ok = run_file(
+        "list-insert-remove-at-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(insert(alias, 1, echo(3)))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(echo(xs), echo(1)))\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "()\n[1, 3, 2]\n3\n[1, 2]\n");
+
+    let bad_value = run_file(
+        "list-insert-remove-at-bad-value",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   insert(alias, 1, echo(\"x\"))\n",
+    );
+    assert_eq!(bad_value.code, 2, "stderr: {}", bad_value.stderr);
+    assert!(
+        bad_value.stderr.contains("error[R0005]"),
+        "{}",
+        bad_value.stderr
+    );
+    assert!(
+        bad_value.stderr.contains(" in `insert`"),
+        "{}",
+        bad_value.stderr
+    );
+
+    let bad_index = run_file(
+        "list-insert-remove-at-bad-index",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(remove_at(alias, echo(\"0\")))\n",
+    );
+    assert_eq!(bad_index.code, 2, "stderr: {}", bad_index.stderr);
+    assert!(
+        bad_index.stderr.contains("error[R0005]"),
+        "{}",
+        bad_index.stderr
+    );
+    assert!(
+        bad_index.stderr.contains("as the index for `remove_at`"),
+        "{}",
+        bad_index.stderr
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_out_of_range() {
+    let insert = run_file(
+        "list-insert-out-of-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   insert(xs, 2, 3)\n",
+    );
+    assert_eq!(insert.code, 2, "stderr: {}", insert.stderr);
+    assert!(insert.stderr.contains("error[R0003]"), "{}", insert.stderr);
+    assert!(
+        insert
+            .stderr
+            .contains("index 2 is out of bounds for a list of length 1"),
+        "{}",
+        insert.stderr
+    );
+
+    let insert_negative = run_file(
+        "list-insert-negative",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   insert(xs, -1, 0)\n",
+    );
+    assert_eq!(
+        insert_negative.code, 2,
+        "stderr: {}",
+        insert_negative.stderr
+    );
+    assert!(
+        insert_negative
+            .stderr
+            .contains("index -1 is out of bounds for a list of length 1"),
+        "{}",
+        insert_negative.stderr
+    );
+
+    let remove = run_file(
+        "list-remove-at-out-of-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   print(remove_at(xs, 1))\n",
+    );
+    assert_eq!(remove.code, 2, "stderr: {}", remove.stderr);
+    assert!(remove.stderr.contains("error[R0003]"), "{}", remove.stderr);
+    assert!(
+        remove
+            .stderr
+            .contains("index 1 is out of bounds for a list of length 1"),
+        "{}",
+        remove.stderr
+    );
+
+    let remove_empty = run_file(
+        "list-remove-at-empty",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   print(remove_at(xs, 0))\n",
+    );
+    assert_eq!(remove_empty.code, 2, "stderr: {}", remove_empty.stderr);
+    assert!(
+        remove_empty
+            .stderr
+            .contains("index 0 is out of bounds for a list of length 0"),
+        "{}",
+        remove_empty.stderr
+    );
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

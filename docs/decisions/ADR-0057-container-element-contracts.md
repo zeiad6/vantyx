@@ -69,8 +69,8 @@ key contract and a value contract. A contract is a `Type`:
   with a visited set keyed by container identity and expected type, and the
   existing `MAX_VALUE_DEPTH`, so cyclic values terminate without skipping a
   different expected type.
-- `push`, list index assignment, and map key/value assignment validate the
-  written value against the contract before mutating. A mismatch is `R0005`
+- `push`, `insert`, list index assignment, and map key/value assignment validate
+  the written value against the contract before mutating. A mismatch is `R0005`
   with the operation named in the message.
 - `range`, `split`, `keys`, `values`, `sorted`, `reverse`, `list_dir`, and
   `glob` construct results with the element type their checker signature

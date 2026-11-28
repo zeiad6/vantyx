@@ -2198,6 +2198,21 @@ impl<'a> Emitter<'a> {
                     "({{ VantyxList* {list_name} = {list_text}; {ctype} {value_name} = {value_text}; vantyx_list_push_raw({list_name}, &{value_name}, {line}, {column}); (vantyx_unit)0; }})"
                 )
             }
+            "insert" => {
+                let IrType::List(inner) = &args[0].ty else {
+                    unreachable!("IR rejected insert on this type");
+                };
+                let list_text = self.expr(&args[0]);
+                let index_text = self.expr(&args[1]);
+                let value_text = self.expr(&args[2]);
+                let list_name = self.fresh("list");
+                let index_name = self.fresh("index");
+                let value_name = self.fresh("value");
+                let ctype = self.ctype(inner);
+                format!(
+                    "({{ VantyxList* {list_name} = {list_text}; int64_t {index_name} = {index_text}; {ctype} {value_name} = {value_text}; vantyx_list_insert_raw({list_name}, {index_name}, &{value_name}, {line}, {column}); (vantyx_unit)0; }})"
+                )
+            }
             "pop" => {
                 let IrType::List(inner) = &args[0].ty else {
                     unreachable!("IR rejected pop on this type");
@@ -2208,6 +2223,20 @@ impl<'a> Emitter<'a> {
                 let ctype = self.ctype(inner);
                 format!(
                     "({{ VantyxList* {list_name} = {list_text}; {ctype} {out_name}; vantyx_list_pop_raw({list_name}, &{out_name}, {line}, {column}); {out_name}; }})"
+                )
+            }
+            "remove_at" => {
+                let IrType::List(inner) = &args[0].ty else {
+                    unreachable!("IR rejected remove_at on this type");
+                };
+                let list_text = self.expr(&args[0]);
+                let index_text = self.expr(&args[1]);
+                let list_name = self.fresh("list");
+                let index_name = self.fresh("index");
+                let out_name = self.fresh("removed");
+                let ctype = self.ctype(inner);
+                format!(
+                    "({{ VantyxList* {list_name} = {list_text}; int64_t {index_name} = {index_text}; {ctype} {out_name}; vantyx_list_remove_at_raw({list_name}, {index_name}, &{out_name}, {line}, {column}); {out_name}; }})"
                 )
             }
             "contains" => match &args[0].ty {
@@ -3873,6 +3902,44 @@ static void vantyx_list_pop_raw(VantyxList* list, void* out, int line, int colum
     if (list->len == 0) vantyx_rt_error("R0003", "`pop` on an empty list", line, column);
     list->len--;
     memcpy(out, (char*)list->items + list->len * list->elem_size, (size_t)list->elem_size);
+}
+
+/* Insert before `index`; `index == len` appends. The value is a caller-local
+   copy, so growing the list cannot invalidate it. */
+static void vantyx_list_insert_raw(VantyxList* list, int64_t index, const void* value,
+                                   int line, int column) {
+    if (index < 0 || index > list->len) {
+        char message[192];
+        snprintf(message, sizeof message,
+                 "index %" PRId64 " is out of bounds for a list of length %" PRId64,
+                 index, list->len);
+        vantyx_rt_error("R0003", message, line, column);
+    }
+    vantyx_list_reserve(list, list->len + 1, line, column);
+    char* base = (char*)list->items;
+    memmove(base + (index + 1) * list->elem_size,
+            base + index * list->elem_size,
+            (size_t)(list->len - index) * (size_t)list->elem_size);
+    memcpy(base + index * list->elem_size, value, (size_t)list->elem_size);
+    list->len++;
+}
+
+/* Remove the element at `index`, copying it to `out` before compacting. */
+static void vantyx_list_remove_at_raw(VantyxList* list, int64_t index, void* out,
+                                      int line, int column) {
+    if (index < 0 || index >= list->len) {
+        char message[192];
+        snprintf(message, sizeof message,
+                 "index %" PRId64 " is out of bounds for a list of length %" PRId64,
+                 index, list->len);
+        vantyx_rt_error("R0003", message, line, column);
+    }
+    char* base = (char*)list->items;
+    memcpy(out, base + index * list->elem_size, (size_t)list->elem_size);
+    memmove(base + index * list->elem_size,
+            base + (index + 1) * list->elem_size,
+            (size_t)(list->len - index - 1) * (size_t)list->elem_size);
+    list->len--;
 }
 
 /* Returns a new list with the elements in reverse order. The input is not

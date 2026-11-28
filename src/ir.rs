@@ -2562,6 +2562,34 @@ impl<'a> Builder<'a> {
                 self.expect_assignable(&lowered[1].ty, &element_ty, args[1].value.span)?;
                 IrType::Unit
             }
+            "insert" => {
+                if lowered.len() != 3 {
+                    return Err(IrError::internal("`insert` arity was not validated", span));
+                }
+                let IrType::List(inner) = &lowered[0].ty else {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `insert` requires a List, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "run this program with `vantyx run` for dynamic collections",
+                    ));
+                };
+                let element_ty = (**inner).clone();
+                if lowered[1].ty != IrType::Int {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `insert` requires an Int index, found `{}`",
+                            lowered[1].ty.name()
+                        ),
+                        span,
+                        "annotate the index as Int or run with `vantyx run`",
+                    ));
+                }
+                self.expect_assignable(&lowered[2].ty, &element_ty, args[2].value.span)?;
+                IrType::Unit
+            }
             "pop" => {
                 if lowered.len() != 1 {
                     return Err(IrError::internal("`pop` arity was not validated", span));
@@ -2576,6 +2604,35 @@ impl<'a> Builder<'a> {
                         "run this program with `vantyx run` for dynamic collections",
                     ));
                 };
+                (**inner).clone()
+            }
+            "remove_at" => {
+                if lowered.len() != 2 {
+                    return Err(IrError::internal(
+                        "`remove_at` arity was not validated",
+                        span,
+                    ));
+                }
+                let IrType::List(inner) = &lowered[0].ty else {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `remove_at` requires a List, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "run this program with `vantyx run` for dynamic collections",
+                    ));
+                };
+                if lowered[1].ty != IrType::Int {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `remove_at` requires an Int index, found `{}`",
+                            lowered[1].ty.name()
+                        ),
+                        span,
+                        "annotate the index as Int or run with `vantyx run`",
+                    ));
+                }
                 (**inner).clone()
             }
             "contains" => {

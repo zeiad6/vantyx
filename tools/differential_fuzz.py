@@ -235,6 +235,10 @@ fn main():
     print(contains(xs, {values[0]}))
     print(pop(xs))
     print(xs)
+    insert(xs, {rng.randint(0, n)}, {rng.randint(-5, 9)})
+    print(xs)
+    print(remove_at(xs, {rng.randint(0, n)}))
+    print(xs)
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))

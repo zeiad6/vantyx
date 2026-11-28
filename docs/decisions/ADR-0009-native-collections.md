@@ -128,3 +128,23 @@ Revisit this decision when any of the following becomes a goal:
   tracking), so the "depth-limited" equality note above is historical.
 - A native call-depth guard (`R0012`, limit 256) now exists.
 - `List[Any]` remains rejected with `E0401`.
+
+## Update (T-135, 2026-11-28)
+
+Adds positional list mutation without changing the representation:
+
+- `insert(list, index, value)` inserts before `index`; `index == len` appends.
+  The native helper calls `vantyx_list_reserve`, shifts the tail with
+  `memmove`, and copies the caller-local value, so a reallocation cannot
+  invalidate the inserted value.
+- `remove_at(list, index)` copies the element to the caller's output slot
+  before compacting the tail with `memmove`.
+- Both check `0 <= index <= len` (insert) or `0 <= index < len` (remove_at)
+  and report `R0003` with the same "index N is out of bounds for a list of
+  length M" wording as indexing. A direct empty list literal passed to
+  `insert` takes its element type from the value, as `push` does.
+- The interpreter checks the list's element contract before inserting, so a
+  wrong-typed value through an `Any` alias raises `R0005`; `remove_at` cannot
+  add a wrong-typed element. Native `List[Any]` remains rejected with `E0401`.
+- Both operations preserve aliasing and element order, do not shrink capacity,
+  and leak removed elements like every other v0.1 native value.

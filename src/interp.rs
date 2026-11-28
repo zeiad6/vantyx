@@ -2261,6 +2261,41 @@ impl<'a> Interpreter<'a> {
                     other => Err(self.type_error(" in `push`", "`List`", other, span)),
                 }
             }
+            "insert" => {
+                self.arity(name, &args, 3, 3, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let index = match &args[1] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the index for `insert`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let len = list.items.borrow().len() as i64;
+                        if index < 0 || index > len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {index} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        let elem_ty = list.elem_ty.borrow().clone();
+                        self.validate(&args[2], &elem_ty, span, " in `insert`")?;
+                        list.items
+                            .borrow_mut()
+                            .insert(index as usize, args[2].clone());
+                        Ok(Value::Unit)
+                    }
+                    other => Err(self.type_error(" in `insert`", "`List`", other, span)),
+                }
+            }
             "pop" => {
                 self.arity(name, &args, 1, 1, span)?;
                 match &args[0] {
@@ -2270,6 +2305,36 @@ impl<'a> Interpreter<'a> {
                         .pop()
                         .ok_or_else(|| self.rt("R0003", "`pop` on an empty list", span)),
                     other => Err(self.type_error(" in `pop`", "`List`", other, span)),
+                }
+            }
+            "remove_at" => {
+                self.arity(name, &args, 2, 2, span)?;
+                match &args[0] {
+                    Value::List(list) => {
+                        let index = match &args[1] {
+                            Value::Int(index) => *index,
+                            other => {
+                                return Err(self.type_error(
+                                    " as the index for `remove_at`",
+                                    "`Int`",
+                                    other,
+                                    span,
+                                ));
+                            }
+                        };
+                        let len = list.items.borrow().len() as i64;
+                        if index < 0 || index >= len {
+                            return Err(self.rt(
+                                "R0003",
+                                format!(
+                                    "index {index} is out of bounds for a list of length {len}"
+                                ),
+                                span,
+                            ));
+                        }
+                        Ok(list.items.borrow_mut().remove(index as usize))
+                    }
+                    other => Err(self.type_error(" in `remove_at`", "`List`", other, span)),
                 }
             }
             "contains" => {

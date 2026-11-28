@@ -48,8 +48,8 @@ For the supported subset:
 - Generated C uses libc/libm only.
 - CI runs the native differential suite with generated programs compiled under AddressSanitizer and UndefinedBehaviorSanitizer (`tools/clang-sanitize.sh`); leak detection is disabled because native allocations are intentionally leaked in v0.1.
 - Native calls are limited to depth 256 (`R0012`); the diagnostic names the failing call site in both engines, including across modules (T-104).
-- List and string indexes are bounds-checked; missing map keys raise `R0008`.
-- List and map growth checks overflow and `SIZE_MAX` before allocating (`R0004`).
+- List and string indexes and positional list mutation (`insert`, `remove_at`) are bounds-checked; missing map keys raise `R0008`.
+- List and map growth checks overflow and `SIZE_MAX` before allocating (`R0004`). `insert` grows through the same checked reserve path and shifts elements with `memmove`; `remove_at` copies the removed element before compacting.
 - Structural equality is cycle-safe and matches the interpreter's coinductive semantics.
 
 Known native limits:

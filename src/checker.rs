@@ -19,7 +19,9 @@ pub const BUILTINS: &[&str] = &[
     "len",
     "range",
     "push",
+    "insert",
     "pop",
+    "remove_at",
     "contains",
     "remove",
     "sorted",
@@ -2866,6 +2868,53 @@ impl<'a> Checker<'a> {
                 }
                 Type::Unit
             }
+            "insert" => {
+                if !arity(self, 3, 3) {
+                    return Type::Unit;
+                }
+                // As with `push`, a direct empty list literal can take its
+                // element type from the inserted value.
+                if matches!(&args[0].value.kind, ExprKind::List(elements) if elements.is_empty()) {
+                    let value_ty = arg_ty(self, 2, None);
+                    let expected = Type::List(Box::new(value_ty));
+                    arg_ty(self, 0, Some(&expected));
+                    let index_ty = arg_ty(self, 1, Some(&Type::Int));
+                    self.expect(
+                        &index_ty,
+                        &Type::Int,
+                        args[1].span,
+                        " as the index for `insert`",
+                    );
+                    return Type::Unit;
+                }
+                let list_ty = arg_ty(self, 0, None);
+                let element_ty = match &list_ty {
+                    Type::List(inner) => Some((**inner).clone()),
+                    Type::Any => None,
+                    _ => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0301",
+                            format!(
+                                "`insert` expects a List as its first argument, found `{list_ty}`"
+                            ),
+                            args[0].span,
+                        ));
+                        None
+                    }
+                };
+                let index_ty = arg_ty(self, 1, Some(&Type::Int));
+                self.expect(
+                    &index_ty,
+                    &Type::Int,
+                    args[1].span,
+                    " as the index for `insert`",
+                );
+                let value_ty = arg_ty(self, 2, element_ty.as_ref());
+                if let Some(element_ty) = &element_ty {
+                    self.expect(&value_ty, element_ty, args[2].span, " for `insert`");
+                }
+                Type::Unit
+            }
             "pop" => {
                 if !arity(self, 1, 1) {
                     return Type::Any;
@@ -2878,6 +2927,31 @@ impl<'a> Checker<'a> {
                         self.diagnostics.push(Diagnostic::error(
                             "E0301",
                             format!("`pop` expects a List, found `{other}`"),
+                            args[0].span,
+                        ));
+                        Type::Any
+                    }
+                }
+            }
+            "remove_at" => {
+                if !arity(self, 2, 2) {
+                    return Type::Any;
+                }
+                let list_ty = arg_ty(self, 0, None);
+                let index_ty = arg_ty(self, 1, Some(&Type::Int));
+                self.expect(
+                    &index_ty,
+                    &Type::Int,
+                    args[1].span,
+                    " as the index for `remove_at`",
+                );
+                match list_ty {
+                    Type::List(inner) => *inner,
+                    Type::Any => Type::Any,
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0301",
+                            format!("`remove_at` expects a List, found `{other}`"),
                             args[0].span,
                         ));
                         Type::Any

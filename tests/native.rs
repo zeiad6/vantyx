@@ -1018,6 +1018,53 @@ fn list_builtins_match() {
 }
 
 #[test]
+fn list_insert_and_remove_at_boundaries_match() {
+    assert_same(
+        "list-insert-remove-at",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   insert(xs, 0, 1)\n\
+         \x20   insert(xs, 0, 0)\n\
+         \x20   insert(xs, 2, 2)\n\
+         \x20   insert(xs, 3, 3)\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 0))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 2))\n\
+         \x20   print(xs)\n\
+         \x20   let ys: List[Str] = [\"b\", \"d\"]\n\
+         \x20   insert(ys, 1, \"c\")\n\
+         \x20   insert(ys, 0, \"a\")\n\
+         \x20   insert(ys, 4, \"e\")\n\
+         \x20   print(ys)\n\
+         \x20   print(remove_at(ys, 4))\n\
+         \x20   print(ys)\n\
+         \x20   let nested: List[List[Int]] = [[1], [3]]\n\
+         \x20   insert(nested, 1, [2])\n\
+         \x20   print(nested)\n\
+         \x20   print(remove_at(nested, 1))\n\
+         \x20   print(nested)\n",
+    );
+}
+
+#[test]
+fn list_positional_mutation_evaluation_order_matches() {
+    assert_same(
+        "list-positional-order",
+        "fn mark(what: Str, n: Int) -> Int:\n\
+         \x20   print(what)\n\
+         \x20   return n\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   insert(xs, mark(\"index\", 1), mark(\"value\", 9))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, mark(\"remove-index\", 0)))\n\
+         \x20   print(xs)\n",
+    );
+}
+
+#[test]
 fn join_accepts_empty_list_literals() {
     assert_same(
         "join-empty",
@@ -1400,6 +1447,18 @@ fn pop_empty_list_exits_two() {
 }
 
 #[test]
+fn list_positional_mutation_out_of_range_headlines_match() {
+    assert_error_headlines_match(
+        "list-insert-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1]\n    insert(xs, 2, 3)\n",
+    );
+    assert_error_headlines_match(
+        "list-remove-at-out-of-range",
+        "fn main():\n    let xs: List[Int] = [1]\n    print(remove_at(xs, 1))\n",
+    );
+}
+
+#[test]
 fn untyped_empty_list_is_rejected_with_e0401() {
     let Some(engines) = run_engines(
         "empty-list-unsupported",
@@ -1418,6 +1477,34 @@ fn list_of_any_is_rejected_with_e0401() {
     let Some(engines) = run_engines(
         "list-any-unsupported",
         "fn main():\n    let xs: List[Any] = [1, \"two\"]\n    print(xs)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn dynamic_insert_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "insert-any-unsupported",
+        "fn main():\n    let xs: Any = [1]\n    insert(xs, 0, 2)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
+fn dynamic_remove_at_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "remove-at-any-unsupported",
+        "fn main():\n    let xs: Any = [1]\n    print(remove_at(xs, 0))\n",
     ) else {
         return;
     };
