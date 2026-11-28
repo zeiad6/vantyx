@@ -69,6 +69,15 @@ impl Budget {
         self
     }
 
+    /// Seeds counters from a resumed agent checkpoint. Limits are unchanged and
+    /// the wall-clock window restarts at the resume point.
+    pub fn with_usage(mut self, used_tokens: u64, steps: u32, tool_calls: u32) -> Self {
+        self.used_tokens = used_tokens;
+        self.steps = steps;
+        self.tool_calls = tool_calls;
+        self
+    }
+
     pub fn check_time(&self) -> Result<(), AiError> {
         if let Some(limit) = self.max_wall_time
             && self.started.elapsed() >= limit
@@ -203,5 +212,18 @@ mod tests {
     fn enforces_wall_time() {
         let budget = Budget::new(None, 1, 1, Some(Duration::ZERO));
         assert_eq!(budget.check_time().unwrap_err().code, AI_E_BUDGET);
+    }
+
+    #[test]
+    fn resumes_with_seeded_counters() {
+        let mut budget = Budget::new(None, 2, 2, None).with_usage(7, 1, 1);
+        assert_eq!(budget.used_tokens(), 7);
+        assert_eq!(budget.steps(), 1);
+        assert_eq!(budget.tool_calls(), 1);
+        budget.begin_step().unwrap();
+        assert_eq!(
+            budget.begin_step().unwrap_err().code,
+            super::super::provider::AI_E_STEPS
+        );
     }
 }

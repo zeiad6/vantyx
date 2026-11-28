@@ -1,12 +1,21 @@
 # AI Roadmap
 
 Status: AI-0 and AI-1 complete; AI-2 compatible adapters implemented and the
-cloud path verified live on 2026-11-24, with bounded provider retries and
-metadata-only agent traces added on 2026-11-28; local-model evidence remains
-blocked; AI-3 structured extraction
-and streamed text chat complete (streaming tool calls and cancellation open;
-cloud live evidence recorded); AI-4 host-side embeddings, retrieval, citations,
-evaluation, and MMR diversity reranking complete
+cloud path verified live on 2026-11-24, with bounded provider retries,
+metadata-only agent traces, and checkpoint persistence/resume added on
+2026-11-28; local-model evidence remains
+blocked; AI-3 structured extraction, streamed text chat, cancellable streams,
+and bounded streamed tool-call assembly complete, with opt-in streamed agent
+turns (an interactive CLI cancellation keybinding is open; cloud live evidence
+recorded); AI-4 host-side embeddings, retrieval, citations,
+evaluation, MMR diversity reranking, structured source/extension filtering,
+opt-in exact-text result deduplication, and grounded answers with verified
+citation targets and exact quotes complete; AI-6 request-side multimodal
+validation, media limits, and capability rejection are implemented offline (no
+live multimodal backend is verified); an explicit manifest-driven model cache
+with SHA-256/size verification, format inspection, offline verification, and
+validated removal is implemented (no model has been downloaded from the public
+internet or executed)
 Date: 2026-11-28
 Related: `AI_ARCHITECTURE.md`, `AI_RESEARCH.md`, `AI_SECURITY.md`,
 `RESEARCH/HISTORICAL_REQUIREMENTS_AUDIT.md`
@@ -114,10 +123,16 @@ run end-to-end; security tests cover denied capabilities and redaction.
       overwrites, holds the dataset in memory under a 64 MiB input cap and a
       1,000,000-record cap, and reports input/output provenance. A PRNG shuffle
       and external-memory sorting remain future work.
-- [ ] `vantyx ai pull` and `remove` with integrity and license display;
-      downloads remain out of scope until checksums and provenance exist.
-      `inspect` now provides the offline provenance primitive those commands
-      need.
+- [x] `vantyx ai pull`, `verify`, and `remove` with integrity and license
+      display: `pull` requires an explicit `vantyx.model-manifest.v1` JSON file
+      with a source, license, and a byte size plus SHA-256 for every file. It
+      streams over the bounded HTTP transport, rejects paths outside the cache,
+      verifies size and digest, requires a GGUF/Safetensors format that matches
+      the file extension, installs atomically, and never executes model code.
+      `verify` re-hashes an installed entry offline; `remove` deletes only a
+      validated cache entry. Default cap 32 GiB, hard cap 64 GiB, sequential
+      downloads, no resume, no archive extraction, and no tokenizer/config JSON
+      files. See `MODEL_MANAGEMENT.md`.
 - [x] Live tests, opt-in and documented (`tools/live_ai_check.py`); no keys
       in CI.
 - [x] Bounded, provider-neutral retries for chat, streaming, model listing, and
@@ -142,7 +157,18 @@ transient 503, so continuous cloud access is not claimed.
       (`vantyx ai chat --stream`); loopback and HTTPS protocol tests.
 - [x] Retry-safe streaming: bounded retries before the first delta, and no
       retry after output has been delivered (ADR-0058).
-- [ ] Streaming tool calls and interactive cancellation.
+- [x] Bounded streamed tool-call assembly: provider-neutral text/tool-call
+      events, fragmented argument accumulation by index, strict id/name
+      consistency, complete-JSON validation at finish, and hard limits (8
+      calls, 64 KiB per call, 256 KiB total, 4096 frames). Nothing is executed
+      by the assembler; incomplete arguments are `AI_E_PROVIDER`.
+- [x] Cancellable streaming: a shared `CancellationToken` checked before and
+      after every call, between SSE frames in the OpenAI-compatible adapter,
+      and before every retry; cancellation is never retried.
+- [x] Optional agent streaming: `AgentConfig::stream` and
+      `Agent::run_with_events` forward provider events while the loop executes
+      only fully assembled calls; a cancelled stream executes no further tool.
+- [ ] Interactive cancellation keybinding for streamed CLI output.
 - [x] JSON Schema subset validation.
 - [x] Typed extraction pipeline and `vantyx ai extract` command.
 - [ ] Server-native constrained decoding when advertised.
@@ -151,10 +177,11 @@ transient 503, so continuous cloud access is not claimed.
       usage; budgets enforce steps, tools, and tokens).
 
 Exit gate: streamed output matches non-streamed content; invalid JSON is rejected
-with a path; a repair retry is bounded and observable. Streamed text is
+with a path; a repair retry is bounded and observable. Streamed text,
+bounded tool-call assembly, cancellation, and optional agent streaming are
 implemented and tested offline; live cloud chat and streaming were verified on
-2026-11-24 (T-067) and re-verified at 20:59Z with 21/21 checks. Streaming tool
-calls, cancellation, and local-model evidence remain open.
+2026-11-24 (T-067) and re-verified at 20:59Z with 21/21 checks. An interactive
+CLI cancellation keybinding and local-model evidence remain open.
 
 ## Phase AI-4 — Embeddings and retrieval ✅ (host-side; follow-ups open)
 
@@ -170,16 +197,25 @@ calls, cancellation, and local-model evidence remain open.
       skipping and size/count limits.
 - [x] Stable line-cited chunks with overlap and pathological-line handling.
 - [x] Citations on every hit; no answer-grounding claim.
-- [x] Retrieval evaluation: recall@k, precision@k, MRR, and per-query hits.
-- [x] Relative source-prefix metadata filtering before top-k.
+- [x] Retrieval evaluation: recall@k, precision@k, MRR, binary NDCG@k, and
+      per-query hits.
+- [x] Structured source filtering before top-k: an included prefix, an
+      excluded prefix, and a bounded case-insensitive extension allowlist
+      (`SearchFilter`; `--source-prefix`, `--exclude-prefix`, `--ext`).
 - [x] Incremental semantic re-indexing with stable-chunk vector reuse,
       deletion pruning, and an explicit empty-index representation (ADR-0024).
 - [x] Deterministic MMR diversity reranking with exact-duplicate suppression
       and cosine/Jaccard similarity (`--diverse`, ADR-0025).
-- [ ] Arbitrary metadata fields, cross-source deduplication, and measured
-      reranking quality.
+- [x] Opt-in exact-text deduplication across the ranked candidate pool
+      (`--dedup` for `search` and `ask`): keeps the highest-ranked copy, widens
+      the pool so top-k can still fill, and reports the flag in JSON. Near
+      duplicates, paraphrases, and semantic redundancy are not detected.
+- [ ] Arbitrary key/value metadata fields and measured reranking quality.
 - [ ] Licensed multi-document corpus; latency and memory measurements.
-- [ ] Grounded generation after retrieval evaluation.
+- [x] Grounded answers with numbered sources: citation-marker resolution,
+      exact-quote verification, uncited-sentence detection, `--require-citations`,
+      and an offline `vantyx ai ask` path. Semantic entailment, confidence, and
+      answer-quality measurement remain open; see `GROUNDED_GENERATION.md`.
 
 Evidence (2026-11-24): the full gate passes 507 tests (the 469-test T-057 gate
 plus twenty-two language I/O tests from T-058–T-060, ten rename/copy tests
@@ -197,10 +233,13 @@ semantic model; a live cloud embedding model was exercised on 2026-11-24
 (T-067) and re-verified at 20:59Z, while local trained embedding-model
 verification and measured retrieval-quality gains remain open.
 
-Exit gate: met for retrieval only. A local fixture produces reproducible
-retrieval metrics and every hit carries source and line citations. No answer is
-generated, so no grounding claim is made. Grounded generation remains a later
-step that requires retrieved sources, generation, and evaluation together.
+Exit gate: met for retrieval and citation bookkeeping. A local fixture produces
+reproducible retrieval metrics and every hit carries source and line citations.
+`--dedup` suppresses exact duplicate chunk text before truncation; near-duplicate
+detection is not implemented. `vantyx ai ask` can generate an answer, resolve
+every supplied citation number, verify exact quotes, and flag long uncited
+sentences. It does not prove entailment, does not score confidence, and has not
+been evaluated for answer quality on a licensed corpus.
 
 ## Phase AI-5 — Tools and agents 🚧
 
@@ -208,11 +247,23 @@ step that requires retrieved sources, generation, and evaluation together.
 - [x] Capability policy, path roots, host allowlists.
 - [x] Approval policy for write, shell, and network capabilities.
 - [x] Agent loop, cancellation flag, and step/tool/token/time limits.
+- [x] Optional streamed agent turns: `AgentConfig::stream` uses the
+      cancellable provider event API, `Agent::run_with_events` forwards events,
+      and the loop executes only fully assembled calls. Cancellation before or
+      during a stream stops the run without executing another tool.
 - [x] Metadata-only agent traces: per-step provider and tool events plus a
       terminal error code on `AgentResult.trace` and `Agent::last_trace()`, with
       no prompts, arguments, results, or messages copied into the trace and
       bounded model-controlled labels (ADR-0060).
-- [ ] Agent persistence and resume.
+- [x] Agent persistence and resume: `Agent::run_with_checkpoint` saves a
+      strict-JSON `AgentState` after every complete tool batch, atomically with
+      mode `0600` on Unix; `Agent::resume` validates the provider, model, system
+      prompt, counters, and message/tool-result sequence, seeds the budget from
+      stored usage, and never repeats a completed batch. A checkpoint is skipped
+      once the step limit is exhausted, preserving the last resumable state.
+      State is capped at 4 MiB, 1024 messages, and 4096 trace events. A crash
+      during a batch can repeat that batch; the final answer is not checkpointed.
+      See `AGENT_STATE.md`.
 - [x] Tool-call error mapping and redacted metrics.
 - [x] Capability-denial and untrusted-output tests (a dedicated
       prompt-injection corpus is still open).
@@ -220,16 +271,29 @@ step that requires retrieved sources, generation, and evaluation together.
 
 Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
+Checkpoint persistence and resume are implemented offline with strict
+validation, atomic `0600` writes, and no replay of a completed tool batch.
 
 ## Phase AI-6 — Multimodal
 
 - [x] Typed text and image content parts in the provider protocol.
-- [ ] Audio and video content parts.
-- [ ] Size/format validation and resource limits.
-- [ ] Capability checks per model.
+- [ ] Audio and video content parts: typed `AudioUrl`/`VideoUrl` variants exist,
+      but no verified provider path ships. The OpenAI-compatible adapter rejects
+      video unconditionally and accepts audio only when `audio_input` is enabled
+      explicitly.
+- [x] Size/format validation and resource limits: provider-neutral chat-request
+      validation accepts `https`, `http`, or base64 `data` URLs only, checks
+      media MIME types and base64 payload shape, restricts image `detail`, and
+      caps parts, messages, text, URLs, and total content. It does not fetch or
+      decode media. See `MULTIMODAL_REQUESTS.md`.
+- [x] Capability checks per model: the OpenAI-compatible adapter rejects image
+      content without `vision`, audio without `audio_input`, and video always;
+      the mock provider advertises no vision. This is provider-capability
+      granularity, not per-model probing.
 - [ ] Image understanding example; audio transcription example when a backend is
       available.
-- [ ] Clear "not supported by this model" errors.
+- [x] Clear "not supported by this model" errors: capability mismatches return
+      `AI_E_UNSUPPORTED` naming the provider and parameter.
 
 Exit gate: at least one real multimodal request works on a verified backend; all
 unsupported combinations fail clearly.
@@ -273,8 +337,9 @@ The host API is not blocked by these; language-level syntax is.
 
 1. **P0:** AI-1 foundation, secrets, capability policy, offline tests.
 2. **P1:** AI-2 local-model evidence (the cloud path was verified and
-   re-verified, but access is not guaranteed), streaming tool calls/cancellation, structured output,
-   embeddings, retrieval quality, bounded agents.
+   re-verified, but access is not guaranteed), an interactive streaming
+   cancellation keybinding, structured output, embeddings, retrieval quality,
+   bounded agents.
 3. **P1 core:** native reclamation, async design, tuple patterns.
 4. **P2:** model manager, retrieval metadata/deduplication and measured
    reranking quality, observability, cross-platform CI.

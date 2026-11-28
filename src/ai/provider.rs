@@ -3,6 +3,7 @@
 use super::budget::Budget;
 use super::embedding::Vector;
 use super::json::Json;
+use super::stream::{CancellationToken, StreamEvent};
 use std::fmt;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ pub const AI_E_RESPONSE_TOO_LARGE: &str = "AI_E_RESPONSE_TOO_LARGE";
 pub const AI_E_CANCELLED: &str = "AI_E_CANCELLED";
 pub const AI_E_IO: &str = "AI_E_IO";
 pub const AI_E_FORMAT: &str = "AI_E_FORMAT";
+pub const AI_E_INTEGRITY: &str = "AI_E_INTEGRITY";
 
 /// Hard limits for one embedding request. They are conservative request
 /// guards, not model-specific limits.
@@ -31,6 +33,14 @@ pub const MAX_EMBEDDING_INPUTS: usize = 128;
 pub const MAX_EMBEDDING_ITEM_BYTES: usize = 8 * 1024;
 pub const MAX_EMBEDDING_REQUEST_BYTES: usize = 32 * 1024;
 pub const MAX_EMBEDDING_DIMENSIONS: usize = 4096;
+
+/// Hard limits for one chat request. They are conservative request guards, not
+/// model-specific limits.
+pub const MAX_CHAT_MESSAGES: usize = 2048;
+pub const MAX_MESSAGE_CONTENT_PARTS: usize = 64;
+pub const MAX_TEXT_PART_CHARS: usize = 1024 * 1024;
+pub const MAX_MEDIA_URL_CHARS: usize = 8 * 1024 * 1024;
+pub const MAX_REQUEST_CONTENT_CHARS: usize = 16 * 1024 * 1024;
 
 /// A stable, redacted error from the AI layer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,6 +257,24 @@ impl ChatRequest {
                 "at least one message is required",
             ));
         }
+        if self.messages.len() > MAX_CHAT_MESSAGES {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("at most {MAX_CHAT_MESSAGES} messages are supported"),
+            ));
+        }
+        let mut content_chars = 0usize;
+        for (index, message) in self.messages.iter().enumerate() {
+            content_chars = content_chars.saturating_add(validate_chat_message(index, message)?);
+        }
+        if content_chars > MAX_REQUEST_CONTENT_CHARS {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!(
+                    "request content is {content_chars} characters; the limit is {MAX_REQUEST_CONTENT_CHARS}"
+                ),
+            ));
+        }
         if let Some(temperature) = self.temperature
             && (!(0.0..=2.0).contains(&temperature) || !temperature.is_finite())
         {
@@ -293,6 +321,245 @@ impl ChatRequest {
         }
         Ok(())
     }
+}
+
+const IMAGE_MEDIA_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+const AUDIO_MEDIA_TYPES: &[&str] = &[
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/ogg",
+    "audio/webm",
+];
+const VIDEO_MEDIA_TYPES: &[&str] = &["video/mp4", "video/webm", "video/ogg"];
+
+fn validate_chat_message(index: usize, message: &Message) -> Result<usize, AiError> {
+    if message.content.len() > MAX_MESSAGE_CONTENT_PARTS {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!(
+                "message {index} has {} content parts; the limit is {MAX_MESSAGE_CONTENT_PARTS}",
+                message.content.len()
+            ),
+        ));
+    }
+    if message.role != Role::Assistant && !message.tool_calls.is_empty() {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!("message {index} is not an assistant message and cannot contain tool calls"),
+        ));
+    }
+    if message.role != Role::Tool && message.tool_call_id.is_some() {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!("message {index} is not a tool result and cannot have a tool call id"),
+        ));
+    }
+    if message.role == Role::Tool {
+        if message.tool_call_id.as_deref().is_none_or(str::is_empty) {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("tool result {index} is missing its tool call id"),
+            ));
+        }
+        if message
+            .content
+            .iter()
+            .any(|part| !matches!(part, ContentPart::Text(_)))
+        {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("tool result {index} must be text-only"),
+            ));
+        }
+    }
+    let mut chars = 0usize;
+    for part in &message.content {
+        match part {
+            ContentPart::Text(text) => {
+                let length = text.chars().count();
+                if length > MAX_TEXT_PART_CHARS {
+                    return Err(AiError::new(
+                        AI_E_INVALID_REQUEST,
+                        format!(
+                            "message {index} text part exceeds {MAX_TEXT_PART_CHARS} characters"
+                        ),
+                    ));
+                }
+                chars = chars.saturating_add(length);
+            }
+            ContentPart::ImageUrl { url, detail } => {
+                chars = chars.saturating_add(validate_media_url(
+                    index,
+                    "image",
+                    url,
+                    IMAGE_MEDIA_TYPES,
+                )?);
+                if let Some(detail) = detail
+                    && !matches!(detail.as_str(), "auto" | "low" | "high")
+                {
+                    return Err(AiError::new(
+                        AI_E_INVALID_REQUEST,
+                        format!("message {index} image detail must be `auto`, `low`, or `high`"),
+                    ));
+                }
+            }
+            ContentPart::AudioUrl { url } => {
+                chars = chars.saturating_add(validate_media_url(
+                    index,
+                    "audio",
+                    url,
+                    AUDIO_MEDIA_TYPES,
+                )?);
+            }
+            ContentPart::VideoUrl { url } => {
+                chars = chars.saturating_add(validate_media_url(
+                    index,
+                    "video",
+                    url,
+                    VIDEO_MEDIA_TYPES,
+                )?);
+            }
+        }
+    }
+    for (offset, call) in message.tool_calls.iter().enumerate() {
+        if call.id.trim().is_empty() {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} has a tool call with an empty id"),
+            ));
+        }
+        if call.name.trim().is_empty() {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} has a tool call with an empty name"),
+            ));
+        }
+        if message.tool_calls[..offset]
+            .iter()
+            .any(|earlier| earlier.id == call.id)
+        {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} repeats tool call id `{}`", call.id),
+            ));
+        }
+        let arguments = call.arguments.chars().count();
+        if arguments > MAX_TEXT_PART_CHARS {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!(
+                    "message {index} tool call arguments exceed {MAX_TEXT_PART_CHARS} characters"
+                ),
+            ));
+        }
+        chars = chars.saturating_add(call.id.chars().count());
+        chars = chars.saturating_add(call.name.chars().count());
+        chars = chars.saturating_add(arguments);
+    }
+    Ok(chars)
+}
+
+fn validate_media_url(
+    index: usize,
+    kind: &str,
+    url: &str,
+    allowed: &[&str],
+) -> Result<usize, AiError> {
+    let length = url.chars().count();
+    if length == 0 {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!("message {index} {kind} URL must not be empty"),
+        ));
+    }
+    if length > MAX_MEDIA_URL_CHARS {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!("message {index} {kind} URL exceeds {MAX_MEDIA_URL_CHARS} characters"),
+        ));
+    }
+    if url
+        .chars()
+        .any(|value| value.is_control() || value.is_whitespace())
+    {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!("message {index} {kind} URL contains whitespace or control characters"),
+        ));
+    }
+    let (scheme, prefix_length) = if url
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        ("data", 5)
+    } else if url
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        ("https", 8)
+    } else if url
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        ("http", 7)
+    } else {
+        return Err(AiError::new(
+            AI_E_INVALID_REQUEST,
+            format!("message {index} {kind} URL must use https, http, or a base64 data URL"),
+        ));
+    };
+    let rest = &url[prefix_length..];
+    if scheme == "data" {
+        let (metadata, payload) = rest.split_once(',').ok_or_else(|| {
+            AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} {kind} data URL is missing `,`"),
+            )
+        })?;
+        let metadata = metadata.to_ascii_lowercase();
+        let media_type = metadata.strip_suffix(";base64").ok_or_else(|| {
+            AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} {kind} data URL must use `;base64`"),
+            )
+        })?;
+        if !allowed.contains(&media_type) {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!(
+                    "message {index} {kind} data URL has unsupported media type `{media_type}`; expected {}",
+                    allowed.join(", ")
+                ),
+            ));
+        }
+        if payload.is_empty() {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} {kind} data URL has an empty payload"),
+            ));
+        }
+        if !payload
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} {kind} data URL payload must be base64"),
+            ));
+        }
+    } else {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty() {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                format!("message {index} {kind} URL is missing a host"),
+            ));
+        }
+    }
+    Ok(length)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -680,6 +947,44 @@ pub trait Provider {
         Err(AiError::unsupported("streaming", self.id()))
     }
 
+    /// Sends a streaming chat request and delivers provider-neutral events.
+    /// Text and tool-call deltas arrive in source order; the returned response
+    /// aggregates the complete text and tool calls. A stream that ends with
+    /// incomplete tool-call arguments is rejected. Providers without event
+    /// streaming return a stable `AI_E_UNSUPPORTED` error by default.
+    fn chat_stream_events(
+        &self,
+        _request: &ChatRequest,
+        _budget: &mut Budget,
+        _on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        Err(AiError::unsupported("streaming events", self.id()))
+    }
+
+    /// Cancellable variant of [`Provider::chat_stream_events`].
+    ///
+    /// The default implementation checks the token before the call and after
+    /// it returns, so a provider without mid-stream cancellation can still be
+    /// stopped between attempts. Providers that read incrementally should
+    /// override this and check the token between frames so an in-flight
+    /// response is abandoned promptly.
+    fn chat_stream_events_cancellable(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        if cancel.is_cancelled() {
+            return Err(AiError::new(AI_E_CANCELLED, "stream cancelled by caller"));
+        }
+        let response = self.chat_stream_events(request, budget, on_event)?;
+        if cancel.is_cancelled() {
+            return Err(AiError::new(AI_E_CANCELLED, "stream cancelled by caller"));
+        }
+        Ok(response)
+    }
+
     /// Sends an embedding request. Providers that do not support embeddings
     /// return a stable `AI_E_UNSUPPORTED` error by default.
     fn embed(
@@ -763,6 +1068,175 @@ mod tests {
         };
         request.tools = vec![tool.clone(), tool];
         assert!(request.validate().is_err());
+    }
+
+    fn chat_message(role: Role, content: Vec<ContentPart>) -> Message {
+        Message {
+            role,
+            content,
+            name: None,
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn validates_multimodal_content_parts() {
+        let request = ChatRequest::new(
+            "m",
+            vec![chat_message(
+                Role::User,
+                vec![
+                    ContentPart::text("describe"),
+                    ContentPart::ImageUrl {
+                        url: "data:image/png;base64,iVBORw0KGgo=".into(),
+                        detail: Some("high".into()),
+                    },
+                ],
+            )],
+        );
+        assert!(request.validate().is_ok());
+
+        let https = ChatRequest::new(
+            "m",
+            vec![chat_message(
+                Role::User,
+                vec![ContentPart::ImageUrl {
+                    url: "https://example.com/image.png".into(),
+                    detail: Some("auto".into()),
+                }],
+            )],
+        );
+        assert!(https.validate().is_ok());
+
+        let mut bad_detail = request.clone();
+        if let ContentPart::ImageUrl { detail, .. } = &mut bad_detail.messages[0].content[1] {
+            *detail = Some("ultra".into());
+        }
+        assert_eq!(
+            bad_detail.validate().unwrap_err().code,
+            AI_E_INVALID_REQUEST
+        );
+
+        for url in [
+            "file:///etc/passwd",
+            "data:text/html;base64,AAAA",
+            "data:image/png,AAAA",
+            "data:image/png;base64,",
+            "data:image/png;base64,not base64!",
+            "https://example.com/a b.png",
+            "https:///missing-host",
+            "",
+        ] {
+            let invalid = ChatRequest::new(
+                "m",
+                vec![chat_message(
+                    Role::User,
+                    vec![ContentPart::ImageUrl {
+                        url: url.into(),
+                        detail: None,
+                    }],
+                )],
+            );
+            assert!(
+                invalid.validate().is_err(),
+                "expected `{url}` to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_tool_message_structure() {
+        let mut user_with_calls = ChatRequest::new("m", vec![Message::user("hi")]);
+        user_with_calls.messages[0].tool_calls = vec![ToolCall {
+            id: "1".into(),
+            name: "lookup".into(),
+            arguments: "{}".into(),
+        }];
+        assert!(user_with_calls.validate().is_err());
+
+        let mut missing_id = ChatRequest::new("m", vec![Message::user("hi")]);
+        missing_id
+            .messages
+            .push(chat_message(Role::Tool, vec![ContentPart::text("result")]));
+        assert!(missing_id.validate().is_err());
+
+        let mut image_result = ChatRequest::new("m", vec![Message::user("hi")]);
+        image_result.messages.push(Message {
+            role: Role::Tool,
+            content: vec![ContentPart::ImageUrl {
+                url: "https://example.com/image.png".into(),
+                detail: None,
+            }],
+            name: None,
+            tool_call_id: Some("1".into()),
+            tool_calls: Vec::new(),
+        });
+        assert!(image_result.validate().is_err());
+
+        let mut duplicate_ids = ChatRequest::new("m", vec![Message::user("hi")]);
+        duplicate_ids.messages.push(Message {
+            role: Role::Assistant,
+            content: Vec::new(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: vec![
+                ToolCall {
+                    id: "1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                },
+                ToolCall {
+                    id: "1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                },
+            ],
+        });
+        duplicate_ids.messages.push(Message::tool("1", "result"));
+        duplicate_ids.messages.push(Message::tool("1", "result"));
+        assert!(duplicate_ids.validate().is_err());
+
+        let mut valid = ChatRequest::new("m", vec![Message::user("hi")]);
+        valid.messages.push(Message {
+            role: Role::Assistant,
+            content: Vec::new(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: vec![ToolCall {
+                id: "1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+            }],
+        });
+        valid.messages.push(Message::tool("1", "result"));
+        assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_oversized_chat_content() {
+        let oversized_text = ChatRequest::new(
+            "m",
+            vec![Message::user("x".repeat(MAX_TEXT_PART_CHARS + 1))],
+        );
+        assert_eq!(
+            oversized_text.validate().unwrap_err().code,
+            AI_E_INVALID_REQUEST
+        );
+
+        let mut too_many_parts = ChatRequest::new("m", vec![Message::user("hi")]);
+        too_many_parts.messages[0].content = (0..=MAX_MESSAGE_CONTENT_PARTS)
+            .map(|_| ContentPart::text("x"))
+            .collect();
+        assert!(too_many_parts.validate().is_err());
+
+        let too_many_messages = ChatRequest::new(
+            "m",
+            (0..=MAX_CHAT_MESSAGES)
+                .map(|_| Message::user("x"))
+                .collect(),
+        );
+        assert!(too_many_messages.validate().is_err());
     }
 
     #[test]

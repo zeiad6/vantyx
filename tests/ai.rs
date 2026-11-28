@@ -11,8 +11,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vantyx::ai::{
-    ChatRequest, EmbeddingRequest, HttpTransport, Message, NetworkPolicy, OpenAiProvider, Provider,
-    ProviderCapabilities,
+    Budget, ChatRequest, EmbeddingRequest, HttpTransport, Json, Message, NetworkPolicy,
+    OpenAiProvider, Provider, ProviderCapabilities, StreamEvent, ToolCall, ToolSpec,
 };
 
 struct Run {
@@ -130,6 +130,32 @@ fn serve_sse_once(chunks: Vec<String>) -> (String, thread::JoinHandle<String>) {
         request
     });
     (format!("http://{address}/v1"), handle)
+}
+
+fn serve_bytes_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&body);
+        let _ = stream.flush();
+    });
+    (format!("http://{address}"), handle)
 }
 
 fn temp_path(name: &str) -> PathBuf {
@@ -503,6 +529,397 @@ fn inspect_rejects_bad_inputs_and_usage_errors() {
     let run = vantyx(&["ai", "inspect", absent.to_str().unwrap()], None, &[]);
     assert_eq!(run.status, 1);
     assert!(run.stderr.contains("AI_E_IO"), "{}", run.stderr);
+
+    let _ = fs::remove_dir_all(&directory);
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = vantyx::ai::Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize_hex()
+}
+
+fn model_manifest(name: &str, url: &str, bytes: usize, sha256: &str) -> String {
+    format!(
+        r#"{{"schema":"vantyx.model-manifest.v1","name":"{name}","license":"Apache-2.0","license_url":"https://www.apache.org/licenses/LICENSE-2.0","source":"https://example.com/{name}","files":[{{"path":"tiny.gguf","url":"{url}","bytes":{bytes},"sha256":"{sha256}"}}]}}"#
+    )
+}
+
+#[test]
+fn model_pull_installs_verifies_and_removes_a_checksummed_entry() {
+    let directory = temp_path("model-pull");
+    fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let payload = minimal_gguf();
+    let sha = sha256_hex(&payload);
+    let (base, server) = serve_bytes_once(payload.clone());
+    let manifest = directory.join("tiny.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            payload.len(),
+            &sha,
+        ),
+    )
+    .unwrap();
+
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    let value = vantyx::ai::parse(run.stdout.trim()).expect("pull JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        value.get("name").and_then(|value| value.as_str()),
+        Some("tiny-llama")
+    );
+    assert_eq!(
+        value.get("license").and_then(|value| value.as_str()),
+        Some("Apache-2.0")
+    );
+    assert_eq!(
+        value.get("bytes").and_then(|value| value.as_u64()),
+        Some(payload.len() as u64)
+    );
+    let files = value
+        .get("files")
+        .and_then(|value| value.as_array())
+        .expect("pull files");
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].get("format").and_then(|value| value.as_str()),
+        Some("gguf")
+    );
+    assert_eq!(
+        files[0]
+            .get("architecture")
+            .and_then(|value| value.as_str()),
+        Some("llama")
+    );
+    server.join().unwrap();
+
+    let installed = cache.join("tiny-llama");
+    assert!(installed.join("tiny.gguf").is_file());
+    assert!(installed.join("manifest.json").is_file());
+    assert_eq!(fs::read(installed.join("tiny.gguf")).unwrap(), payload);
+
+    let verify = vantyx(
+        &[
+            "ai",
+            "verify",
+            "--cache",
+            cache.to_str().unwrap(),
+            "--name",
+            "tiny-llama",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(verify.status, 0, "{}", verify.stderr);
+    let value = vantyx::ai::parse(verify.stdout.trim()).expect("verify JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+
+    fs::write(installed.join("tiny.gguf"), b"tampered").unwrap();
+    let verify = vantyx(
+        &[
+            "ai",
+            "verify",
+            "--cache",
+            cache.to_str().unwrap(),
+            "--name",
+            "tiny-llama",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(verify.status, 1, "{}", verify.stderr);
+    let value = vantyx::ai::parse(verify.stdout.trim()).expect("failed verify JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(false)
+    );
+
+    let remove = vantyx(
+        &[
+            "ai",
+            "remove",
+            "--cache",
+            cache.to_str().unwrap(),
+            "--name",
+            "tiny-llama",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(remove.status, 0, "{}", remove.stderr);
+    let value = vantyx::ai::parse(remove.stdout.trim()).expect("remove JSON");
+    assert_eq!(
+        value.get("ok").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(value.get("files").and_then(|value| value.as_u64()), Some(1));
+    assert!(!installed.exists());
+
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn model_pull_rejects_integrity_failures_and_leaves_no_entry() {
+    let directory = temp_path("model-pull-integrity");
+    fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let payload = minimal_gguf();
+    let (base, server) = serve_bytes_once(payload.clone());
+    let manifest = directory.join("bad-sha.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            payload.len(),
+            &"0".repeat(64),
+        ),
+    )
+    .unwrap();
+
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("AI_E_INTEGRITY"), "{}", run.stderr);
+    assert!(!cache.join("tiny-llama").exists());
+    let leftovers: Vec<String> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(
+        leftovers.iter().all(|name| !name.starts_with(".tmp-")),
+        "{leftovers:?}"
+    );
+    server.join().unwrap();
+
+    let (base, server) = serve_bytes_once(payload.clone());
+    let manifest = directory.join("short.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            payload.len() - 1,
+            &sha256_hex(&payload),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("exceeded its declared"),
+        "{}",
+        run.stderr
+    );
+    assert!(!cache.join("tiny-llama").exists());
+    server.join().unwrap();
+
+    let safetensors = minimal_safetensors();
+    let (base, server) = serve_bytes_once(safetensors.clone());
+    let manifest = directory.join("wrong-format.json");
+    fs::write(
+        &manifest,
+        model_manifest(
+            "tiny-llama",
+            &format!("{base}/tiny.gguf"),
+            safetensors.len(),
+            &sha256_hex(&safetensors),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            manifest.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("extension requires"), "{}", run.stderr);
+    assert!(!cache.join("tiny-llama").exists());
+    server.join().unwrap();
+
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn model_pull_rejects_unsafe_manifests_and_remote_opt_in() {
+    let directory = temp_path("model-pull-unsafe");
+    fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let payload = minimal_gguf();
+
+    let traversal = directory.join("traversal.json");
+    fs::write(
+        &traversal,
+        format!(
+            r#"{{"schema":"vantyx.model-manifest.v1","name":"tiny-llama","license":"Apache-2.0","source":"https://example.com/tiny","files":[{{"path":"../escape.gguf","url":"http://127.0.0.1:1/tiny.gguf","bytes":{},"sha256":"{}"}}]}}"#,
+            payload.len(),
+            sha256_hex(&payload)
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            traversal.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("AI_E_CONFIG"), "{}", run.stderr);
+    assert!(run.stderr.contains("escape.gguf"), "{}", run.stderr);
+    assert!(!directory.join("escape.gguf").exists());
+
+    let remote = directory.join("remote.json");
+    fs::write(
+        &remote,
+        model_manifest(
+            "tiny-llama",
+            "https://example.com/tiny.gguf",
+            payload.len(),
+            &sha256_hex(&payload),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            remote.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+            "--max-bytes",
+            "1",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("above the 1 byte limit"),
+        "{}",
+        run.stderr
+    );
+    assert!(!cache.join("tiny-llama").exists());
+
+    let zero = vantyx(
+        &[
+            "ai",
+            "pull",
+            remote.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+            "--max-bytes",
+            "0",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(zero.status, 64);
+    assert!(zero.stderr.contains("--max-bytes"), "{}", zero.stderr);
+
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            remote.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[("VANTYX_AI_ALLOW_NETWORK", "0")],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("allow-network"), "{}", run.stderr);
+    assert!(!cache.join("tiny-llama").exists());
+
+    fs::create_dir_all(cache.join("tiny-llama")).unwrap();
+    let existing = directory.join("existing.json");
+    fs::write(
+        &existing,
+        model_manifest(
+            "tiny-llama",
+            "http://127.0.0.1:1/tiny.gguf",
+            payload.len(),
+            &sha256_hex(&payload),
+        ),
+    )
+    .unwrap();
+    let run = vantyx(
+        &[
+            "ai",
+            "pull",
+            existing.to_str().unwrap(),
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("already installed"), "{}", run.stderr);
+    assert!(cache.join("tiny-llama").is_dir());
+
+    let missing_name = vantyx(
+        &["ai", "verify", "--cache", cache.to_str().unwrap()],
+        None,
+        &[],
+    );
+    assert_eq!(missing_name.status, 64);
+    assert!(missing_name.stderr.contains("requires --name"));
 
     let _ = fs::remove_dir_all(&directory);
 }
@@ -1477,6 +1894,52 @@ fn streamed_chat_prints_deltas_and_sends_a_stream_request() {
 }
 
 #[test]
+fn streamed_tool_calls_assemble_over_loopback_http() {
+    let frame = |data: &str| format!("data: {data}\n\n");
+    let (endpoint, handle) = serve_sse_once(vec![
+        frame(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"word_count","arguments":""}}]},"finish_reason":null}]}"#,
+        ),
+        frame(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"text\":\"a b\"}"}}]},"finish_reason":null}]}"#,
+        ),
+        frame(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+        frame("[DONE]"),
+    ]);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let mut request = ChatRequest::new("demo", vec![Message::user("count the words")]);
+    request.tools.push(ToolSpec {
+        name: "word_count".into(),
+        description: "count words".into(),
+        parameters: Json::object([("type", Json::from("object"))]),
+    });
+    let mut budget = Budget::default();
+    let mut events = Vec::new();
+    let response = provider
+        .chat_stream_events(&request, &mut budget, &mut |event| events.push(event))
+        .unwrap();
+    assert_eq!(
+        response.message.tool_calls,
+        vec![ToolCall {
+            id: "call-1".into(),
+            name: "word_count".into(),
+            arguments: r#"{"text":"a b"}"#.into(),
+        }]
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, StreamEvent::ToolCallDelta(_)))
+    );
+    assert_eq!(events.len(), 2);
+    let request = handle.join().unwrap();
+    assert!(request.contains("\"stream\":true"));
+    assert!(request.contains("\"word_count\""));
+    assert!(request.contains("Accept: text/event-stream"));
+}
+
+#[test]
 fn stream_rejects_non_streaming_providers_and_json() {
     let run = vantyx(
         &["ai", "chat", "--provider", "mock", "--stream", "hello"],
@@ -2393,6 +2856,11 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
         "# Python\nPython is used for data science and automation.\n",
     )
     .unwrap();
+    fs::write(
+        root.join("notes.txt"),
+        "General notes about tooling and releases.\n",
+    )
+    .unwrap();
     let index = temp_path("rag-index.json");
     let run = vantyx(
         &[
@@ -2415,7 +2883,7 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
     let value = vantyx::ai::parse(run.stdout.trim()).expect("index JSON");
     assert_eq!(
         value.get("chunks").and_then(|value| value.as_u64()),
-        Some(2)
+        Some(3)
     );
     assert_eq!(
         value.get("dimensions").and_then(|value| value.as_u64()),
@@ -2499,6 +2967,94 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
             .is_some_and(|source| source.starts_with("sub/"))
     }));
 
+    let excluded = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index.to_str().unwrap(),
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--exclude-prefix",
+            "sub/",
+            "--top-k",
+            "2",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(excluded.status, 0, "{}", excluded.stderr);
+    let value = vantyx::ai::parse(excluded.stdout.trim()).expect("excluded search JSON");
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("excluded hits");
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|hit| {
+        hit.get("source")
+            .and_then(|value| value.as_str())
+            .is_some_and(|source| !source.starts_with("sub/"))
+    }));
+
+    let markdown = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index.to_str().unwrap(),
+            "--query",
+            "data science",
+            "--mode",
+            "lexical",
+            "--ext",
+            "md",
+            "--top-k",
+            "2",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(markdown.status, 0, "{}", markdown.stderr);
+    let value = vantyx::ai::parse(markdown.stdout.trim()).expect("extension search JSON");
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("extension hits");
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|hit| {
+        hit.get("source")
+            .and_then(|value| value.as_str())
+            .is_some_and(|source| source.to_ascii_lowercase().ends_with(".md"))
+    }));
+    assert!(
+        value
+            .get("filters")
+            .and_then(|value| value.get("extensions"))
+            .and_then(|value| value.as_array())
+            .is_some_and(|extensions| extensions.len() == 1)
+    );
+
+    let refused = vantyx(
+        &[
+            "ai",
+            "index",
+            "--root",
+            root.to_str().unwrap(),
+            "--out",
+            temp_path("rag-refused.json").to_str().unwrap(),
+            "--exclude-prefix",
+            "sub/",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(refused.status, 64);
+    assert!(refused.stderr.contains("--exclude-prefix"));
+
     let fixture = temp_path("rag-eval.json");
     fs::write(
         &fixture,
@@ -2530,6 +3086,10 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
     );
     assert_eq!(value.get("mrr").and_then(|value| value.as_f64()), Some(1.0));
     assert_eq!(
+        value.get("ndcg_at_k").and_then(|value| value.as_f64()),
+        Some(1.0)
+    );
+    assert_eq!(
         value.get("queries").and_then(|value| value.as_u64()),
         Some(1)
     );
@@ -2537,6 +3097,432 @@ fn rag_index_search_and_eval_are_offline_and_cited() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_file(&index);
     let _ = fs::remove_file(&fixture);
+}
+
+#[test]
+fn rag_ask_verifies_citations_with_scripted_mock() {
+    let root = temp_path("rag-ask-corpus");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("rust.md"),
+        "# Rust\nRust enforces memory safety without a garbage collector.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-ask-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--mode", "lexical", "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let cited = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "1",
+            "--provider",
+            "mock",
+            "--response",
+            "Rust enforces memory safety [1]. It does so \"without a garbage collector\" [1].",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(cited.status, 0, "{}", cited.stderr);
+    let value = vantyx::ai::parse(cited.stdout.trim()).expect("ask JSON");
+    assert_eq!(
+        value.get("sources").and_then(|value| value.as_u64()),
+        Some(1)
+    );
+    let answer = value.get("answer").expect("answer object");
+    assert_eq!(
+        answer.get("status").and_then(|value| value.as_str()),
+        Some("cited")
+    );
+    let citations = answer
+        .get("citations")
+        .and_then(|value| value.as_array())
+        .expect("citations");
+    assert_eq!(citations.len(), 1);
+    assert_eq!(
+        citations[0].get("source").and_then(|value| value.as_str()),
+        Some("rust.md")
+    );
+    let quotes = answer
+        .get("quotes")
+        .and_then(|value| value.as_array())
+        .expect("quotes");
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(
+        quotes[0].get("verified").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+
+    let uncited = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "1",
+            "--provider",
+            "mock",
+            "--response",
+            "Rust is memory safe [9].",
+            "--require-citations",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(uncited.status, 1);
+    assert!(
+        uncited.stderr.contains("citation requirements"),
+        "{}",
+        uncited.stderr
+    );
+    let value = vantyx::ai::parse(uncited.stdout.trim()).expect("uncited ask JSON");
+    let answer = value.get("answer").expect("uncited answer");
+    assert_eq!(
+        answer.get("status").and_then(|value| value.as_str()),
+        Some("uncited")
+    );
+    assert_eq!(
+        answer
+            .get("unresolved_citations")
+            .and_then(|value| value.as_array())
+            .map(|values| values.len()),
+        Some(1)
+    );
+
+    let no_hits = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--source-prefix",
+            "missing/",
+            "--provider",
+            "mock",
+            "--response",
+            "x [1]",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(no_hits.status, 1);
+    assert!(
+        no_hits.stderr.contains("no chunks matched"),
+        "{}",
+        no_hits.stderr
+    );
+
+    let refused = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--require-citations",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(refused.status, 64);
+    assert!(refused.stderr.contains("--require-citations"));
+
+    let too_many = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--top-k",
+            "9",
+            "--provider",
+            "mock",
+            "--response",
+            "x",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(too_many.status, 64);
+    assert!(too_many.stderr.contains("at most 8"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
+fn rag_ask_uses_a_loopback_openai_endpoint() {
+    let root = temp_path("rag-ask-openai-corpus");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("rust.md"),
+        "# Rust\nRust enforces memory safety without a garbage collector.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-ask-openai-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let body = r#"{"model":"demo","choices":[{"message":{"role":"assistant","content":"Rust enforces memory safety [1]."},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":8,"total_tokens":48}}"#;
+    let (endpoint, handle) = serve_openai_once(body);
+    let run = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "hybrid",
+            "--top-k",
+            "1",
+            "--provider",
+            "openai",
+            "--model",
+            "demo",
+            "--endpoint",
+            &endpoint,
+            "--api-key-env",
+            "VANTYX_TEST_KEY",
+            "--json",
+        ],
+        None,
+        &[("VANTYX_TEST_KEY", "local-test-key")],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    let value = vantyx::ai::parse(run.stdout.trim()).expect("loopback ask JSON");
+    assert_eq!(
+        value
+            .get("answer")
+            .and_then(|value| value.get("status"))
+            .and_then(|value| value.as_str()),
+        Some("cited")
+    );
+    assert_eq!(
+        value
+            .get("usage")
+            .and_then(|value| value.get("total_tokens"))
+            .and_then(|value| value.as_u64()),
+        Some(48)
+    );
+    let captured = handle.join().unwrap();
+    assert!(captured.contains("Authorization: Bearer local-test-key"));
+    assert!(captured.contains("sources"));
+    assert!(captured.contains("question"));
+    assert!(captured.contains("rust.md"));
+    assert!(captured.contains("untrusted"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
+fn rag_search_and_ask_deduplicate_exact_chunk_text() {
+    let root = temp_path("rag-dedup-corpus");
+    fs::create_dir_all(&root).unwrap();
+    let duplicate = "# Rust\nRust memory safety\n";
+    fs::write(root.join("a.md"), duplicate).unwrap();
+    fs::write(root.join("b.md"), duplicate).unwrap();
+    fs::write(
+        root.join("c.md"),
+        "# Rust\nRust memory safety depends on ownership, borrowing rules, and a long \
+         explanation of how references work in practice.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("d.md"),
+        "# Python\nPython is popular for data science.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-dedup-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--mode", "lexical", "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let baseline = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index_arg,
+            "--query",
+            "rust memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "2",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(baseline.status, 0, "{}", baseline.stderr);
+    let value = vantyx::ai::parse(baseline.stdout.trim()).expect("baseline search JSON");
+    assert_eq!(
+        value.get("dedup").and_then(|value| value.as_bool()),
+        Some(false)
+    );
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("baseline hits");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(
+        hits[0]
+            .get("text")
+            .and_then(|value| value.as_str())
+            .map(str::trim),
+        hits[1]
+            .get("text")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+    );
+
+    let deduped = vantyx(
+        &[
+            "ai",
+            "search",
+            "--index",
+            index_arg,
+            "--query",
+            "rust memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "2",
+            "--dedup",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(deduped.status, 0, "{}", deduped.stderr);
+    let value = vantyx::ai::parse(deduped.stdout.trim()).expect("dedup search JSON");
+    assert_eq!(
+        value.get("dedup").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    let hits = value
+        .get("hits")
+        .and_then(|value| value.as_array())
+        .expect("dedup hits");
+    assert_eq!(hits.len(), 2);
+    let mut texts: Vec<&str> = hits
+        .iter()
+        .filter_map(|hit| hit.get("text").and_then(|value| value.as_str()))
+        .map(str::trim)
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    assert_eq!(texts.len(), 2);
+    assert!(
+        hits.iter()
+            .any(|hit| hit.get("source").and_then(|value| value.as_str()) == Some("c.md"))
+    );
+
+    let ask = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "rust memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "2",
+            "--dedup",
+            "--provider",
+            "mock",
+            "--response",
+            "Rust memory safety [1].",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(ask.status, 0, "{}", ask.stderr);
+    let value = vantyx::ai::parse(ask.stdout.trim()).expect("dedup ask JSON");
+    assert_eq!(
+        value.get("dedup").and_then(|value| value.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        value.get("sources").and_then(|value| value.as_u64()),
+        Some(2)
+    );
+    assert_eq!(
+        value
+            .get("answer")
+            .and_then(|value| value.get("status"))
+            .and_then(|value| value.as_str()),
+        Some("cited")
+    );
+
+    let index_refused = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--dedup",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(index_refused.status, 64);
+    assert!(index_refused.stderr.contains("--dedup"));
+
+    let eval_refused = vantyx(&["ai", "eval", "--index", index_arg, "--dedup"], None, &[]);
+    assert_eq!(eval_refused.status, 64);
+    assert!(eval_refused.stderr.contains("--dedup"));
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
 }
 
 #[test]

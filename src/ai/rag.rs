@@ -49,6 +49,10 @@ pub const MAX_EVAL_QUERIES: usize = 1_000;
 pub const MAX_RELEVANT_PER_QUERY: usize = 64;
 pub const MAX_SOURCE_BYTES: usize = 1_024;
 pub const MAX_MODEL_BYTES: usize = 256;
+/// Maximum number of extension filters accepted by one search.
+pub const MAX_FILTER_EXTENSIONS: usize = 16;
+/// Maximum bytes in one search extension filter.
+pub const MAX_FILTER_EXTENSION_BYTES: usize = 16;
 const MAX_WALK_DEPTH: usize = 32;
 const MAX_EMBED_BATCH_INPUTS: usize = 64;
 const MAX_EMBED_BATCH_BYTES: usize = 24 * 1024;
@@ -551,6 +555,143 @@ impl SearchMode {
     }
 }
 
+/// Structured metadata filter for retrieval.
+///
+/// Filters are applied to ranked candidates before truncation, so a narrow
+/// filter can still fill the requested `limit` when enough chunks match. They
+/// select chunks by relative source path and extension; they are not a
+/// security boundary, because ingestion confinement is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchFilter {
+    /// Keep only chunks whose relative source path starts with this prefix.
+    pub source_prefix: Option<String>,
+    /// Drop chunks whose relative source path starts with this prefix.
+    pub exclude_source_prefix: Option<String>,
+    /// Keep only chunks whose source extension is listed here.
+    ///
+    /// Entries are case-insensitive and may include a leading dot. An empty
+    /// list disables extension filtering.
+    pub extensions: Vec<String>,
+}
+
+impl SearchFilter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether any filter is set.
+    pub fn is_active(&self) -> bool {
+        self.source_prefix.is_some()
+            || self.exclude_source_prefix.is_some()
+            || !self.extensions.is_empty()
+    }
+
+    /// Validates filter bounds and extension syntax.
+    pub fn validate(&self) -> Result<(), AiError> {
+        validate_source_filter("source prefix", self.source_prefix.as_deref())?;
+        validate_source_filter(
+            "excluded source prefix",
+            self.exclude_source_prefix.as_deref(),
+        )?;
+        if self.extensions.len() > MAX_FILTER_EXTENSIONS {
+            return Err(invalid(format!(
+                "search filter has {} extensions; the limit is {MAX_FILTER_EXTENSIONS}",
+                self.extensions.len()
+            )));
+        }
+        for extension in &self.extensions {
+            let normalized = normalize_filter_extension(extension);
+            if normalized.is_empty()
+                || normalized.len() > MAX_FILTER_EXTENSION_BYTES
+                || !normalized.chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                return Err(invalid(format!(
+                    "search extension filters must be 1-{MAX_FILTER_EXTENSION_BYTES} alphanumeric bytes"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn compile(&self) -> Result<CompiledFilter, AiError> {
+        self.validate()?;
+        Ok(CompiledFilter {
+            source_prefix: self.source_prefix.clone(),
+            exclude_source_prefix: self.exclude_source_prefix.clone(),
+            extensions: self
+                .extensions
+                .iter()
+                .map(|extension| normalize_filter_extension(extension))
+                .collect(),
+        })
+    }
+}
+
+struct CompiledFilter {
+    source_prefix: Option<String>,
+    exclude_source_prefix: Option<String>,
+    extensions: Vec<String>,
+}
+
+impl CompiledFilter {
+    fn is_active(&self) -> bool {
+        self.source_prefix.is_some()
+            || self.exclude_source_prefix.is_some()
+            || !self.extensions.is_empty()
+    }
+
+    fn matches(&self, source: &str) -> bool {
+        if let Some(prefix) = &self.source_prefix
+            && !source.starts_with(prefix)
+        {
+            return false;
+        }
+        if let Some(prefix) = &self.exclude_source_prefix
+            && source.starts_with(prefix)
+        {
+            return false;
+        }
+        if self.extensions.is_empty() {
+            return true;
+        }
+        source_extension(source)
+            .is_some_and(|extension| self.extensions.iter().any(|allowed| allowed == &extension))
+    }
+}
+
+fn validate_source_filter(label: &str, value: Option<&str>) -> Result<(), AiError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.is_empty() {
+        return Err(invalid(format!("search {label} must not be empty")));
+    }
+    if value.len() > MAX_SOURCE_BYTES {
+        return Err(invalid(format!(
+            "search {label} exceeds the {MAX_SOURCE_BYTES} byte limit"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "search {label} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_filter_extension(value: &str) -> String {
+    value.trim().trim_start_matches('.').to_ascii_lowercase()
+}
+
+fn source_extension(source: &str) -> Option<String> {
+    let file = source.rsplit(['/', '\\']).next()?;
+    let (stem, extension) = file.rsplit_once('.')?;
+    if stem.is_empty() || extension.is_empty() {
+        return None;
+    }
+    Some(extension.to_ascii_lowercase())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RetrievalHit {
     pub id: String,
@@ -666,6 +807,13 @@ pub struct RagIndex {
     dimensions: usize,
     chunks: Vec<IndexedChunk>,
     bm25: Bm25Index,
+}
+
+/// Reranking controls shared by the search entry points.
+#[derive(Clone, Copy, Debug, Default)]
+struct SearchRerank {
+    diversity: Option<f32>,
+    deduplicate: bool,
 }
 
 impl RagIndex {
@@ -940,7 +1088,7 @@ impl RagIndex {
         mode: SearchMode,
         limit: usize,
     ) -> Result<Vec<RetrievalHit>, AiError> {
-        self.search_inner(query, query_vector, mode, limit, None, None)
+        self.search_with_filter(query, query_vector, mode, limit, &SearchFilter::default())
     }
 
     /// Search only chunks whose relative source path starts with `source_prefix`.
@@ -953,7 +1101,72 @@ impl RagIndex {
         limit: usize,
         source_prefix: Option<&str>,
     ) -> Result<Vec<RetrievalHit>, AiError> {
-        self.search_inner(query, query_vector, mode, limit, source_prefix, None)
+        let filter = SearchFilter {
+            source_prefix: source_prefix.map(str::to_string),
+            ..SearchFilter::default()
+        };
+        self.search_with_filter(query, query_vector, mode, limit, &filter)
+    }
+
+    /// Search with structured source and extension filters.
+    pub fn search_with_filter(
+        &self,
+        query: &str,
+        query_vector: Option<&Vector>,
+        mode: SearchMode,
+        limit: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<RetrievalHit>, AiError> {
+        self.search_inner(
+            query,
+            query_vector,
+            mode,
+            limit,
+            filter,
+            SearchRerank::default(),
+        )
+    }
+
+    /// Search with exact-text deduplication across the ranked candidate pool.
+    ///
+    /// Chunks whose trimmed text is identical are suppressed before truncation,
+    /// keeping the highest-ranked copy. The candidate pool is widened so a
+    /// duplicate-heavy corpus can still fill `limit`. Deduplication is exact
+    /// text matching only: it does not detect near-duplicates, paraphrases, or
+    /// semantic redundancy. MMR diversity reranking already performs this
+    /// suppression.
+    pub fn search_dedup(
+        &self,
+        query: &str,
+        query_vector: Option<&Vector>,
+        mode: SearchMode,
+        limit: usize,
+    ) -> Result<Vec<RetrievalHit>, AiError> {
+        self.search_with_filter_dedup(query, query_vector, mode, limit, &SearchFilter::default())
+    }
+
+    /// Filtered search with exact-text deduplication across the ranked pool.
+    ///
+    /// See [`RagIndex::search_dedup`] for the matching rules.
+    pub fn search_with_filter_dedup(
+        &self,
+        query: &str,
+        query_vector: Option<&Vector>,
+        mode: SearchMode,
+        limit: usize,
+        filter: &SearchFilter,
+    ) -> Result<Vec<RetrievalHit>, AiError> {
+        self.search_inner(
+            query,
+            query_vector,
+            mode,
+            limit,
+            filter,
+            SearchRerank {
+                diversity: None,
+                deduplicate: true,
+            },
+        )
     }
 
     /// Search with deterministic maximal-marginal-relevance (MMR) reranking.
@@ -972,13 +1185,33 @@ impl RagIndex {
         source_prefix: Option<&str>,
         lambda: f32,
     ) -> Result<Vec<RetrievalHit>, AiError> {
+        let filter = SearchFilter {
+            source_prefix: source_prefix.map(str::to_string),
+            ..SearchFilter::default()
+        };
+        self.search_with_filter_diverse(query, query_vector, mode, limit, &filter, lambda)
+    }
+
+    /// Filtered search with deterministic MMR reranking.
+    pub fn search_with_filter_diverse(
+        &self,
+        query: &str,
+        query_vector: Option<&Vector>,
+        mode: SearchMode,
+        limit: usize,
+        filter: &SearchFilter,
+        lambda: f32,
+    ) -> Result<Vec<RetrievalHit>, AiError> {
         self.search_inner(
             query,
             query_vector,
             mode,
             limit,
-            source_prefix,
-            Some(lambda),
+            filter,
+            SearchRerank {
+                diversity: Some(lambda),
+                deduplicate: false,
+            },
         )
     }
 
@@ -988,9 +1221,14 @@ impl RagIndex {
         query_vector: Option<&Vector>,
         mode: SearchMode,
         limit: usize,
-        source_prefix: Option<&str>,
-        diversity: Option<f32>,
+        filter: &SearchFilter,
+        rerank: SearchRerank,
     ) -> Result<Vec<RetrievalHit>, AiError> {
+        let SearchRerank {
+            diversity,
+            deduplicate,
+        } = rerank;
+        let filter = filter.compile()?;
         if let Some(lambda) = diversity
             && (!lambda.is_finite() || !(0.0..=1.0).contains(&lambda))
         {
@@ -1017,20 +1255,6 @@ impl RagIndex {
                 format!("top-k must be between 1 and {MAX_TOP_K}"),
             ));
         }
-        if let Some(prefix) = source_prefix {
-            if prefix.is_empty() {
-                return Err(AiError::new(
-                    AI_E_INVALID_REQUEST,
-                    "source prefix must not be empty",
-                ));
-            }
-            if prefix.len() > MAX_SOURCE_BYTES {
-                return Err(AiError::new(
-                    AI_E_INVALID_REQUEST,
-                    format!("source prefix exceeds the {MAX_SOURCE_BYTES} byte limit"),
-                ));
-            }
-        }
         if self.is_empty() {
             return Ok(Vec::new());
         }
@@ -1056,10 +1280,11 @@ impl RagIndex {
 
         // A filter may discard most candidates, so rank the whole index before
         // truncating. Unfiltered searches keep the cheaper bounded candidate set.
-        // Diversity reranking needs a wider pool than the final top-k.
-        let candidate_limit = if source_prefix.is_some() {
+        // Diversity reranking and deduplication need a wider pool than the final
+        // top-k so duplicates cannot starve the result.
+        let candidate_limit = if filter.is_active() {
             self.chunks.len()
-        } else if diversity.is_some() {
+        } else if diversity.is_some() || deduplicate {
             diversity_candidates(limit)
         } else {
             match mode {
@@ -1087,10 +1312,10 @@ impl RagIndex {
             Vec::new()
         };
 
-        let mut hits: Vec<RetrievalHit> = match mode {
+        let hits: Vec<RetrievalHit> = match mode {
             SearchMode::Lexical => lexical
                 .into_iter()
-                .filter(|hit| self.source_matches(&hit.id, source_prefix))
+                .filter(|hit| self.source_matches(&hit.id, &filter))
                 .filter_map(|hit| {
                     let chunk = self.chunk(&hit.id)?;
                     Some(hit_from_chunk(
@@ -1105,7 +1330,7 @@ impl RagIndex {
                 .collect(),
             SearchMode::Semantic => semantic
                 .into_iter()
-                .filter(|hit| self.source_matches(&hit.id, source_prefix))
+                .filter(|hit| self.source_matches(&hit.id, &filter))
                 .filter_map(|hit| {
                     let chunk = self.chunk(&hit.id)?;
                     Some(hit_from_chunk(
@@ -1122,7 +1347,7 @@ impl RagIndex {
                 let mut fused: Vec<RetrievalHit> = Vec::new();
                 for (rank, hit) in lexical
                     .iter()
-                    .filter(|hit| self.source_matches(&hit.id, source_prefix))
+                    .filter(|hit| self.source_matches(&hit.id, &filter))
                     .enumerate()
                 {
                     if let Some(chunk) = self.chunk(&hit.id) {
@@ -1139,7 +1364,7 @@ impl RagIndex {
                 }
                 for (rank, hit) in semantic
                     .iter()
-                    .filter(|hit| self.source_matches(&hit.id, source_prefix))
+                    .filter(|hit| self.source_matches(&hit.id, &filter))
                     .enumerate()
                 {
                     let score = reciprocal_rank(rank);
@@ -1169,6 +1394,11 @@ impl RagIndex {
             }
         };
 
+        let mut hits = if deduplicate {
+            deduplicate_hits(hits)
+        } else {
+            hits
+        };
         if let Some(lambda) = diversity {
             self.diversify_hits(hits, lambda, limit)
         } else {
@@ -1230,11 +1460,9 @@ impl RagIndex {
         Ok(mmr_select(hits, &similarities, lambda, limit))
     }
 
-    fn source_matches(&self, id: &str, source_prefix: Option<&str>) -> bool {
-        source_prefix.is_none_or(|prefix| {
-            self.chunk(id)
-                .is_some_and(|chunk| chunk.source.starts_with(prefix))
-        })
+    fn source_matches(&self, id: &str, filter: &CompiledFilter) -> bool {
+        self.chunk(id)
+            .is_some_and(|chunk| filter.matches(&chunk.source))
     }
 
     fn semantic_search(&self, query: &Vector, limit: usize) -> Result<Vec<ScoredId>, AiError> {
@@ -1917,6 +2145,7 @@ pub struct EvalQueryResult {
     pub recall_at_k: f32,
     pub precision_at_k: f32,
     pub reciprocal_rank: f32,
+    pub ndcg_at_k: f32,
     pub retrieved: Vec<String>,
 }
 
@@ -1928,6 +2157,7 @@ pub struct EvalReport {
     pub recall_at_k: f32,
     pub precision_at_k: f32,
     pub mrr: f32,
+    pub ndcg_at_k: f32,
     pub per_query: Vec<EvalQueryResult>,
 }
 
@@ -1940,6 +2170,7 @@ impl EvalReport {
             ("recall_at_k", Json::from(f64::from(self.recall_at_k))),
             ("precision_at_k", Json::from(f64::from(self.precision_at_k))),
             ("mrr", Json::from(f64::from(self.mrr))),
+            ("ndcg_at_k", Json::from(f64::from(self.ndcg_at_k))),
             (
                 "per_query",
                 Json::Array(
@@ -1957,6 +2188,7 @@ impl EvalReport {
                                     "reciprocal_rank",
                                     Json::from(f64::from(result.reciprocal_rank)),
                                 ),
+                                ("ndcg_at_k", Json::from(f64::from(result.ndcg_at_k))),
                                 (
                                     "retrieved",
                                     Json::Array(
@@ -1972,10 +2204,35 @@ impl EvalReport {
     }
 }
 
+/// Binary NDCG@k over relevance labels.
+///
+/// Each label contributes at most one gain, at the rank where it first matches.
+/// `matched_ranks` are one-based. A source-path label that matches several
+/// chunks is therefore credited once, so NDCG stays in `[0, 1]` and agrees with
+/// label-based recall.
+fn binary_ndcg_at_k(matched_ranks: &[usize], relevant: usize, k: usize) -> f32 {
+    let dcg: f32 = matched_ranks
+        .iter()
+        .filter(|rank| **rank <= k)
+        .map(|rank| 1.0 / ((*rank + 1) as f32).log2())
+        .sum();
+    let ideal: f32 = (1..=relevant.min(k))
+        .map(|rank| 1.0 / ((rank + 1) as f32).log2())
+        .sum();
+    if ideal > 0.0 {
+        (dcg / ideal).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Evaluates retrieval against exact-id or source-path relevance labels.
 ///
-/// `encoder` is only called for semantic or hybrid modes. Lexical evaluation
-/// stays fully offline even when an index has vectors.
+/// Reports recall@k, precision@k, MRR, and binary NDCG@k. Each label is counted
+/// once for recall and NDCG, so a source-path label that matches several chunks
+/// cannot push those metrics above `1`. `encoder` is only called for semantic or
+/// hybrid modes. Lexical evaluation stays fully offline even when an index has
+/// vectors.
 pub fn evaluate(
     index: &RagIndex,
     queries: &[EvalQuery],
@@ -1999,6 +2256,7 @@ pub fn evaluate(
     let mut recall_total = 0.0_f32;
     let mut precision_total = 0.0_f32;
     let mut reciprocal_total = 0.0_f32;
+    let mut ndcg_total = 0.0_f32;
     for query in queries {
         if query.query.trim().is_empty() || query.query.len() > MAX_QUERY_BYTES {
             return Err(AiError::new(
@@ -2021,31 +2279,47 @@ pub fn evaluate(
         };
         let hits = index.search(&query.query, vector.as_ref(), mode, k)?;
         let retrieved: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
-        let mut found = 0usize;
+        let mut matched_labels = vec![false; query.relevant.len()];
+        let mut relevant_hits = 0usize;
         let mut first_rank = None;
+        let mut matched_ranks = Vec::new();
         for (rank, hit) in hits.iter().enumerate() {
-            if query
-                .relevant
-                .iter()
-                .any(|relevant| relevant == &hit.id || relevant == &hit.source)
-            {
-                found += 1;
+            let mut matched_any = false;
+            let mut newly_matched = false;
+            for (label_index, relevant) in query.relevant.iter().enumerate() {
+                if relevant == &hit.id || relevant == &hit.source {
+                    matched_any = true;
+                    if !matched_labels[label_index] {
+                        matched_labels[label_index] = true;
+                        newly_matched = true;
+                    }
+                }
+            }
+            if matched_any {
+                relevant_hits += 1;
                 if first_rank.is_none() {
                     first_rank = Some(rank + 1);
                 }
             }
+            if newly_matched {
+                matched_ranks.push(rank + 1);
+            }
         }
-        let recall = found as f32 / query.relevant.len() as f32;
-        let precision = found as f32 / k as f32;
+        let matched = matched_labels.iter().filter(|matched| **matched).count();
+        let recall = matched as f32 / query.relevant.len() as f32;
+        let precision = relevant_hits as f32 / k as f32;
         let reciprocal = first_rank.map_or(0.0, |rank| 1.0 / rank as f32);
+        let ndcg = binary_ndcg_at_k(&matched_ranks, query.relevant.len(), k);
         recall_total += recall;
         precision_total += precision;
         reciprocal_total += reciprocal;
+        ndcg_total += ndcg;
         results.push(EvalQueryResult {
             query: query.query.clone(),
             recall_at_k: recall,
             precision_at_k: precision,
             reciprocal_rank: reciprocal,
+            ndcg_at_k: ndcg,
             retrieved,
         });
     }
@@ -2057,6 +2331,7 @@ pub fn evaluate(
         recall_at_k: recall_total / count,
         precision_at_k: precision_total / count,
         mrr: reciprocal_total / count,
+        ndcg_at_k: ndcg_total / count,
         per_query: results,
     })
 }
@@ -2275,6 +2550,62 @@ mod tests {
     }
 
     #[test]
+    fn deduplicated_search_keeps_the_best_copy_and_fills_top_k() {
+        let duplicate = "Rust memory safety";
+        let chunks = vec![
+            chunk("a.md", 1, 1, duplicate),
+            chunk("b.md", 1, 1, duplicate),
+            chunk(
+                "c.md",
+                1,
+                1,
+                "Rust memory safety depends on ownership, borrowing rules, and a long \
+                 explanation of how references work in practice.",
+            ),
+            chunk("d.md", 1, 1, "Python is popular for data science."),
+        ];
+        let index = RagIndex::lexical("lexical", "none", chunks).unwrap();
+
+        let baseline = index
+            .search("rust memory safety", None, SearchMode::Lexical, 2)
+            .unwrap();
+        assert_eq!(baseline.len(), 2);
+        assert_eq!(baseline[0].text.trim(), baseline[1].text.trim());
+
+        let deduped = index
+            .search_dedup("rust memory safety", None, SearchMode::Lexical, 2)
+            .unwrap();
+        assert_eq!(deduped.len(), 2);
+        let texts: HashSet<&str> = deduped.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), 2);
+        assert_eq!(deduped[0], baseline[0]);
+        assert!(deduped.iter().any(|hit| hit.source == "c.md"));
+
+        let filtered = index
+            .search_with_filter_dedup(
+                "rust memory safety",
+                None,
+                SearchMode::Lexical,
+                2,
+                &SearchFilter {
+                    exclude_source_prefix: Some("a.md".into()),
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(filtered.len(), 2);
+        assert!(filtered.iter().all(|hit| hit.source != "a.md"));
+        let texts: HashSet<&str> = filtered.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), filtered.len());
+
+        let single = index
+            .search_dedup("rust memory safety", None, SearchMode::Lexical, 1)
+            .unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], baseline[0]);
+    }
+
+    #[test]
     fn mmr_balances_relevance_and_diversity_deterministically() {
         let hits = vec![
             retrieval_hit("a", 1.0, "rust memory safety"),
@@ -2402,6 +2733,200 @@ mod tests {
     }
 
     #[test]
+    fn structured_filters_select_by_extension_and_exclusion() {
+        fn chunk(source: &str, text: &str) -> Chunk {
+            Chunk {
+                id: stable_chunk_id(source, 1, 1, text),
+                source: source.into(),
+                start_line: 1,
+                end_line: 1,
+                text: text.into(),
+            }
+        }
+        let index = RagIndex::lexical(
+            "hash",
+            "lexical",
+            vec![
+                chunk("docs/a.md", "memory safety in rust"),
+                chunk("docs/b.txt", "memory safety in python"),
+                chunk("vendor/c.md", "memory safety in vendor code"),
+                chunk("src/d.rs", "memory safety in systems code"),
+                chunk("docs/e.MD", "memory safety in uppercase extension"),
+            ],
+        )
+        .unwrap();
+
+        let markdown = index
+            .search_with_filter(
+                "memory safety",
+                None,
+                SearchMode::Lexical,
+                10,
+                &SearchFilter {
+                    extensions: vec!["MD".into()],
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        assert!(!markdown.is_empty());
+        assert!(
+            markdown
+                .iter()
+                .all(|hit| hit.source.to_ascii_lowercase().ends_with(".md"))
+        );
+        assert!(markdown.iter().any(|hit| hit.source == "docs/e.MD"));
+
+        let filtered = index
+            .search_with_filter(
+                "memory safety",
+                None,
+                SearchMode::Lexical,
+                10,
+                &SearchFilter {
+                    extensions: vec![".md".into()],
+                    exclude_source_prefix: Some("vendor/".into()),
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        let sources: Vec<&str> = filtered.iter().map(|hit| hit.source.as_str()).collect();
+        assert!(sources.contains(&"docs/a.md"));
+        assert!(sources.contains(&"docs/e.MD"));
+        assert!(!sources.contains(&"vendor/c.md"));
+        assert!(!sources.contains(&"docs/b.txt"));
+
+        let docs = index
+            .search_with_filter(
+                "memory safety",
+                None,
+                SearchMode::Lexical,
+                10,
+                &SearchFilter {
+                    source_prefix: Some("docs/".into()),
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        assert!(!docs.is_empty());
+        assert!(docs.iter().all(|hit| hit.source.starts_with("docs/")));
+
+        let none = index
+            .search_with_filter(
+                "memory safety",
+                None,
+                SearchMode::Lexical,
+                10,
+                &SearchFilter {
+                    extensions: vec!["json".into()],
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn filters_rank_the_whole_index_before_truncation() {
+        fn chunk(source: &str, text: &str) -> Chunk {
+            Chunk {
+                id: stable_chunk_id(source, 1, 1, text),
+                source: source.into(),
+                start_line: 1,
+                end_line: 1,
+                text: text.into(),
+            }
+        }
+        let index = RagIndex::lexical(
+            "hash",
+            "lexical",
+            vec![
+                chunk("vendor/top.md", "memory safety memory safety memory safety"),
+                chunk("docs/keep.md", "memory safety"),
+            ],
+        )
+        .unwrap();
+        let hits = index
+            .search_with_filter(
+                "memory safety",
+                None,
+                SearchMode::Lexical,
+                1,
+                &SearchFilter {
+                    exclude_source_prefix: Some("vendor/".into()),
+                    ..SearchFilter::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source, "docs/keep.md");
+    }
+
+    #[test]
+    fn search_filters_reject_invalid_values() {
+        let index = RagIndex::lexical("hash", "lexical", sample_chunks()).unwrap();
+        let invalid = |filter: SearchFilter| {
+            index
+                .search_with_filter("memory", None, SearchMode::Lexical, 1, &filter)
+                .is_err()
+        };
+        assert!(invalid(SearchFilter {
+            source_prefix: Some(String::new()),
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            source_prefix: Some("x".repeat(MAX_SOURCE_BYTES + 1)),
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            source_prefix: Some("bad\u{0}prefix".into()),
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            exclude_source_prefix: Some(String::new()),
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            extensions: vec![String::new()],
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            extensions: vec!["m d".into()],
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            extensions: vec!["x".repeat(MAX_FILTER_EXTENSION_BYTES + 1)],
+            ..SearchFilter::default()
+        }));
+        assert!(invalid(SearchFilter {
+            extensions: (0..=MAX_FILTER_EXTENSIONS)
+                .map(|value| format!("e{value}"))
+                .collect(),
+            ..SearchFilter::default()
+        }));
+    }
+
+    #[test]
+    fn filtered_diverse_search_keeps_filters_and_reranking() {
+        let index = vector_index();
+        let filter = SearchFilter {
+            source_prefix: Some("c.md".into()),
+            ..SearchFilter::default()
+        };
+        let hits = index
+            .search_with_filter_diverse(
+                "WebAssembly browsers",
+                None,
+                SearchMode::Lexical,
+                3,
+                &filter,
+                DEFAULT_MMR_LAMBDA,
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source, "c.md");
+    }
+
+    #[test]
     fn semantic_and_hybrid_search_require_vectors() {
         let lexical = RagIndex::lexical("hash", "lexical", sample_chunks()).unwrap();
         assert!(matches!(
@@ -2506,8 +3031,45 @@ mod tests {
         assert_eq!(report.queries, 2);
         assert_eq!(report.recall_at_k, 1.0);
         assert_eq!(report.mrr, 1.0);
+        assert_eq!(report.ndcg_at_k, 1.0);
+        assert_eq!(report.per_query[0].ndcg_at_k, 1.0);
         assert!(report.precision_at_k > 0.0);
         assert_eq!(report.per_query[0].retrieved[0], "a.md#L1-L2#a");
+    }
+
+    #[test]
+    fn binary_ndcg_rewards_early_unique_labels() {
+        assert_eq!(binary_ndcg_at_k(&[1], 1, 3), 1.0);
+        let second = binary_ndcg_at_k(&[2], 1, 3);
+        assert!((second - 1.0 / 3.0_f32.log2()).abs() < 1e-6);
+        let partial = binary_ndcg_at_k(&[1, 3], 2, 3);
+        let ideal = 1.0 + 1.0 / 3.0_f32.log2();
+        assert!((partial - 1.5 / ideal).abs() < 1e-6);
+        assert_eq!(binary_ndcg_at_k(&[], 1, 3), 0.0);
+        assert_eq!(binary_ndcg_at_k(&[4], 1, 3), 0.0);
+    }
+
+    #[test]
+    fn evaluation_counts_each_source_label_once() {
+        let chunks = vec![
+            chunk("doc.md", 1, 1, "rust memory safety"),
+            chunk("doc.md", 2, 2, "rust memory safety advanced"),
+            chunk("other.md", 1, 1, "rust memory safety unrelated"),
+        ];
+        let index = RagIndex::lexical("hash", "lexical", chunks).unwrap();
+        let queries = vec![EvalQuery {
+            query: "rust memory safety".into(),
+            relevant: vec!["doc.md".into()],
+        }];
+        let report = evaluate(&index, &queries, SearchMode::Lexical, 3, &mut |_| {
+            unreachable!("lexical evaluation must not embed")
+        })
+        .unwrap();
+        assert_eq!(report.per_query[0].recall_at_k, 1.0);
+        assert!((report.per_query[0].precision_at_k - 2.0 / 3.0).abs() < 1e-6);
+        assert_eq!(report.per_query[0].reciprocal_rank, 1.0);
+        assert_eq!(report.per_query[0].ndcg_at_k, 1.0);
+        assert_eq!(report.ndcg_at_k, 1.0);
     }
 
     #[test]

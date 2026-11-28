@@ -32,6 +32,9 @@ Usage:
   vantyx ai search --index <file> --query <text> [options]
                                    Search a saved index (lexical, semantic, or
                                    hybrid) and print cited chunks
+  vantyx ai ask --index <file> --query <text> [options]
+                                   Answer from retrieved chunks with verified
+                                   citation markers and exact quotes
   vantyx ai eval --index <file> --fixture <file> [options]
                                    Score retrieval against labelled queries
   vantyx ai tokens [text]          Estimate tokens (not a model tokenizer)
@@ -57,6 +60,14 @@ Usage:
                                    Write a deterministic seeded permutation
                                    of a validated JSONL dataset without
                                    overwriting the output file
+  vantyx ai pull <manifest.json> [options]
+                                   Download and install a checksum-verified
+                                   model entry into a local cache; explicit,
+                                   bounded, and never executed
+  vantyx ai verify --cache <dir> --name <name> [options]
+                                   Re-hash an installed model entry offline
+  vantyx ai remove --cache <dir> --name <name> [options]
+                                   Remove a validated model cache entry
 
 Options:
   --provider <name>       mock, echo, hash (embed only), or openai
@@ -84,27 +95,42 @@ Options:
                           top-level string, number, boolean, or null field
   --seed <n>              Deterministic split or shuffle seed (default 0)
   --repair-attempts <n>   Repair attempts after invalid output (0-3; default 1)
-  --response <text>       Offline mock response for `extract`; may be repeated
+  --response <text>       Offline mock response for `extract` and `ask`; may
+                          be repeated
   --root <dir>            Document root for `index`
   --out <file>            Output index path for `index`, or the output file for
                           `dedup` and `shuffle`
   --index <file>          Index path for `search` and `eval`
   --query <text>          Search query for `search` (or positional text)
   --source-prefix <path>  Only search chunks whose relative source starts with this path
+  --exclude-prefix <path> Exclude chunks whose relative source starts with this path
   --fixture <file>        Evaluation fixture for `eval`
   --mode <name>           lexical, semantic, or hybrid (default: inferred)
   --top-k <n>             Results or evaluation depth, 1 to 100
+  --require-citations     Fail `ask` unless citation markers resolve, quoted
+                          spans match a cited source, and long sentences carry
+                          a citation
   --diverse               Rerank search results with deterministic MMR
                           diversity (relevance weight 0.7)
+  --dedup                 Suppress exact duplicate chunk text in `search` and
+                          `ask` results, keeping the highest-ranked copy
   --chunk-chars <n>       Maximum characters per chunk (default 900)
   --overlap-chars <n>     Chunk overlap in characters (default 120)
-  --ext <ext>             Indexed extension; repeat or comma-separate
+  --ext <ext>             Indexed extension for `index`, or allowed search extension;
+                          repeat or comma-separate
   --incremental           Update an existing semantic index, reusing vectors
                           for unchanged chunks and pruning deleted chunks
   --stream                Print OpenAI-compatible text deltas as they arrive
                           (not compatible with --json)
   --json                  Print the response as JSON
   --metadata              Print every metadata entry with `inspect`
+  --cache <dir>           Model cache directory (default:
+                          $VANTYX_AI_MODEL_CACHE, then
+                          $XDG_CACHE_HOME/vantyx/models, then
+                          ~/.cache/vantyx/models)
+  --name <name>           Installed model name for `verify` and `remove`
+  --max-bytes <n>         Maximum total model download, 1 to 64 GiB
+                          (default: 32 GiB)
   -                       Read the prompt from standard input
   -h, --help              Show this help
 
@@ -141,6 +167,7 @@ struct Options {
     index: Option<PathBuf>,
     query: Option<String>,
     source_prefix: Option<String>,
+    exclude_prefix: Option<String>,
     fixture: Option<PathBuf>,
     mode: Option<String>,
     top_k: Option<usize>,
@@ -149,10 +176,15 @@ struct Options {
     extensions: Vec<String>,
     incremental: bool,
     diverse: bool,
+    dedup: bool,
+    require_citations: bool,
     stream: bool,
     json: bool,
     prompt_stdin: bool,
     help: bool,
+    cache: Option<PathBuf>,
+    name: Option<String>,
+    max_bytes: Option<u64>,
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -174,6 +206,7 @@ pub fn run(args: &[String]) -> i32 {
         "embed" => embed(rest),
         "index" => rag_index(rest),
         "search" => rag_search(rest),
+        "ask" => rag_ask(rest),
         "eval" => rag_eval(rest),
         "tokens" => tokens(rest),
         "inspect" => inspect(rest),
@@ -181,6 +214,9 @@ pub fn run(args: &[String]) -> i32 {
         "split" => dataset_split(rest),
         "dedup" => dataset_dedup(rest),
         "shuffle" => dataset_shuffle(rest),
+        "pull" => model_pull(rest),
+        "verify" => model_verify(rest),
+        "remove" => model_remove(rest),
         other => {
             eprintln!("error: unknown `vantyx ai` command `{other}`");
             eprintln!();
@@ -384,6 +420,10 @@ fn chat(args: &[String]) -> i32 {
         print!("{AI_USAGE}");
         return 0;
     }
+    if options.require_citations {
+        eprintln!("error: --require-citations is only supported by `vantyx ai ask`");
+        return 64;
+    }
     let config = resolve_config(&options);
     let provider_name = options
         .provider
@@ -496,6 +536,10 @@ fn extract_command(args: &[String]) -> i32 {
     if options.help {
         print!("{AI_USAGE}");
         return 0;
+    }
+    if options.require_citations {
+        eprintln!("error: --require-citations is only supported by `vantyx ai ask`");
+        return 64;
     }
     let Some(schema_argument) = options.schema.as_deref() else {
         eprintln!("error: `vantyx ai extract` requires --schema <path|json>");
@@ -758,8 +802,20 @@ fn rag_index(args: &[String]) -> i32 {
         eprintln!("error: --source-prefix is only supported by `vantyx ai search`");
         return 64;
     }
+    if options.exclude_prefix.is_some() {
+        eprintln!("error: --exclude-prefix is only supported by `vantyx ai search`");
+        return 64;
+    }
+    if options.require_citations {
+        eprintln!("error: --require-citations is only supported by `vantyx ai ask`");
+        return 64;
+    }
     if options.diverse {
         eprintln!("error: --diverse is only supported by `vantyx ai search`");
+        return 64;
+    }
+    if options.dedup {
+        eprintln!("error: --dedup is only supported by `vantyx ai search` and `vantyx ai ask`");
         return 64;
     }
     let Some(root) = options.root.as_ref() else {
@@ -1162,6 +1218,10 @@ fn rag_search(args: &[String]) -> i32 {
         print!("{AI_USAGE}");
         return 0;
     }
+    if options.require_citations {
+        eprintln!("error: --require-citations is only supported by `vantyx ai ask`");
+        return 64;
+    }
     if options.metrics.is_some() {
         eprintln!("error: --metrics is not supported by `vantyx ai search` yet");
         return 64;
@@ -1194,6 +1254,14 @@ fn rag_search(args: &[String]) -> i32 {
         }
     };
     let top_k = options.top_k.unwrap_or(5);
+    let filter = ai::SearchFilter {
+        source_prefix: options.source_prefix.clone(),
+        exclude_source_prefix: options.exclude_prefix.clone(),
+        extensions: options.extensions.clone(),
+    };
+    if let Err(error) = filter.validate() {
+        return report_error(&error);
+    }
     let config = resolve_config(&options);
     let query_vector = if mode == ai::SearchMode::Lexical {
         None
@@ -1231,22 +1299,18 @@ fn rag_search(args: &[String]) -> i32 {
         }
     };
     let hits = match if options.diverse {
-        index.search_with_source_diverse(
+        index.search_with_filter_diverse(
             &query,
             query_vector.as_ref(),
             mode,
             top_k,
-            options.source_prefix.as_deref(),
+            &filter,
             ai::DEFAULT_MMR_LAMBDA,
         )
+    } else if options.dedup {
+        index.search_with_filter_dedup(&query, query_vector.as_ref(), mode, top_k, &filter)
     } else {
-        index.search_with_source(
-            &query,
-            query_vector.as_ref(),
-            mode,
-            top_k,
-            options.source_prefix.as_deref(),
-        )
+        index.search_with_filter(&query, query_vector.as_ref(), mode, top_k, &filter)
     } {
         Ok(hits) => hits,
         Err(error) => return report_error(&error),
@@ -1303,7 +1367,9 @@ fn rag_search(args: &[String]) -> i32 {
                     "rerank",
                     ai::Json::from(if options.diverse { "mmr" } else { "none" }),
                 ),
+                ("dedup", ai::Json::from(options.dedup)),
                 ("query", ai::Json::from(query)),
+                ("filters", search_filters_json(&options)),
                 ("hits", ai::Json::Array(entries)),
             ])
         );
@@ -1313,6 +1379,9 @@ fn rag_search(args: &[String]) -> i32 {
     println!("mode: {}", mode.as_str());
     if options.diverse {
         println!("rerank: mmr");
+    }
+    if options.dedup {
+        println!("dedup: exact-text");
     }
     println!("query: {query}");
     println!("hits: {}", hits.len());
@@ -1338,6 +1407,286 @@ fn rag_search(args: &[String]) -> i32 {
     0
 }
 
+fn rag_ask(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if options.stream {
+        eprintln!("error: `--stream` is not supported by `vantyx ai ask`");
+        return 64;
+    }
+    if options.system.is_some() || !options.messages.is_empty() {
+        eprintln!("error: --system and --message are not supported by `vantyx ai ask`");
+        eprintln!(
+            "help: the grounding prompt is fixed so every source keeps a stable citation number"
+        );
+        return 64;
+    }
+    let Some(index_path) = options.index.as_ref() else {
+        eprintln!("error: `vantyx ai ask` requires --index <file>");
+        return 64;
+    };
+    let index = match ai::RagIndex::load(index_path) {
+        Ok(index) => index,
+        Err(error) => return report_error(&error),
+    };
+    let query = match options.query.clone() {
+        Some(query) => query,
+        None if !options.positional.is_empty() => options.positional.join(" "),
+        None => {
+            eprintln!("error: `vantyx ai ask` requires --query <text>");
+            return 64;
+        }
+    };
+    if query.trim().is_empty() {
+        eprintln!("error: ask query must not be empty");
+        return 64;
+    }
+    let mode = match search_mode(options.mode.as_deref(), &index) {
+        Ok(mode) => mode,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let top_k = options.top_k.unwrap_or(5);
+    if !(1..=ai::MAX_GROUNDING_SOURCES).contains(&top_k) {
+        eprintln!(
+            "error: `vantyx ai ask` supports at most {} sources; use --top-k {} or less",
+            ai::MAX_GROUNDING_SOURCES,
+            ai::MAX_GROUNDING_SOURCES
+        );
+        return 64;
+    }
+    let filter = ai::SearchFilter {
+        source_prefix: options.source_prefix.clone(),
+        exclude_source_prefix: options.exclude_prefix.clone(),
+        extensions: options.extensions.clone(),
+    };
+    if let Err(error) = filter.validate() {
+        return report_error(&error);
+    }
+    let config = resolve_config(&options);
+    let query_vector = if mode == ai::SearchMode::Lexical {
+        None
+    } else {
+        let provider_name = index_provider_name(&index).to_string();
+        let model = index.model().to_string();
+        let dimensions = index.dimensions();
+        let provider = match build_embedding_provider(&config, &provider_name, &model, dimensions) {
+            Ok(provider) => provider,
+            Err(error) => return report_error(&error),
+        };
+        let mut budget = Budget::default();
+        match ai::embed_query(
+            provider.as_ref(),
+            &model,
+            &query,
+            Some(dimensions),
+            &mut budget,
+        ) {
+            Ok(vector) => Some(vector),
+            Err(error) => return report_error(&error),
+        }
+    };
+    let hits = match if options.diverse {
+        index.search_with_filter_diverse(
+            &query,
+            query_vector.as_ref(),
+            mode,
+            top_k,
+            &filter,
+            ai::DEFAULT_MMR_LAMBDA,
+        )
+    } else if options.dedup {
+        index.search_with_filter_dedup(&query, query_vector.as_ref(), mode, top_k, &filter)
+    } else {
+        index.search_with_filter(&query, query_vector.as_ref(), mode, top_k, &filter)
+    } {
+        Ok(hits) => hits,
+        Err(error) => return report_error(&error),
+    };
+    if hits.is_empty() {
+        eprintln!("error: no chunks matched the query or filters; nothing to ground an answer");
+        eprintln!("help: broaden the query, increase --top-k, or relax the source filters");
+        return 1;
+    }
+    let prompt = match ai::build_grounding_messages(&query, &hits) {
+        Ok(prompt) => prompt,
+        Err(error) => return report_error(&error),
+    };
+    let provider_name = options
+        .provider
+        .clone()
+        .unwrap_or_else(|| config.provider.clone());
+    let model = options
+        .model
+        .clone()
+        .unwrap_or_else(|| config.model.clone());
+    let provider: Box<dyn Provider> = if provider_name == "mock" && !options.responses.is_empty() {
+        let responses = options
+            .responses
+            .iter()
+            .map(|text| Ok(ChatResponse::text(&model, text.clone())))
+            .collect();
+        Box::new(MockProvider::new("mock", responses))
+    } else {
+        match build_provider(&config, &provider_name, &model) {
+            Ok(provider) => provider,
+            Err(error) => return report_error(&error),
+        }
+    };
+    let mut request = ChatRequest::new(model.clone(), prompt.messages.clone());
+    request.temperature = options.temperature;
+    request.max_tokens = options.max_tokens;
+    request.timeout_ms = options.timeout_ms;
+    if let Err(error) = request.validate() {
+        return report_error(&error);
+    }
+    let mut budget = Budget::default();
+    let started = Instant::now();
+    let metrics = options
+        .metrics
+        .as_ref()
+        .map_or_else(MetricsSink::disabled, MetricsSink::file);
+    let response = match provider.chat(&request, &mut budget) {
+        Ok(response) => response,
+        Err(error) => {
+            let event = MetricEvent::new(provider.id(), &model, "ask")
+                .failure(started.elapsed().as_millis() as u64, error.code.clone())
+                .retries(provider.last_retry_count());
+            if let Err(metrics_error) = metrics.record(&event) {
+                eprintln!("warning: {metrics_error}");
+            }
+            return report_error(&error);
+        }
+    };
+    let verified = match ai::verify_grounded_answer(&response.message.text_content(), &hits) {
+        Ok(verified) => verified,
+        Err(error) => {
+            let event = MetricEvent::new(provider.id(), &model, "ask")
+                .failure(started.elapsed().as_millis() as u64, error.code.clone())
+                .retries(provider.last_retry_count());
+            if let Err(metrics_error) = metrics.record(&event) {
+                eprintln!("warning: {metrics_error}");
+            }
+            return report_error(&error);
+        }
+    };
+    let event = MetricEvent::new(provider.id(), &model, "ask")
+        .success(started.elapsed().as_millis() as u64)
+        .usage(
+            response.usage.prompt_tokens,
+            response.usage.completion_tokens,
+            response.usage.total_tokens,
+        )
+        .finish_reason(response.finish_reason.as_str())
+        .retries(provider.last_retry_count());
+    if let Err(error) = metrics.record(&event) {
+        eprintln!("warning: {error}");
+    }
+
+    if options.json {
+        println!(
+            "{}",
+            ai::Json::object([
+                ("provider", ai::Json::from(provider.id())),
+                ("model", ai::Json::from(model.clone())),
+                (
+                    "index",
+                    ai::Json::from(index_path.to_string_lossy().to_string()),
+                ),
+                ("query", ai::Json::from(query.clone())),
+                ("mode", ai::Json::from(mode.as_str())),
+                (
+                    "rerank",
+                    ai::Json::from(if options.diverse { "mmr" } else { "none" }),
+                ),
+                ("dedup", ai::Json::from(options.dedup)),
+                ("filters", search_filters_json(&options)),
+                ("sources", ai::Json::from(hits.len() as u64)),
+                (
+                    "truncated_sources",
+                    ai::Json::from(prompt.truncated_sources as u64),
+                ),
+                (
+                    "finish_reason",
+                    ai::Json::from(response.finish_reason.as_str())
+                ),
+                (
+                    "usage",
+                    ai::Json::object([
+                        (
+                            "prompt_tokens",
+                            ai::Json::from(response.usage.prompt_tokens),
+                        ),
+                        (
+                            "completion_tokens",
+                            ai::Json::from(response.usage.completion_tokens),
+                        ),
+                        ("total_tokens", ai::Json::from(response.usage.total_tokens)),
+                    ]),
+                ),
+                ("answer", verified.to_json()),
+            ])
+        );
+    } else {
+        let answer = verified.text.trim();
+        if answer.is_empty() {
+            println!("(empty answer)");
+        } else {
+            println!("{answer}");
+        }
+        println!();
+        println!("Sources:");
+        if verified.citations.is_empty() {
+            println!("  (no citations)");
+        }
+        for citation in &verified.citations {
+            println!(
+                "  [{}] {}:{}-{}",
+                citation.index, citation.source, citation.start_line, citation.end_line
+            );
+        }
+        for index in &verified.unresolved_citations {
+            eprintln!("warning: citation [{index}] does not match a retrieved source");
+        }
+        for quote in verified.quotes.iter().filter(|quote| !quote.verified) {
+            eprintln!(
+                "warning: quote was not found in the cited sources: \"{}\"",
+                quote.text
+            );
+        }
+        for segment in &verified.uncited_segments {
+            eprintln!("warning: long sentence has no citation: {segment}");
+        }
+    }
+    if options.require_citations
+        && !matches!(
+            verified.status,
+            ai::GroundingStatus::Cited | ai::GroundingStatus::NotFound
+        )
+    {
+        eprintln!(
+            "error: grounded answer did not meet citation requirements (status: {})",
+            verified.status.as_str()
+        );
+        eprintln!(
+            "help: every citation must resolve, every quote must appear in a cited source, and long sentences must carry a citation"
+        );
+        return 1;
+    }
+    0
+}
+
 fn rag_eval(args: &[String]) -> i32 {
     let options = match parse_options(args) {
         Ok(options) => options,
@@ -1350,6 +1699,10 @@ fn rag_eval(args: &[String]) -> i32 {
         print!("{AI_USAGE}");
         return 0;
     }
+    if options.require_citations {
+        eprintln!("error: --require-citations is only supported by `vantyx ai ask`");
+        return 64;
+    }
     if options.metrics.is_some() {
         eprintln!("error: --metrics is not supported by `vantyx ai eval` yet");
         return 64;
@@ -1358,8 +1711,16 @@ fn rag_eval(args: &[String]) -> i32 {
         eprintln!("error: --source-prefix is only supported by `vantyx ai search`");
         return 64;
     }
+    if options.exclude_prefix.is_some() {
+        eprintln!("error: --exclude-prefix is only supported by `vantyx ai search`");
+        return 64;
+    }
     if options.diverse {
         eprintln!("error: --diverse is only supported by `vantyx ai search`");
+        return 64;
+    }
+    if options.dedup {
+        eprintln!("error: --dedup is only supported by `vantyx ai search` and `vantyx ai ask`");
         return 64;
     }
     let Some(index_path) = options.index.as_ref() else {
@@ -1476,10 +1837,15 @@ fn rag_eval(args: &[String]) -> i32 {
         println!("recall_at_k: {:.4}", report.recall_at_k);
         println!("precision_at_k: {:.4}", report.precision_at_k);
         println!("mrr: {:.4}", report.mrr);
+        println!("ndcg_at_k: {:.4}", report.ndcg_at_k);
         for result in &report.per_query {
             println!(
-                "- {} | recall={:.4} precision={:.4} rr={:.4}",
-                result.query, result.recall_at_k, result.precision_at_k, result.reciprocal_rank
+                "- {} | recall={:.4} precision={:.4} rr={:.4} ndcg={:.4}",
+                result.query,
+                result.recall_at_k,
+                result.precision_at_k,
+                result.reciprocal_rank,
+                result.ndcg_at_k
             );
         }
         println!(
@@ -1487,6 +1853,36 @@ fn rag_eval(args: &[String]) -> i32 {
         );
     }
     0
+}
+
+fn search_filters_json(options: &Options) -> ai::Json {
+    ai::Json::object([
+        (
+            "source_prefix",
+            options
+                .source_prefix
+                .clone()
+                .map_or(ai::Json::Null, ai::Json::from),
+        ),
+        (
+            "exclude_source_prefix",
+            options
+                .exclude_prefix
+                .clone()
+                .map_or(ai::Json::Null, ai::Json::from),
+        ),
+        (
+            "extensions",
+            ai::Json::Array(
+                options
+                    .extensions
+                    .iter()
+                    .cloned()
+                    .map(ai::Json::from)
+                    .collect(),
+            ),
+        ),
+    ])
 }
 
 fn search_mode(requested: Option<&str>, index: &ai::RagIndex) -> Result<ai::SearchMode, String> {
@@ -1750,6 +2146,208 @@ fn inspect(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+fn model_pull(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if options.positional.len() != 1 {
+        eprintln!("error: `vantyx ai pull` takes exactly one manifest path");
+        return 64;
+    }
+    if options.prompt_stdin {
+        eprintln!("error: `vantyx ai pull` does not read a manifest from standard input");
+        return 64;
+    }
+    if options.name.is_some() {
+        eprintln!("error: `vantyx ai pull` takes the model name from the manifest, not --name");
+        return 64;
+    }
+    let cache = match model_cache_path(options.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let config = AiConfig::from_env();
+    let mut pull = ai::PullOptions::new(cache);
+    pull.allow_network = options.allow_network || config.allow_network;
+    pull.timeout = options
+        .timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(120));
+    pull.max_bytes = options.max_bytes.unwrap_or(ai::DEFAULT_MAX_DOWNLOAD_BYTES);
+    let outcome = match ai::pull_model(Path::new(&options.positional[0]), &pull) {
+        Ok(outcome) => outcome,
+        Err(error) => return report_error(&error),
+    };
+    if options.json {
+        println!("{}", outcome.to_json().to_compact_string());
+        return 0;
+    }
+    println!("installed model: {}", outcome.name);
+    println!("license: {}", outcome.license);
+    if let Some(url) = &outcome.license_url {
+        println!("license url: {url}");
+    }
+    println!("source: {}", outcome.source);
+    println!("cache: {}", outcome.cache_path);
+    for file in &outcome.files {
+        println!(
+            "  {}: {} bytes, {}, {} parameter(s), sha256 {}",
+            file.path, file.bytes, file.format, file.parameter_count, file.sha256
+        );
+    }
+    println!("total: {} bytes", outcome.bytes);
+    0
+}
+
+fn model_verify(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if !options.positional.is_empty() {
+        eprintln!("error: `vantyx ai verify` takes no positional arguments");
+        return 64;
+    }
+    let Some(name) = options.name.as_deref() else {
+        eprintln!("error: `vantyx ai verify` requires --name <name>");
+        return 64;
+    };
+    let cache = match model_cache_path(options.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let outcome = match ai::verify_model(&cache, name) {
+        Ok(outcome) => outcome,
+        Err(error) => return report_error(&error),
+    };
+    if options.json {
+        println!("{}", outcome.to_json().to_compact_string());
+        return if outcome.ok { 0 } else { 1 };
+    }
+    println!("model: {}", outcome.name);
+    println!("license: {}", outcome.license);
+    println!("cache: {}", outcome.cache_path);
+    for file in &outcome.files {
+        if file.ok {
+            println!(
+                "  {}: verified ({} bytes, sha256 {})",
+                file.path, file.expected_bytes, file.expected_sha256
+            );
+        } else {
+            println!(
+                "  {}: FAILED ({})",
+                file.path,
+                file.reason.as_deref().unwrap_or("unknown reason")
+            );
+        }
+    }
+    if outcome.ok {
+        println!("status: verified");
+        0
+    } else {
+        eprintln!(
+            "error: integrity verification failed for `{}`",
+            outcome.name
+        );
+        1
+    }
+}
+
+fn model_remove(args: &[String]) -> i32 {
+    let options = match parse_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    if options.help {
+        print!("{AI_USAGE}");
+        return 0;
+    }
+    if !options.positional.is_empty() {
+        eprintln!("error: `vantyx ai remove` takes no positional arguments");
+        return 64;
+    }
+    let Some(name) = options.name.as_deref() else {
+        eprintln!("error: `vantyx ai remove` requires --name <name>");
+        return 64;
+    };
+    let cache = match model_cache_path(options.cache) {
+        Ok(cache) => cache,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 64;
+        }
+    };
+    let outcome = match ai::remove_model(&cache, name) {
+        Ok(outcome) => outcome,
+        Err(error) => return report_error(&error),
+    };
+    if options.json {
+        println!("{}", outcome.to_json().to_compact_string());
+        return 0;
+    }
+    println!("removed model: {}", outcome.name);
+    println!("license: {}", outcome.license);
+    println!("cache: {}", outcome.cache_path);
+    println!(
+        "removed: {} file(s), {} bytes",
+        outcome.files, outcome.bytes
+    );
+    0
+}
+
+fn model_cache_path(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+    if let Ok(value) = std::env::var("VANTYX_AI_MODEL_CACHE")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value));
+    }
+    if let Ok(value) = std::env::var("XDG_CACHE_HOME")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value).join("vantyx").join("models"));
+    }
+    if let Ok(value) = std::env::var("HOME")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value)
+            .join(".cache")
+            .join("vantyx")
+            .join("models"));
+    }
+    Err(
+        "cannot determine a model cache directory; pass --cache <dir> or set \
+         VANTYX_AI_MODEL_CACHE"
+            .to_string(),
+    )
 }
 
 fn dataset(args: &[String]) -> i32 {
@@ -2495,6 +3093,11 @@ fn report_error(error: &ai::AiError) -> i32 {
     if error.code == ai::provider::AI_E_SCHEMA {
         eprintln!("help: tighten the schema or prompt, or raise --repair-attempts (max 3)");
     }
+    if error.code == ai::provider::AI_E_INTEGRITY {
+        eprintln!(
+            "help: the bytes do not match the manifest or the expected model format; check the source and manifest, then retry the pull"
+        );
+    }
     if error.code == ai::provider::AI_E_JSON {
         eprintln!("help: use a model with JSON mode, or raise --repair-attempts (max 3)");
     }
@@ -2554,6 +3157,18 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 }
                 options.diverse = true;
             }
+            "--dedup" => {
+                if inline.is_some() {
+                    return Err("--dedup does not take a value".into());
+                }
+                options.dedup = true;
+            }
+            "--require-citations" => {
+                if inline.is_some() {
+                    return Err("--require-citations does not take a value".into());
+                }
+                options.require_citations = true;
+            }
             "--stream" => {
                 if inline.is_some() {
                     return Err("--stream does not take a value".into());
@@ -2598,6 +3213,25 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--out" => {
                 options.out = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?))
             }
+            "--cache" => {
+                options.cache = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?))
+            }
+            "--name" => options.name = Some(take_value(flag, inline, args, &mut index)?),
+            "--max-bytes" => {
+                let value = take_value(flag, inline, args, &mut index)?;
+                options.max_bytes = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|value| (1..=ai::MAX_DOWNLOAD_BYTES).contains(value))
+                        .ok_or_else(|| {
+                            format!(
+                                "--max-bytes requires an integer from 1 to {}",
+                                ai::MAX_DOWNLOAD_BYTES
+                            )
+                        })?,
+                );
+            }
             "--index" => {
                 options.index = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?));
             }
@@ -2608,6 +3242,13 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     return Err("--source-prefix must not be empty".to_string());
                 }
                 options.source_prefix = Some(value);
+            }
+            "--exclude-prefix" => {
+                let value = take_value(flag, inline, args, &mut index)?;
+                if value.is_empty() {
+                    return Err("--exclude-prefix must not be empty".to_string());
+                }
+                options.exclude_prefix = Some(value);
             }
             "--fixture" => {
                 options.fixture = Some(PathBuf::from(take_value(flag, inline, args, &mut index)?));
@@ -2827,6 +3468,15 @@ mod tests {
         assert!(options.diverse);
         assert_eq!(options.query.as_deref(), Some("memory"));
         assert!(parse_options(&args(&["--diverse=true"])).is_err());
+    }
+
+    #[test]
+    fn parses_the_dedup_search_flag() {
+        let options = parse_options(&args(&["--dedup", "--query", "memory"])).unwrap();
+        assert!(options.dedup);
+        assert!(!options.diverse);
+        assert_eq!(options.query.as_deref(), Some("memory"));
+        assert!(parse_options(&args(&["--dedup=true"])).is_err());
     }
 
     #[test]

@@ -10,13 +10,14 @@ use super::embedding::Vector;
 use super::http::{HttpResponse, StreamHandlers, Transport};
 use super::json::{self, Json};
 use super::provider::{
-    AI_E_AUTH, AI_E_CONFIG, AI_E_JSON, AI_E_PROVIDER, AI_E_RATE_LIMIT, AiError, ChatRequest,
-    ChatResponse, ContentPart, EmbeddingRequest, EmbeddingResponse, EmbeddingUsage, FinishReason,
-    Message, Provider, ProviderCapabilities, ResponseFormat, Role, ToolCall, Usage,
+    AI_E_AUTH, AI_E_CANCELLED, AI_E_CONFIG, AI_E_JSON, AI_E_PROVIDER, AI_E_RATE_LIMIT, AiError,
+    ChatRequest, ChatResponse, ContentPart, EmbeddingRequest, EmbeddingResponse, EmbeddingUsage,
+    FinishReason, Message, Provider, ProviderCapabilities, ResponseFormat, Role, ToolCall, Usage,
 };
 use super::redact;
 use super::retry::retry_after_from_header;
 use super::sse::{SseEvent, SseParser};
+use super::stream::{CancellationToken, StreamEvent, ToolCallAssembler, ToolCallDelta};
 use super::tokens::{
     check_context_limit, estimate_embedding_tokens, estimate_request_tokens, estimate_tokens,
 };
@@ -211,12 +212,13 @@ struct ChatStreamState<'a> {
     finish_reason: FinishReason,
     usage: Option<Usage>,
     done: bool,
-    on_delta: &'a mut dyn FnMut(&str),
+    tool_calls: ToolCallAssembler,
+    on_event: &'a mut dyn FnMut(StreamEvent),
     secrets: &'a [&'a str],
 }
 
 impl<'a> ChatStreamState<'a> {
-    fn new(model: &str, on_delta: &'a mut dyn FnMut(&str), secrets: &'a [&'a str]) -> Self {
+    fn new(model: &str, on_event: &'a mut dyn FnMut(StreamEvent), secrets: &'a [&'a str]) -> Self {
         Self {
             model: model.to_string(),
             id: None,
@@ -224,7 +226,8 @@ impl<'a> ChatStreamState<'a> {
             finish_reason: FinishReason::Stop,
             usage: None,
             done: false,
-            on_delta,
+            tool_calls: ToolCallAssembler::new(),
+            on_event,
             secrets,
         }
     }
@@ -296,20 +299,61 @@ impl<'a> ChatStreamState<'a> {
         let Some(delta) = choice.get("delta") else {
             return Ok(());
         };
-        if delta
-            .get("tool_calls")
-            .and_then(Json::as_array)
-            .is_some_and(|calls| !calls.is_empty())
-        {
-            return Err(AiError::unsupported("streaming tool calls", "openai"));
+        if let Some(calls) = delta.get("tool_calls").and_then(Json::as_array) {
+            for call in calls {
+                let delta = parse_streamed_tool_call(call)?;
+                self.tool_calls.push(delta.clone())?;
+                (self.on_event)(StreamEvent::ToolCallDelta(delta));
+            }
         }
         let content = parse_content(delta.get("content"));
         if !content.is_empty() {
             self.text.push_str(&content);
-            (self.on_delta)(&content);
+            (self.on_event)(StreamEvent::TextDelta(content));
         }
         Ok(())
     }
+}
+
+fn cancelled_error() -> AiError {
+    AiError::new(AI_E_CANCELLED, "stream cancelled by caller")
+}
+
+fn parse_streamed_tool_call(call: &Json) -> Result<ToolCallDelta, AiError> {
+    let index = call
+        .get("index")
+        .and_then(Json::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or_else(|| {
+            AiError::new(
+                AI_E_PROVIDER,
+                "streamed tool call frame is missing a valid index",
+            )
+        })?;
+    let id = call
+        .get("id")
+        .and_then(Json::as_str)
+        .filter(|id| !id.is_empty())
+        .map(ToString::to_string);
+    let function = call.get("function");
+    let name = function
+        .and_then(|function| function.get("name"))
+        .and_then(Json::as_str)
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string);
+    let arguments = function
+        .and_then(|function| function.get("arguments"))
+        .map_or_else(String::new, |arguments| {
+            arguments
+                .as_str()
+                .map_or_else(|| arguments.to_compact_string(), ToString::to_string)
+        });
+    Ok(ToolCallDelta {
+        index,
+        id,
+        name,
+        arguments,
+    })
 }
 
 impl Provider for OpenAiProvider {
@@ -426,13 +470,37 @@ impl Provider for OpenAiProvider {
         budget: &mut Budget,
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ChatResponse, AiError> {
+        let mut on_event = |event: StreamEvent| {
+            if let StreamEvent::TextDelta(text) = event {
+                on_delta(&text);
+            }
+        };
+        self.chat_stream_events(request, budget, &mut on_event)
+    }
+
+    fn chat_stream_events(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        self.chat_stream_events_cancellable(request, budget, &CancellationToken::new(), on_event)
+    }
+
+    fn chat_stream_events_cancellable(
+        &self,
+        request: &ChatRequest,
+        budget: &mut Budget,
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ChatResponse, AiError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         request.validate()?;
         self.check_capabilities(request)?;
         if !self.capabilities.streaming {
             return Err(AiError::unsupported("streaming", &self.id));
-        }
-        if !request.tools.is_empty() {
-            return Err(AiError::unsupported("streaming tool calls", &self.id));
         }
         check_context_limit(request, self.capabilities.max_context_tokens)?;
         let prompt_estimate = estimate_request_tokens(request) as u64;
@@ -450,8 +518,11 @@ impl Provider for OpenAiProvider {
         let mut error_body = String::new();
         let mut parser = SseParser::default();
         let secrets = self.secrets();
-        let mut state = ChatStreamState::new(&request.model, on_delta, &secrets);
+        let mut state = ChatStreamState::new(&request.model, on_event, &secrets);
         let mut on_start = |response_status: u16, headers: &[(String, String)]| {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             status.set(response_status);
             failed.set(!(200..300).contains(&response_status));
             retry_after.set(
@@ -463,6 +534,9 @@ impl Provider for OpenAiProvider {
             Ok(())
         };
         let mut on_chunk = |chunk: &[u8]| {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             if failed.get() {
                 if error_body.len() < 64 * 1024 {
                     let remaining = 64 * 1024 - error_body.len();
@@ -478,6 +552,9 @@ impl Provider for OpenAiProvider {
                 )
             })?;
             for event in events {
+                if cancel.is_cancelled() {
+                    return Err(cancelled_error());
+                }
                 state.handle(event)?;
             }
             Ok(())
@@ -501,6 +578,9 @@ impl Provider for OpenAiProvider {
                 retry_after.get(),
             ));
         }
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         let events = parser.finish().map_err(|error| {
             AiError::new(
                 AI_E_PROVIDER,
@@ -508,15 +588,27 @@ impl Provider for OpenAiProvider {
             )
         })?;
         for event in events {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             state.handle(event)?;
         }
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let tool_calls = state.tool_calls.finish()?;
         let text = state.text;
         let prompt_tokens = state
             .usage
             .as_ref()
             .map_or(prompt_estimate, |usage| usage.prompt_tokens);
+        let completion_estimate = estimate_tokens(&text)
+            + tool_calls
+                .iter()
+                .map(|call| estimate_tokens(&call.arguments))
+                .sum::<usize>();
         let completion_tokens = state.usage.as_ref().map_or_else(
-            || estimate_tokens(&text) as u64,
+            || u64::try_from(completion_estimate).unwrap_or(u64::MAX),
             |usage| usage.completion_tokens,
         );
         let total_tokens = state.usage.as_ref().map_or_else(
@@ -536,7 +628,7 @@ impl Provider for OpenAiProvider {
                 },
                 name: None,
                 tool_call_id: None,
-                tool_calls: Vec::new(),
+                tool_calls,
             },
             finish_reason: state.finish_reason,
             usage: Usage {
@@ -997,7 +1089,7 @@ fn provider_detail(body: &str) -> String {
 mod tests {
     use super::*;
     use crate::ai::http::HttpResponse;
-    use crate::ai::provider::{AI_E_BUDGET, AI_E_UNSUPPORTED, ToolSpec};
+    use crate::ai::provider::{AI_E_BUDGET, AI_E_CANCELLED, AI_E_UNSUPPORTED, ToolSpec};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1339,8 +1431,23 @@ mod tests {
     }
 
     #[test]
-    fn stream_rejects_tools_and_tool_call_deltas() {
-        let (provider, capture) = stream_provider(200, Vec::new());
+    fn streams_and_assembles_tool_call_arguments() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"word_count","arguments":""}}]},"finish_reason":null}]}"#,
+                ),
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"text\":"}}]},"finish_reason":null}]}"#,
+                ),
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a b c\"}"}}]},"finish_reason":null}]}"#,
+                ),
+                sse(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+                sse("[DONE]"),
+            ],
+        );
         let mut budget = Budget::default();
         let mut request = ChatRequest::new("m", vec![Message::user("hi")]);
         request.tools.push(ToolSpec {
@@ -1348,23 +1455,121 @@ mod tests {
             description: "count words".into(),
             parameters: Json::object([("type", Json::from("object"))]),
         });
+        let mut events = Vec::new();
+        let response = provider
+            .chat_stream_events(&request, &mut budget, &mut |event| events.push(event))
+            .unwrap();
+        assert_eq!(
+            response.message.tool_calls,
+            vec![ToolCall {
+                id: "call-1".into(),
+                name: "word_count".into(),
+                arguments: r#"{"text":"a b c"}"#.into(),
+            }]
+        );
+        assert_eq!(response.finish_reason, FinishReason::ToolCalls);
+        assert!(response.message.content.is_empty());
+        assert_eq!(events.len(), 3);
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, StreamEvent::ToolCallDelta(_)))
+        );
+        assert_eq!(budget.used_tokens(), response.usage.total_tokens);
+    }
+
+    #[test]
+    fn chat_stream_forwards_only_text_deltas_for_tool_calls() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(r#"{"choices":[{"delta":{"content":"checking "},"finish_reason":null}]}"#),
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"word_count","arguments":"{}"}}]},"finish_reason":null}]}"#,
+                ),
+                sse(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+                sse("[DONE]"),
+            ],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let mut deltas = Vec::new();
+        let response = provider
+            .chat_stream(&request, &mut budget, &mut |delta| {
+                deltas.push(delta.to_string());
+            })
+            .unwrap();
+        assert_eq!(deltas, vec!["checking "]);
+        assert_eq!(response.message.text_content(), "checking ");
+        assert_eq!(response.message.tool_calls.len(), 1);
+    }
+
+    #[test]
+    fn stream_rejects_incomplete_tool_calls() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"word_count","arguments":"{}"}}]},"finish_reason":null}]}"#,
+                ),
+                sse("[DONE]"),
+            ],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
         let error = provider
-            .chat_stream(&request, &mut budget, &mut |_| {})
+            .chat_stream_events(&request, &mut budget, &mut |_| {})
             .unwrap_err();
-        assert_eq!(error.code, AI_E_UNSUPPORTED);
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("missing an id"));
+
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"word_count","arguments":"{\"text\":"}}]},"finish_reason":null}]}"#,
+                ),
+                sse("[DONE]"),
+            ],
+        );
+        let error = provider
+            .chat_stream_events(&request, &mut budget, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("invalid JSON"));
+    }
+
+    #[test]
+    fn cancelled_streams_stop_before_transport_or_between_events() {
+        let (provider, capture) = stream_provider(200, Vec::new());
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let token = CancellationToken::new();
+        token.cancel();
+        let error = provider
+            .chat_stream_events_cancellable(&request, &mut budget, &token, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_CANCELLED);
         assert!(capture.borrow().is_empty());
 
         let (provider, _) = stream_provider(
             200,
-            vec![sse(
-                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"x","arguments":"{}"}}]},"finish_reason":null}]}"#,
-            )],
+            vec![
+                sse(r#"{"choices":[{"delta":{"content":"first"},"finish_reason":null}]}"#),
+                sse(r#"{"choices":[{"delta":{"content":"second"},"finish_reason":"stop"}]}"#),
+                sse("[DONE]"),
+            ],
         );
-        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let token = CancellationToken::new();
+        let mut events = Vec::new();
         let error = provider
-            .chat_stream(&request, &mut budget, &mut |_| {})
+            .chat_stream_events_cancellable(&request, &mut budget, &token, &mut |event| {
+                events.push(event);
+                token.cancel();
+            })
             .unwrap_err();
-        assert_eq!(error.code, AI_E_UNSUPPORTED);
+        assert_eq!(error.code, AI_E_CANCELLED);
+        assert_eq!(events, vec![StreamEvent::TextDelta("first".into())]);
     }
 
     #[test]
@@ -1459,6 +1664,47 @@ mod tests {
         );
         request.tools.clear();
         request.seed = Some(1);
+        assert_eq!(
+            provider.chat(&request, &mut budget).unwrap_err().code,
+            AI_E_UNSUPPORTED
+        );
+    }
+
+    #[test]
+    fn rejects_media_parts_without_capability() {
+        let mut capabilities = ProviderCapabilities::openai_compatible();
+        capabilities.vision = false;
+        let provider = make_provider(200, response_body()).with_capabilities(capabilities);
+        let mut budget = Budget::default();
+        let mut request = ChatRequest::new(
+            "m",
+            vec![Message {
+                role: Role::User,
+                content: vec![ContentPart::ImageUrl {
+                    url: "https://example.com/image.png".into(),
+                    detail: None,
+                }],
+                name: None,
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            }],
+        );
+        assert_eq!(
+            provider.chat(&request, &mut budget).unwrap_err().code,
+            AI_E_UNSUPPORTED
+        );
+
+        request.messages[0].content = vec![ContentPart::AudioUrl {
+            url: "https://example.com/audio.wav".into(),
+        }];
+        assert_eq!(
+            provider.chat(&request, &mut budget).unwrap_err().code,
+            AI_E_UNSUPPORTED
+        );
+
+        request.messages[0].content = vec![ContentPart::VideoUrl {
+            url: "https://example.com/video.mp4".into(),
+        }];
         assert_eq!(
             provider.chat(&request, &mut budget).unwrap_err().code,
             AI_E_UNSUPPORTED

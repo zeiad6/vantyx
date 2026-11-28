@@ -21,11 +21,13 @@ pub mod dataset;
 pub mod embedding;
 pub mod embedding_provider;
 pub mod extract;
+pub mod grounded;
 pub mod http;
 pub mod json;
 pub mod metrics;
 pub mod mock;
 pub mod model;
+pub mod model_store;
 pub mod openai;
 pub mod provider;
 pub mod rag;
@@ -33,11 +35,13 @@ pub mod redact;
 pub mod retry;
 pub mod schema;
 pub mod sse;
+pub mod stream;
 pub mod tokens;
 pub mod tools;
 
 pub use agent::{
-    Agent, AgentConfig, AgentResult, AgentTraceEvent, AgentTraceKind, AgentTraceOutcome,
+    AGENT_STATE_VERSION, Agent, AgentConfig, AgentResult, AgentState, AgentTraceEvent,
+    AgentTraceKind, AgentTraceOutcome, MAX_AGENT_STATE_BYTES,
 };
 pub use bm25::{Bm25Hit, Bm25Index};
 pub use budget::Budget;
@@ -58,6 +62,13 @@ pub use embedding_provider::{
     EmbeddingCacheStats, HashEmbeddingProvider,
 };
 pub use extract::{Extraction, MAX_REPAIR_ATTEMPTS, extract};
+pub use grounded::{
+    GroundedAnswer, GroundedCitation, GroundingPrompt, GroundingStatus, MAX_GROUNDING_ANSWER_BYTES,
+    MAX_GROUNDING_CITATIONS, MAX_GROUNDING_PROMPT_BYTES, MAX_GROUNDING_QUOTE_BYTES,
+    MAX_GROUNDING_QUOTES, MAX_GROUNDING_SOURCES, MAX_UNCITED_SEGMENTS, MIN_GROUNDING_QUOTE_BYTES,
+    MIN_UNCITED_WORDS, NOT_FOUND_ANSWER, QuoteCheck, build_grounding_messages,
+    verify_grounded_answer,
+};
 pub use http::{
     ChunkCallback, HttpResponse, HttpTransport, NetworkPolicy, StartCallback, StreamHandlers,
     Transport,
@@ -68,6 +79,12 @@ pub use mock::{EchoProvider, MockProvider};
 pub use model::{
     ModelFormat, ModelSummary, Sha256, ShardSummary, TensorTypeSummary, inspect as inspect_model,
 };
+pub use model_store::{
+    DEFAULT_MAX_DOWNLOAD_BYTES, INSTALL_SCHEMA, INSTALLED_MANIFEST, InstalledFile, InstalledModel,
+    MANIFEST_SCHEMA, MAX_DOWNLOAD_BYTES, MAX_MANIFEST_BYTES, MAX_MODEL_FILES, ManifestFile,
+    ModelManifest, PullOptions, PullOutcome, PulledFile, RemoveOutcome, VerifiedFile,
+    VerifyOutcome, pull as pull_model, remove as remove_model, verify as verify_model,
+};
 pub use openai::OpenAiProvider;
 pub use provider::{
     AiError, ChatRequest, ChatResponse, ContentPart, EmbeddingRequest, EmbeddingResponse,
@@ -77,8 +94,9 @@ pub use provider::{
 };
 pub use rag::{
     Chunk, ChunkOptions, DEFAULT_MMR_LAMBDA, Document, EvalQuery, EvalReport, IncrementalPlan,
-    IngestOptions, RagIndex, RetrievalHit, ReuseStats, SearchMode, chunk_document,
-    collect_documents, embed_chunks, embed_query, evaluate, parse_eval_queries,
+    IngestOptions, MAX_FILTER_EXTENSION_BYTES, MAX_FILTER_EXTENSIONS, RagIndex, RetrievalHit,
+    ReuseStats, SearchFilter, SearchMode, chunk_document, collect_documents, embed_chunks,
+    embed_query, evaluate, parse_eval_queries,
 };
 pub use retry::{
     DEFAULT_MAX_RETRIES, MAX_RETRIES, RetryPolicy, RetryingProvider, retry_after_from_header,
@@ -86,6 +104,11 @@ pub use retry::{
 };
 pub use schema::{SchemaError, validate as validate_schema};
 pub use sse::{SseEvent, SseParser};
+pub use stream::{
+    CancellationToken, MAX_STREAM_TOOL_ARGUMENT_BYTES, MAX_STREAM_TOOL_ARGUMENTS_TOTAL_BYTES,
+    MAX_STREAM_TOOL_CALLS, MAX_STREAM_TOOL_DELTAS, MAX_STREAM_TOOL_ID_BYTES,
+    MAX_STREAM_TOOL_NAME_BYTES, StreamEvent, ToolCallAssembler, ToolCallDelta,
+};
 pub use tokens::{
     check_context_limit, estimate_embedding_tokens, estimate_request_tokens, estimate_tokens,
 };

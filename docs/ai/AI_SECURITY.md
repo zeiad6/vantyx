@@ -1,6 +1,6 @@
 # AI Security Model
 
-Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, and bounded metadata-only agent traces are implemented; later-phase controls are design only
+Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, bounded metadata-only agent traces, agent checkpoint validation/persistence controls, provider-neutral chat/media request validation, and explicit manifest-driven model cache controls are implemented; later-phase controls are design only
 Date: 2026-11-28
 Related: `SECURITY.md`, `AI_ARCHITECTURE.md`, `docs/security-audit-2026-11-22.md`
 
@@ -40,16 +40,49 @@ privilege, and honest documentation of residual risk.
   size/dimension mismatches before search state is rebuilt. Saves use an atomic
   rename and mode 0600 on Unix. Index files contain full chunk text and vectors,
   so they are sensitive local data and are **not encrypted** by this layer.
-- The optional search source-prefix filter only narrows ranked chunks after the
-  index is loaded; it is not a filesystem or authorization boundary.
-- Every retrieval hit carries a source path and line range. No answer is
-  generated, so no grounding claim is made; retrieved text is untrusted input.
+- Search filters (included prefix, excluded prefix, and extension allowlist)
+  only narrow ranked chunks after the index is loaded; they are bounded
+  metadata selectors, not a filesystem or authorization boundary.
+- Every retrieval hit carries a source path and line range. Retrieved text is
+  untrusted input.
+- Grounded generation (`vantyx ai ask`) sends retrieved text to the selected
+  chat provider only when explicitly invoked. Source text is JSON-escaped and
+  the system prompt instructs the model to ignore embedded instructions, but
+  prompt injection is not prevented; the model receives no tools in this path.
+- Answer verification resolves `[n]` markers and exact quoted spans and flags
+  long uncited sentences. It does not prove entailment or detect a false claim
+  that cites a real source; `cited` is not a truth or confidence claim.
+- Grounded prompts are capped at 24 KiB, answers at 16 KiB, sources at 8,
+  citation markers at 64, and checked quotes at 32. `ask` metrics omit prompts,
+  sources, and answers.
 - JSON and JSON Schema validation enforce depth, size, duplicate-key, and
   schema-shape limits; invalid model output is rejected with a path.
+- Chat requests are validated before transport: message roles and tool-result
+  linkage, unique tool-call ids, text-only tool results, media URL schemes
+  (`https`, `http`, `data` only), media MIME types, base64 payload shape, image
+  `detail` values, and per-part/message/total character caps. Errors never echo
+  a media URL, and validation never fetches a URL or decodes a payload.
+- Model weights are never downloaded implicitly. `vantyx ai pull` requires an
+  explicit manifest with a source, license, byte size, and SHA-256 per file;
+  URLs are `http(s)` only, loopback HTTP is allowed, and remote HTTPS requires
+  `--allow-network`. Downloads stream into a private staging directory, abort
+  on the declared size or the 32 GiB default / 64 GiB hard cap, verify the
+  digest and byte count, require a GGUF/Safetensors format matching the file
+  extension, and install by atomic rename. Cache names are single components,
+  and manifest paths are relative, bounded, and free of dot components;
+  symbolic-link entries, unknown directories, and manifests outside the
+  expected shape are refused by `verify` and `remove`.
+  Model files are never executed or extracted.
 - Tool capabilities are explicit and deny by default; path tools canonicalize
   roots and reject traversal; no write, shell, or network tool ships yet.
 - Agent loops enforce step, tool, token, and wall-clock budgets and observe a
   cancellation flag.
+- Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
+  before use, written atomically with mode `0600` on Unix, and accepted for
+  resume only when the provider, model, and system prompt match. They contain
+  the full conversation and are not encrypted; callers must store them
+  privately. A completed tool batch is never replayed, but a crash during a
+  batch can repeat that batch. See `AGENT_STATE.md`.
 - API keys are read only from a named environment variable; errors, metrics,
   and CLI output redact secrets and never include prompts or responses.
 - Provider retries are bounded and provider-neutral: default 2, hard ceiling 8,
@@ -69,6 +102,7 @@ privilege, and honest documentation of residual risk.
 ## Not yet enforced (planned)
 
 - Keyring-backed credential storage.
+- Checkpoint encryption or OS-level key wrapping.
 - A concurrency limiter and backpressure.
 - OS/process sandboxing for tools.
 - Model download checksums, signatures, and license gates.
@@ -103,6 +137,9 @@ privilege, and honest documentation of residual risk.
 | T-AI-19 | Citation spoofing / grounding overclaim | A chunk is presented as proof of an answer it does not support | Hits expose source and line ranges; no generation or grounding claim is made | Future grounded generation will need citation verification |
 | T-AI-20 | Ingestion denial of service | A huge tree, pathological line, or enormous query exhausts memory | File/count/byte/chunk/query limits; pathological-line splitting; bounded top-k | Large permitted corpora still consume proportional time and memory |
 | T-AI-21 | Trace leakage | An agent trace copies a prompt, tool argument, or secret into logs | Metadata-only events; no payload text; bounded model-controlled labels; traces stay in-process unless the caller persists them (ADR-0060) | Tool names and error codes are metadata a caller may still retain |
+| T-AI-22 | Agent checkpoint leakage or tampering | A state file exposes prompts/tool results, or is edited to resume under a different provider, model, or prompt | Strict JSON and structural validation; 4 MiB and per-field caps; atomic `0600` writes; provider/model/system-prompt match checks; no tool execution during load | Not encrypted; a same-user attacker can rewrite a structurally valid checkpoint |
+| T-AI-23 | Media URL or oversized chat payload | A crafted `file:`/`data:` URL, wrong MIME type, or enormous content part reaches a provider or exhausts memory | Scheme allowlist, MIME-to-part checks, base64 shape check, image `detail` allowlist, 1 Mi-character part and 16 Mi-character request caps; errors omit URLs | No fetch or decode; provider-side modality support still varies |
+| T-AI-24 | Malicious or corrupted model download | A manifest points at a `file:` URL, path traversal, an oversized body, a wrong model format, or bytes that do not match the declared digest | Explicit manifest only; `http(s)` scheme and network policy; safe single-component names/paths; declared-size and total caps; streaming SHA-256 and byte-count checks; GGUF/Safetensors inspection; atomic staging; symlink refusal; `verify` and `remove` validate the installed manifest | The manifest itself is trusted; SHA-256 is not a signature; a same-user attacker can rewrite the cache; no TLS pinning, malware scanning, or license enforcement |
 
 ## Capability model
 
@@ -240,6 +277,10 @@ target platform.
 | Agent steps | 8 | loop |
 | Tool calls per step | 4 | loop |
 | Tool calls per run | 16 | registry |
+| Streamed tool calls per response | 8 | assembler |
+| Streamed tool-call arguments | 64 KiB per call / 256 KiB total | assembler |
+| Streamed tool-call id / name | 256 B / 128 B | assembler |
+| Streamed tool-call delta frames | 4,096 | assembler |
 | Concurrent requests | 4 | semaphore/pool |
 | Retries | 2 (hard max 8) | provider decorator |
 | Retry delay | 4 s ceiling | retry policy |
@@ -250,6 +291,20 @@ target platform.
 
 Limits are configurable but cannot be disabled silently. Hitting one returns a
 stable error naming the limit.
+
+## Cancellation and abort
+
+- A `CancellationToken` is shared by clone and checked before and after each
+  streamed call, between SSE frames, and before every retry. The
+  OpenAI-compatible adapter aborts the transport on cancellation, which closes
+  the loopback reader or kills the `curl` child.
+- Cancellation is `AI_E_CANCELLED` and is never retried. A cancelled agent run
+  executes no further tool.
+- The token stops work the caller already started. It is not a permission
+  check and does not roll back a tool that has already completed.
+- A cancelled stream does not record partial token usage; budgets account only
+  completed calls. Callers that can cancel repeatedly should enforce their own
+  request-count or wall-clock limit.
 
 ## Security testing requirements
 
