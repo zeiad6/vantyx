@@ -1290,3 +1290,233 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: No new assertions; the existing e2e and native suites are the regression. Direct runs of the built test binaries with `TMPDIR=/proc TMP=/proc TEMP=/proc` passed 137/137 e2e and 165/165 native.
 - Verification: 2026-11-28 — `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all` clean; `cargo build --release` succeeded; the targeted `utf8_bom` and `build_refuses_to_overwrite_a_source_file` tests passed; direct e2e binary with `/proc` temp variables = 137 passed; direct native binary with `/proc` temp variables = 165 passed; full `cargo test` = 789 passed (425 library unit + 15 CLI unit + 47 AI integration + 137 e2e + 165 native, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 165 passed; sanitized native (ASan + UBSan, leak detection disabled) = 165 passed; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; fuzz smoke passed; 13 skills; 132 links in 209 Markdown files.
 - Scope limits: Only test-spawned processes are controlled. `cargo test` itself still uses the ambient temp directory for its own bookkeeping, and a manual `rustc` build without Cargo falls back to the process temp directory. The private root is removed at process start, not at process exit, so completed runs leave artifacts under the target directory.
+
+### T-128 — Tuple types, destructuring, and tuple patterns
+- Priority: P2 (language expressiveness)
+- Status: VERIFIED locally on 2026-11-28; commit `8f862fa`; final branch CI run 46194083216 green on `ce14b2f`
+- Description: The language had no structural product type, so pairing values required ad-hoc structs. T-128 adds structural tuple types, tuple literals, numeric field access, local and top-level `let` destructuring, tuple parameters, tuple patterns, display, and equality in the interpreter.
+- Acceptance: `(Int, Str)` values are structural and immutable; `.0`/`.1` access and nested destructuring work; tuple patterns participate in `match`; equality is elementwise and display is structural; arity/type mismatches are `E0301`/`E0304`/`E0316`; tuple writes are `E0306` statically and `R0010` through `Any`; every native tuple construct is rejected with `E0401` and a concrete help message.
+- Dependencies: ADR-0059.
+- Implementation: `src/ast.rs`, `src/parser.rs`, `src/types.rs`, `src/checker.rs`, `src/interp.rs`, `src/value.rs`, `src/lint.rs`, and the `E0401` boundary in `src/ir.rs`; ADR-0059, specification §2.1/§2.4/§4/§5.7–§5.9/§9, and `docs/type_system.md`.
+- Tests: 13 library unit, 8 e2e, and 1 native test cover literals, field access, local/top-level destructuring, patterns, equality, display, nesting, diagnostics, and the native rejection.
+- Verification: 2026-11-28 — `cargo test` = 842 passed (460 library unit + 15 CLI unit + 56 AI integration + 145 e2e + 166 native, 0 failed); fmt and clippy clean; debug and release builds succeeded.
+- Scope limits: No tuple mutation, tuple iteration, tuple spread, named tuple fields, variadic tuples, or tuple comparison ordering.
+
+### T-129 — `trim_start` and `trim_end`
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `d70c36c`; final branch CI run 46194083216 green
+- Description: `trim` removed whitespace from both ends but callers could not trim one side. T-129 adds `trim_start(text: Str) -> Str` and `trim_end(text: Str) -> Str` in both engines with the same Unicode `White_Space` table as `trim`.
+- Acceptance: Only the requested side is removed; empty and all-whitespace text return `""`; non-`Str` arguments are `E0301`, wrong arity is `E0302`, and `Any` non-strings are `R0005`; the native backend uses the shared UTF-8 whitespace decoder and rejects dynamic `Any` arguments with `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; ADR-0028 amendment and specification §6.
+- Tests: `trim_start_and_trim_end_boundaries`, extended text round trips and static-error tests, and the differential `trim_start_and_trim_end_boundaries_match` plus extended text-builtin tests.
+- Verification: 2026-11-28 — `cargo test` = 844 passed (460 library unit + 15 CLI unit + 56 AI integration + 146 e2e + 167 native, 0 failed); GCC native 167; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No trimming by a custom character set, no locale rules, and no grapheme-cluster trimming.
+
+### T-132 — `repeat`
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `6fa7ad0`; final branch CI run 46194083216 green
+- Description: T-132 adds `repeat(text: Str, count: Int) -> Str` for bounded text repetition in both engines.
+- Acceptance: `count <= 0` returns `""`; multibyte text repeats by bytes without splitting scalars; a result that cannot be represented raises `R0016` before allocation; arguments evaluate left to right; non-`Str`/non-`Int` arguments are `E0301`, wrong arity is `E0302`, and dynamic mismatches are `R0005`; native rejects `Any` arguments with `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with an overflow-checked C helper; specification §6.
+- Tests: `text_repeat_boundaries`, `text_repeat_rejects_unrepresentable_result`, `text_repeat_dynamic_arguments_fail_at_runtime`, `text_repeat_rejects_static_type_and_arity_errors`, the differential boundary and overflow tests, `dynamic_repeat_is_rejected_with_e0401`, and left-to-right evaluation.
+- Verification: 2026-11-28 — `cargo test` = 851 passed (460 library unit + 15 CLI unit + 56 AI integration + 150 e2e + 170 native, 0 failed); GCC native 170; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No separator, no repeat-by-grapheme semantics, and no streaming builder.
+
+### T-133 — `lines`
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `7233821`; final branch CI run 46194083216 green
+- Description: T-133 adds `lines(text: Str) -> List[Str]` with Rust-compatible line splitting in both engines.
+- Acceptance: Split on `\n`; remove one `\r` before each `\n`; a trailing newline adds no empty field; a lone `\r` is preserved; empty input returns `[]`; non-`Str` arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `text_lines_boundaries`, `text_lines_rejects_non_str_arguments`, `text_lines_dynamic_arguments_fail_at_runtime`, `text_lines_boundaries_match`, and `dynamic_lines_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 856 passed (460 library unit + 15 CLI unit + 56 AI integration + 153 e2e + 172 native, 0 failed); GCC native 172; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No universal-newline splitting beyond `\r\n`/`\n`, no grapheme segmentation, and no line-ending preservation.
+
+### T-134 — Unicode scalar substring search (`index_of`)
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `2ab6805`; final branch CI run 46194083216 green
+- Description: T-134 adds `index_of(text: Str, needle: Str) -> Int`, returning the Unicode scalar index of the first occurrence or `-1`.
+- Acceptance: Empty needle returns `0`; missing and empty-haystack cases return `-1`; indexes count decoded scalars, not bytes; arguments evaluate left to right; non-`Str` arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `text_index_of_boundaries`, `text_index_of_rejects_non_str_arguments`, `text_index_of_dynamic_arguments_fail_at_runtime`, `text_index_of_boundaries_match`, and `dynamic_index_of_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 861 passed (460 library unit + 15 CLI unit + 56 AI integration + 156 e2e + 174 native, 0 failed); GCC native 174; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No overlapping or reverse search, no regex, and no grapheme-aware indexing.
+
+### T-135 — Positional list insertion and removal (`insert`, `remove_at`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `4da8270`; final branch CI run 46194083216 green
+- Description: T-135 adds `insert(list: List[T], index: Int, value: T) -> Unit` and `remove_at(list: List[T], index: Int) -> T` in both engines.
+- Acceptance: `insert` accepts `0..=len`, shifts later elements right, and mutates through every alias; `remove_at` accepts `0..len-1`, returns the removed value, and compacts in order; out-of-range indexes are `R0003` before mutation; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057 container contracts.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `list_insert_and_remove_at_boundaries`, `list_insert_and_remove_at_reject_static_errors`, `list_insert_and_remove_at_dynamic_values_fail_at_runtime`, `list_insert_and_remove_at_out_of_range`, the differential boundary/evaluation-order/out-of-range tests, and the dynamic `E0401` tests.
+- Verification: 2026-11-28 — `cargo test` = 870 passed (460 library unit + 15 CLI unit + 56 AI integration + 160 e2e + 179 native, 0 failed); GCC native 179; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No range insertion/removal, no bulk variants, and no in-place element update beyond existing index assignment.
+
+### T-136 — Half-open list and string slicing (`slice`)
+- Priority: P2 (standard library: collections and text)
+- Status: VERIFIED locally on 2026-11-28; commit `e0335ad`; final branch CI run 46194083216 green
+- Description: T-136 adds `slice(list: List[T], start: Int, end: Int) -> List[T]` and `slice(text: Str, start: Int, end: Int) -> Str` with half-open bounds.
+- Acceptance: Requires `0 <= start <= end <= len`; list results are new shallow-copied lists and string indexes count Unicode scalars; out-of-range is `R0003` naming the requested range; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `slice_list_and_string_boundaries`, `slice_rejects_static_errors`, `slice_dynamic_values_work_or_fail_at_runtime`, `slice_out_of_range_reports_the_range`, the differential boundary/evaluation-order/out-of-range tests, and `dynamic_slice_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 878 passed (460 library unit + 15 CLI unit + 56 AI integration + 164 e2e + 183 native, 0 failed); GCC native 183; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No negative indexes, no step, no slice assignment, and no grapheme-aware string bounds.
+
+### T-137 — Bulk list append (`extend`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `92de5a3`; final branch CI run 46194083216 green
+- Description: T-137 adds `extend(list: List[T], values: List[T]) -> Unit`, appending every source element in order through the destination alias.
+- Acceptance: `extend(xs, xs)` doubles the list safely; empty destination/source literals adopt the other list's element type; the destination mutates in place and the source is unchanged; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with a reserve-before-copy helper; specification §6.
+- Tests: `extend_appends_in_order_and_aliases`, `extend_rejects_static_errors`, `extend_dynamic_values_work_or_fail_at_runtime`, the differential in-order/evaluation-order/empty-literal tests, and `dynamic_extend_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 885 passed (460 library unit + 15 CLI unit + 56 AI integration + 167 e2e + 187 native, 0 failed); GCC native 187; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No iterator sources, no append-one fast path, and no capacity API.
+
+### T-138 — Structural list search (`index_of`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `8d94f78`; final branch CI run 46194083216 green
+- Description: T-138 adds `index_of(list: List[T], value: T) -> Int` using the same structural equality as `contains` and `==`.
+- Acceptance: Returns the first equal index or `-1`; nested lists, maps, structs, enums, and tuples compare structurally and cycle-safely; a direct empty list literal adopts `T` from the value; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057, ADR-0059.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `list_index_of_uses_structural_equality`, `list_index_of_rejects_static_errors`, `list_index_of_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order/empty-literal tests, and `dynamic_list_index_of_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 892 passed (460 library unit + 15 CLI unit + 56 AI integration + 170 e2e + 191 native, 0 failed); GCC native 191; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No comparator, no search from an offset, and no reverse search.
+
+### T-139 — Checked in-place list swapping (`swap`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `8b6d57d`; final branch CI run 46194083216 green
+- Description: T-139 adds `swap(list: List[T], first: Int, second: Int) -> Unit` for checked in-place element exchange.
+- Acceptance: Both indexes must be in `0..len`; equal indexes are a no-op; mutations are visible through every alias; out-of-range is `R0003` before mutation; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `swap_reorders_elements_in_place`, `swap_rejects_static_errors`, `swap_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order/out-of-range tests, and `dynamic_swap_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 899 passed (460 library unit + 15 CLI unit + 56 AI integration + 173 e2e + 195 native, 0 failed); GCC native 195; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No sorting shortcut and no multi-element rotation.
+
+### T-140 — Map lookup with a fallback (`get_or`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `c839062`; final branch CI run 46194083216 green
+- Description: T-140 adds `get_or(map: Map[K, V], key: K, default: V) -> V`, returning the value for a structurally equal key or the eager default.
+- Acceptance: Present keys return the stored value; missing keys return `default`; the default is evaluated eagerly and arguments run left to right; an empty map literal adopts `K`/`V` from the key/default; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `get_or_reads_present_and_missing_keys`, `get_or_rejects_static_errors`, `get_or_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order/empty-map tests, and `dynamic_get_or_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 906 passed (460 library unit + 15 CLI unit + 56 AI integration + 176 e2e + 199 native, 0 failed); GCC native 199; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No lazy default and no `Option`/`Result` return.
+
+### T-141 — In-place stable list sorting (`sort`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `2170ff0`; final branch CI run 46194083216 green
+- Description: T-141 adds `sort(list: List[T]) -> Unit` for in-place ascending scalar sorting with the same stable tie, signed-zero, and NaN rules as `sorted`.
+- Acceptance: `T` is `Int`, `Float`, `Str`, or `Bool`; equal values keep input order; `-0.0` and `0.0` compare equal and every `NaN` sorts last; mutations are visible through every alias; non-scalar/non-list arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0050.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with a stable merge sort; specification §6 and ADR-0050.
+- Tests: `sort_orders_scalar_lists_in_place`, `sort_rejects_non_scalar_lists_and_wrong_arity`, `sort_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order tests, and `any_sort_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 912 passed (460 library unit + 15 CLI unit + 56 AI integration + 179 e2e + 202 native, 0 failed); GCC native 202; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No comparator/key/descending flag, no structural ordering, and no deduplication.
+
+### T-142 — Unicode whitespace splitting (`split_whitespace`)
+- Priority: P2 (standard library: text)
+- Status: VERIFIED locally on 2026-11-28; commit `5452e42`; final branch CI run 46194083216 green
+- Description: T-142 adds `split_whitespace(text: Str) -> List[Str]`, splitting on runs of Unicode `White_Space`.
+- Acceptance: Leading, trailing, and repeated whitespace produce no empty fields; all Unicode `White_Space` scalars split; other format characters do not; non-`Str` arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`; arguments evaluate left to right.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `split_whitespace_uses_unicode_white_space`, `split_whitespace_rejects_non_str_arguments`, `split_whitespace_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order tests, and `dynamic_split_whitespace_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 918 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 205 native, 0 failed); GCC native 205; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No maximum-split count and no custom whitespace set.
+
+### T-143 — Native tuple Stage 1
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `307eaac`; final branch CI run 46194083216 green
+- Description: Tuples were interpreter-only and rejected natively with `E0401`. Stage 1 adds C struct layouts for statically typed tuples, construction, field access, display, equality, `type`, and nesting in lists, maps, structs, and enum payloads.
+- Acceptance: Tuple literals evaluate left to right into a zeroed struct; field access reads the synthesized positional field; display and structural equality match the interpreter; tuple types can appear in every supported composite position; tuples containing `Any` are still rejected with `E0401`.
+- Dependencies: ADR-0059, T-128.
+- Implementation: `src/codegen_c.rs` tuple descriptors, synthesized `Vantyx_t_*` layouts, tuple expression/field/display/equality helpers; `src/ir.rs` typing; ADR-0059 amendment and specification §11.
+- Tests: Eight differential native tests cover construction, field access, nesting in structs/enums/lists/maps, display, equality, `type`, evaluation order, and the `Any`-element `E0401` boundary.
+- Verification: 2026-11-28 — `cargo test` = 926 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 213 native, 0 failed); GCC native 213; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: Stage 1 covers static tuple types only; tuple patterns and destructuring remained interpreter-only until T-144–T-147; tuple values are intentionally leaked.
+
+### T-144 — Native tuple patterns
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `afa25a2`; final branch CI run 46194083216 green
+- Description: T-144 lowers tuple patterns in `match` statements and expressions to positional field tests and binding reads.
+- Acceptance: Literal, nested, range, enum, guard, and top-level or-pattern combinations match the interpreter; each tuple element is read once; unreachable-arm coverage stays sound; `Any` tuple patterns remain rejected with `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/codegen_c.rs` pattern lowering over synthesized tuple fields; `src/ir.rs` pattern typing; ADR-0059 amendment and specification §11.
+- Tests: Three differential native tests cover tuple patterns, nested payload combinations, guards, and or-patterns.
+- Verification: 2026-11-28 — `cargo test` = 929 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 216 native, 0 failed); GCC native 216; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No tuple pattern against a dynamic tuple, and no tuple spread.
+
+### T-145 — Native top-level tuple destructuring
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `4c15a6a`; final branch CI run 46194083216 green
+- Description: T-145 lowers top-level `let`/`var` tuple destructuring into a single initializer temporary followed by ordered global initialization.
+- Acceptance: The initializer evaluates once; globals initialize in pattern order; `R0009` uninitialized reads are preserved; nested tuples and enum/struct elements match the interpreter; `Any` shapes remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/codegen_c.rs` global initialization lowering; `src/ir.rs`; ADR-0059 amendment and specification §11.
+- Tests: Three differential native tests cover top-level destructuring, error behavior, and global initialization order.
+- Verification: 2026-11-28 — `cargo test` = 932 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 219 native, 0 failed); GCC native 219; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No destructuring assignment to existing globals and no dynamic top-level tuple.
+
+### T-146 — Tuple destructuring in `for` bindings
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `e383b24`; final branch CI run 46194083216 green
+- Description: T-146 adds tuple-pattern loop bindings for `for` loops over lists, maps, ranges, strings, and enumerated tuples.
+- Acceptance: The loop value is read once, then destructured in pattern order; nested tuples, `_`, and single-element tuples work; bindings are immutable and linted individually; `Any` element shapes remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; ADR-0059 amendment and specification §5.
+- Tests: Four e2e and three differential native tests cover list, map, nested, wildcard, one-element, and runtime-error cases.
+- Verification: 2026-11-28 — `cargo test` = 939 passed (460 library unit + 15 CLI unit + 56 AI integration + 186 e2e + 222 native, 0 failed); GCC native 222; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No tuple iteration itself and no mutable destructured loop bindings.
+
+### T-147 — Tuple destructuring in function parameters
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `35712c1`; final branch CI run 46194083216 green
+- Description: T-147 allows tuple-pattern parameters such as `fn f((a, b): (Int, Str))` in both engines.
+- Acceptance: The function keeps one positional C parameter under a hidden name and destructures at entry in pattern order; nested tuples, `_`, and one-element tuples work; bindings are immutable and linted individually; static arity/type errors and dynamic `R0005` match; `Any` tuple parameters remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; ADR-0059 amendment and specification §5.
+- Tests: Four e2e and four differential native tests cover destructuring, static errors, runtime shape checks, and individual lint findings.
+- Verification: 2026-11-28 — `cargo test` = 948 passed (461 library unit + 15 CLI unit + 56 AI integration + 190 e2e + 226 native, 0 failed); GCC native 226; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No default parameter values and no tuple spread.
+
+### T-148 — Unicode scalar conversion builtins (`ord` and `chr`)
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `932d898`; final branch CI run 46194083216 green
+- Description: T-148 adds `ord(text: Str) -> Int` and `chr(code: Int) -> Str` for one-scalar conversion in both engines.
+- Acceptance: `ord` requires exactly one Unicode scalar; `chr` accepts `1..=0x10FFFF` excluding surrogates and rejects NUL; invalid domains are `R0016` with the observed count/code; static mismatches are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`; arguments evaluate once.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with shared UTF-8 decode/encode helpers; specification §6.
+- Tests: Four e2e and three differential native tests cover 1–4-byte scalars, round trips, empty/multi-scalar `ord`, NUL/negative/surrogate/out-of-range `chr`, evaluation order, and the `Any` boundary.
+- Verification: 2026-11-28 — `cargo test` = 955 passed (461 library unit + 15 CLI unit + 56 AI integration + 194 e2e + 229 native, 0 failed); GCC native 229; sanitized native 229; 100/100 differential fuzz on seed 1.
+- Scope limits: `chr(0)` is rejected because native strings are NUL-terminated; no `char` type, case conversion, normalization, or grapheme segmentation.
+
+### T-149 — Coverage-based unreachable pattern warnings
+- Priority: P3 (diagnostics)
+- Status: VERIFIED locally on 2026-11-28; commit `526edfd`; final branch CI run 46194083216 green
+- Description: `W0003` only caught duplicate literal alternatives. T-149 adds coverage/subsumption analysis so later arms that cannot match are reported for `Int` ranges, literals inside ranges, tuple shapes, variant shapes, and or-patterns.
+- Acceptance: Interval unions decide `Int` range coverage; literals inside earlier ranges are covered; recursive tuple/variant/or subsumption is type-aware; guarded arms contribute no coverage; an arm already reporting `W0003` or any error is not reported twice; `Any`-shaped payloads never mark later binders covered.
+- Dependencies: ADR-0022, ADR-0037.
+- Implementation: `src/checker.rs` adds `covered_ranges`, interval insertion/coverage helpers, `pattern_subsumes`/`pattern_fully_covered`/`pattern_arg_subsumes`, and type-aware tuple/variant coverage; ADR-0022 amendment and specification §5.
+- Tests: Sixteen checker unit tests cover range unions, literal/range interactions, tuple/variant subsumption, guards, `Any` soundness, and suppression behavior; `cargo test` = 971 passed (477 library unit + 15 CLI unit + 56 AI integration + 194 e2e + 229 native, 0 failed); GCC native 229; sanitized native 229; 100/100 differential fuzz.
+- Scope limits: No full Maranget usefulness algorithm; single-pattern subsumption only; no combining several earlier non-or patterns, literal+range interval complements, or nested multi-dimensional interval unions. Commit `12134d5` also shortened Unix-socket test fixture names for `sun_path` limits.
+
+### T-150 — List enumeration (`enumerate`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `ce14b2f`; CI run 46194083216 green
+- Description: T-150 adds `enumerate(list: List[T]) -> List[(Int, T)]`, pairing each element with its zero-based index.
+- Acceptance: The input is unchanged; elements are shallow-copied into new tuples; the result works with tuple destructuring and indexing; an annotated empty list returns `[]`; static non-lists are `E0301`, wrong arity is `E0302`, dynamic non-lists are `R0005`; native `Any` and untyped empty lists remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with `vantyx_list_enumerate` and `offsetof`; specification §6.
+- Tests: Four e2e and three differential native tests cover strings, ranges, bools, floats, nested lists, structs, enums, tuples, empty annotated lists, aliasing, tuple equality, static/dynamic errors, and the `Any` boundary; the differential fuzzer's collection shape prints and destructures `enumerate`.
+- Verification: 2026-11-28 — `cargo test` = 978 passed (477 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 232 native, 0 failed); GCC native 232; sanitized native 232; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; 136 links in 234 Markdown files; CI run 46194083216 green.
+- Scope limits: No lazy iterator/generator, no `zip`/`map`/`filter`, no `start` offset, and no named tuple fields.
