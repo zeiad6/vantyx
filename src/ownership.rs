@@ -15,7 +15,7 @@
 //! (that needs Stage-2 flow/liveness analysis) and `Fresh` scalars carry no
 //! reclamation payload.
 
-use crate::ir::{IrExpr, IrExprKind, IrStrPart};
+use crate::ir::{IrExpr, IrExprKind, IrStrPart, IrType};
 
 /// Ownership/aliasing fact for a typed IR expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +98,69 @@ pub fn verify_reclamation(expr: &IrExpr) -> Result<(), ReclamationRejected> {
     }
 }
 
+/// Whether `display_value` allocates a fresh heap string for this type.
+///
+/// `Str` returns the borrowed argument and `Bool`/`Unit` return static
+/// literals. Every other supported native type renders through a helper that
+/// allocates. The match is exhaustive so a new IR type must decide explicitly.
+fn display_allocates(ty: &IrType) -> bool {
+    match ty {
+        IrType::Int | IrType::Float | IrType::List(_) | IrType::Map(_, _) => true,
+        IrType::Tuple(_) | IrType::Struct(_) | IrType::Enum(_) => true,
+        IrType::Str | IrType::Bool | IrType::Unit => false,
+    }
+}
+
+/// Whether a typed `Str` expression provably produces a fresh heap string
+/// that its caller owns and may free after the value is no longer observable.
+///
+/// This is the Stage-2 ownership fact used by the top-level `print`
+/// reclamation site. It is deliberately narrower than "allocates sometimes":
+/// `trim`/`trim_start`/`trim_end` may return their input, so they are owned
+/// only when that input is already provably fresh; `repeat` may return its
+/// input or a static empty string, so it is never owned. A binding, field,
+/// index, call, match result, or any unknown construct is never owned.
+pub fn string_owned(expr: &IrExpr) -> bool {
+    if expr.ty != IrType::Str {
+        return false;
+    }
+    match &expr.kind {
+        IrExprKind::Str(parts) => match parts.as_slice() {
+            [] => false,
+            [IrStrPart::Text(_)] => false,
+            [IrStrPart::Value(value)] => value_renders_owned(value),
+            _ => true,
+        },
+        IrExprKind::Binary {
+            op: crate::ast::BinOp::Add,
+            ..
+        } => true,
+        IrExprKind::Builtin { name, args } => match name.as_str() {
+            // `str(Str)` returns its argument and `str(Bool)`/`str(Unit)`
+            // return static literals; other displays allocate.
+            "str" => args.first().is_some_and(value_renders_owned),
+            "chr" | "read_file" | "replace" | "join" | "slice" => true,
+            "path_join" | "path_parent" | "path_name" | "path_stem" | "path_extension" => true,
+            // These may return a fresh input unchanged. They are owned only
+            // when that input is itself provably fresh.
+            "trim" | "trim_start" | "trim_end" => args.first().is_some_and(string_owned),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// A value rendered by `display_value`/interpolation. A `Str` value is
+/// borrowed unless it is itself a fresh allocation; other types allocate
+/// except `Bool`/`Unit`, whose renderings are static literals.
+fn value_renders_owned(value: &IrExpr) -> bool {
+    match &value.ty {
+        IrType::Str => string_owned(value),
+        IrType::Bool | IrType::Unit => false,
+        other => display_allocates(other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +182,43 @@ mod tests {
             ty: IrType::Str,
             span: Span::new(0, 1),
         }
+    }
+
+    fn typed(kind: IrExprKind, ty: IrType) -> IrExpr {
+        IrExpr {
+            kind,
+            ty,
+            span: Span::new(0, 1),
+        }
+    }
+
+    fn string_value(value: IrExpr) -> IrExpr {
+        str_expr(vec![IrStrPart::Value(Box::new(value))])
+    }
+
+    fn concat(lhs: IrExpr, rhs: IrExpr) -> IrExpr {
+        typed(
+            IrExprKind::Binary {
+                op: BinOp::Add,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
+            IrType::Str,
+        )
+    }
+
+    fn builtin(name: &str, args: Vec<IrExpr>) -> IrExpr {
+        typed(
+            IrExprKind::Builtin {
+                name: name.into(),
+                args,
+            },
+            IrType::Str,
+        )
+    }
+
+    fn text(value: &str) -> IrExpr {
+        str_expr(vec![IrStrPart::Text(value.into())])
     }
 
     #[test]
@@ -231,6 +331,101 @@ mod tests {
             })),
             Ownership::MayEscape
         );
+    }
+
+    #[test]
+    fn string_owned_rejects_literals_and_borrowed_values() {
+        assert!(!string_owned(&str_expr(vec![])));
+        assert!(!string_owned(&text("x")));
+        assert!(!string_owned(&string_value(text("x"))));
+        assert!(!string_owned(&string_value(typed(
+            IrExprKind::Var("s".into()),
+            IrType::Str
+        ))));
+        assert!(!string_owned(&expr(IrExprKind::Var("s".into()))));
+        assert!(!string_owned(&typed(IrExprKind::Int(1), IrType::Int)));
+    }
+
+    #[test]
+    fn string_owned_accepts_fresh_interpolations_and_concatenations() {
+        assert!(string_owned(&string_value(expr(IrExprKind::Int(1)))));
+        assert!(string_owned(&concat(text("a"), text("b"))));
+        assert!(string_owned(&string_value(concat(text("a"), text("b")))));
+        // A multi-part interpolation always builds a fresh buffer.
+        assert!(string_owned(&str_expr(vec![
+            IrStrPart::Text("a".into()),
+            IrStrPart::Value(Box::new(expr(IrExprKind::Int(1)))),
+        ])));
+    }
+
+    #[test]
+    fn string_owned_tracks_builtin_runtime_contracts() {
+        // `str` returns a borrowed string for `Str` inputs and static
+        // literals for `Bool`/`Unit`; other displays allocate.
+        assert!(string_owned(&builtin(
+            "str",
+            vec![expr(IrExprKind::Int(1))]
+        )));
+        assert!(!string_owned(&builtin("str", vec![text("x")])));
+        assert!(!string_owned(&builtin(
+            "str",
+            vec![typed(IrExprKind::Bool(true), IrType::Bool)]
+        )));
+        assert!(!string_owned(&builtin(
+            "str",
+            vec![typed(IrExprKind::Tuple(vec![]), IrType::Unit)]
+        )));
+        assert!(string_owned(&builtin(
+            "str",
+            vec![typed(
+                IrExprKind::Tuple(vec![]),
+                IrType::Tuple(vec![IrType::Int])
+            )]
+        )));
+
+        // `trim*` may return its input unchanged, so it is owned only when
+        // the input is already provably fresh.
+        assert!(!string_owned(&builtin("trim", vec![text("x")])));
+        assert!(!string_owned(&builtin(
+            "trim",
+            vec![expr(IrExprKind::Var("s".into()))]
+        )));
+        assert!(string_owned(&builtin(
+            "trim",
+            vec![concat(text("a"), text("b"))]
+        )));
+        assert!(string_owned(&builtin(
+            "trim_start",
+            vec![string_value(expr(IrExprKind::Int(1)))]
+        )));
+        assert!(string_owned(&builtin(
+            "trim_end",
+            vec![string_value(expr(IrExprKind::Int(1)))]
+        )));
+
+        // These always allocate a new buffer.
+        for name in [
+            "chr",
+            "read_file",
+            "replace",
+            "join",
+            "slice",
+            "path_join",
+            "path_parent",
+            "path_name",
+            "path_stem",
+            "path_extension",
+        ] {
+            assert!(string_owned(&builtin(name, vec![])), "{name}");
+        }
+
+        // `repeat` can return its input or a static empty string; without
+        // inspecting the count it is not provably owned.
+        assert!(!string_owned(&builtin(
+            "repeat",
+            vec![concat(text("a"), text("b")), expr(IrExprKind::Int(1))]
+        )));
+        assert!(!string_owned(&builtin("unknown", vec![])));
     }
 
     #[test]

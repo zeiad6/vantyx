@@ -3,9 +3,10 @@
 - Status: Accepted for the staged design. Stage 1 is implemented by T-122 as
   conservative ownership facts over typed IR (`src/ownership.rs`) with no
   codegen change; Stage 2 is partially implemented by T-121 for statically
-  owned `print` renderings. No escape analysis, arena, reference counting, or
-  tracing collector is implemented. The local nested display-temporary frees
-  from ADR-0054 already exist.
+  owned `print` renderings and extended by T-151 to provably fresh `Str`
+  renderings. No escape analysis, arena, reference counting, or tracing
+  collector is implemented. The local nested display-temporary frees from
+  ADR-0054 already exist.
 - Date: 2026-11-27
 - Related: T-120, ADR-0005, ADR-0008, ADR-0009, ADR-0010, ADR-0054
 
@@ -102,18 +103,32 @@ without an explicit owned flag:
 - `str(x)` returns `x` itself when `x` is `Str`, and a fresh display string for
   every other type.
 
-Stage 2 therefore needs an ownership fact that distinguishes `Fresh`,
-`Borrowed`, and `Conditional`, and the reclamation site must reject
-`Conditional` unless the helper is changed to return ownership explicitly (or
-to always copy). Syntactic whitelists of "string-producing calls" are not
-sufficient.
+A `Conditional` helper is safe at a reclamation site when the site can prove
+the *input* is already owned: both runtime branches then return a value owned
+by the caller, either the owned input itself or a fresh copy. This is a
+recursive ownership rule, not a syntactic whitelist. It is sound for `trim`,
+`trim_start`, and `trim_end` because their implementations return either the
+input pointer unchanged or a fresh `vantyx_strndup` copy; it is not sound for
+`repeat`, which can return a static `""` for a non-positive count or an empty
+input, so `repeat` stays unowned.
 
 T-121 is the first implemented slice: a `print` argument whose static type is
 `Int`, `Float`, `List`, `Map`, `Struct`, or `Enum` always produces a fresh
 display string, so it is written and freed immediately. `Str`, `Bool`, and
-`Unit` remain borrowed or static. `str(...)`, interpolation, and `trim(...)`
-inside a `Str` argument are still not reclaimed because their ownership is not
-yet proven at that site.
+`Unit` remain borrowed or static.
+
+T-151 is the second implemented slice: `ownership::string_owned(expr)` proves
+that a typed `Str` expression produces a fresh heap string owned by the print
+temporary. It accepts concatenation, multi-part interpolation, `str` of a
+non-`Str`/`Bool`/`Unit` value, `chr`, `slice`, `replace`, `join`, `read_file`,
+the lexical `path_*` helpers, and `trim*` whose input is itself provably
+fresh. It rejects literals, bindings, globals, fields, list/map indices,
+string indices, calls, match results, `repeat`, `str(Str)`, `str(Bool)`,
+`str(Unit)`, and `trim*` of borrowed input. The print lowering frees only the
+accepted expressions, after `fputs` has copied the bytes. This is still a
+per-expression ownership fact, not a last-use or escape analysis: a fresh
+string bound to a local, stored in a container, returned from a call, or
+passed to another builtin is not reclaimed.
 
 ### Stage 3 — Non-escaping locals and arenas
 
@@ -243,7 +258,11 @@ those fixtures must not be presented as whole-program leak freedom.
   generated C is byte-identical for existing fixtures.
 - Stage 2: differential native tests for string, interpolation, path, and
   display temporaries; targeted fixtures under `detect_leaks=1`; the full
-  sanitizer suite with `detect_leaks=0`.
+  sanitizer suite with `detect_leaks=0`. T-151 adds ownership unit tests, a
+  generated-C test that pins the exact owned/borrowed split, and a
+  1,000-iteration differential test; a focused local peak-RSS measurement
+  compared 111,280 KiB without string reclamation to 33,400 KiB with it for
+  1,000,000 printed concatenations.
 - Stage 3: differential tests for aliasing, returns, container stores, globals,
   cycles, `break`/`continue`/`return`, and runtime-error paths; leak fixtures
   for non-escaping locals; peak-RSS measurements for loops and list building.

@@ -2277,8 +2277,12 @@ impl<'a> Emitter<'a> {
                     // `display_value` returns a fresh heap string for Int,
                     // Float, List, Map, Struct, and Enum, but a borrowed user
                     // string for Str and static literals for Bool/Unit. Free
-                    // only the provably owned renderings.
-                    let printer = if display_owned(&arg.ty) {
+                    // only the provably owned renderings. A `Str` expression
+                    // is owned only when its runtime contract guarantees a new
+                    // allocation; `trim` may return its input and a string
+                    // index points into a static table, so those stay
+                    // borrowed.
+                    let printer = if display_owned(&arg.ty) || crate::ownership::string_owned(arg) {
                         "vantyx_print_owned"
                     } else {
                         "vantyx_print_text"

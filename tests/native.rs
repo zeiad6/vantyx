@@ -455,6 +455,76 @@ fn main():
 }
 
 #[test]
+fn print_reclaims_provably_fresh_strings_in_generated_c() {
+    // `Str` print arguments are normally borrowed, but concatenations,
+    // interpolation, conversions, and allocating builtins produce a fresh
+    // heap string. Free exactly those; a literal, binding, string index, or
+    // a builtin that may return its input must keep the borrowed printer.
+    let source = r#"fn main():
+    let s = "x"
+    print("a" + s)
+    print(s)
+    print(str(1))
+    print(str("borrowed"))
+    print(str(true))
+    print(trim("  " + s))
+    print(trim(s))
+    print(trim("x"))
+    print(chr(65))
+    print(slice("abc", 1, 2))
+    print(replace("abc", "b", "X"))
+    print(join(["a", "b"], "-"))
+    print(repeat("ab", 1))
+    print(path_join("a", "b"))
+    print("abc"[0])
+    print(split_whitespace("a b")[0])
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let owned = c.matches("vantyx_print_owned(vantyx_print_arg_").count();
+    let borrowed = c.matches("vantyx_print_text(vantyx_print_arg_").count();
+    assert_eq!(owned, 8, "unexpected fresh-string reclamation sites");
+    assert_eq!(borrowed, 8, "unexpected borrowed-string print sites");
+}
+
+#[test]
+fn print_reclaims_fresh_string_temporaries_match() {
+    // Exercise the reclamation path repeatedly and cover every borrowed
+    // shape that would make an unconditional free a use-after-free.
+    assert_same(
+        "print-fresh-strings",
+        r#"fn main():
+    let s = "x"
+    for i in range(0, 1000):
+        print("a" + s + str(i))
+    print(s)
+    print(str("borrowed"))
+    print(str(true))
+    print(trim("  " + s))
+    print(trim(s))
+    print(trim("x"))
+    print(chr(65))
+    print(slice("abc", 1, 2))
+    print(replace("abc", "b", "X"))
+    print(join(["a", "b"], "-"))
+    print(repeat("ab", 1))
+    print(path_join("a", "b"))
+    print("abc"[0])
+    print(split_whitespace("a b")[0])
+"#,
+    );
+}
+
+#[test]
 fn functions_use_lexical_globals_matching() {
     // A callee resolves names against its own frame and the program's global
     // scope. Caller locals with the same name must not shadow the global.
