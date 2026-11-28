@@ -1,7 +1,7 @@
 //! Name resolution and gradual type checking.
 
 use crate::ast::*;
-use crate::diagnostic::{Diagnostic, Diagnostics};
+use crate::diagnostic::{Diagnostic, Diagnostics, Severity};
 use crate::span::Span;
 use crate::types::{EnumInfo, FieldInfo, StructInfo, Type, VariantInfo, resolve_type_expr};
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,61 @@ fn literal_key(value: &LiteralPattern) -> String {
         LiteralPattern::Bool(value) => format!("bool:{value}"),
         LiteralPattern::Str(value) => format!("str:{value}"),
     }
+}
+
+/// Converts a range pattern to an inclusive `(low, high)` interval, or `None`
+/// when the range is empty. Exclusive non-empty ranges have `start < end`, so
+/// `end - 1` cannot overflow.
+fn inclusive_range_bounds(start: i64, end: i64, inclusive: bool) -> Option<(i64, i64)> {
+    if inclusive {
+        (start <= end).then_some((start, end))
+    } else {
+        (start < end).then_some((start, end - 1))
+    }
+}
+
+/// Inserts an inclusive interval into a normalized coverage list, merging
+/// overlapping and adjacent intervals.
+fn int_ranges_insert(ranges: &mut Vec<(i64, i64)>, low: i64, high: i64) {
+    ranges.push((low, high));
+    ranges.sort_unstable_by_key(|(start, _)| *start);
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges.drain(..) {
+        match merged.last_mut() {
+            Some((_, last_end)) if start <= last_end.saturating_add(1) => {
+                *last_end = (*last_end).max(end);
+            }
+            _ => merged.push((start, end)),
+        }
+    }
+    *ranges = merged;
+}
+
+fn int_ranges_cover_point(ranges: &[(i64, i64)], point: i64) -> bool {
+    ranges
+        .iter()
+        .any(|(start, end)| *start <= point && point <= *end)
+}
+
+/// Whether the union of normalized intervals fully contains `[low, high]`.
+fn int_ranges_cover_range(ranges: &[(i64, i64)], low: i64, high: i64) -> bool {
+    let mut cursor = low;
+    for (start, end) in ranges {
+        if *end < cursor {
+            continue;
+        }
+        if *start > cursor {
+            return false;
+        }
+        if high <= *end {
+            return true;
+        }
+        cursor = end.saturating_add(1);
+        if cursor > high {
+            return true;
+        }
+    }
+    false
 }
 
 /// Where a destructuring pattern gets its value, used only to word
@@ -312,6 +367,9 @@ struct MatchCoverage<'a> {
     strict: bool,
     covered: HashSet<String>,
     covered_literals: HashSet<String>,
+    /// Normalized inclusive `Int` intervals covered by earlier unguarded arms.
+    /// Kept sorted by lower bound and merged so coverage queries stay simple.
+    covered_ranges: Vec<(i64, i64)>,
     covered_all: bool,
 }
 
@@ -1095,6 +1153,7 @@ impl<'a> Checker<'a> {
             strict,
             covered: HashSet::new(),
             covered_literals: HashSet::new(),
+            covered_ranges: Vec::new(),
             covered_all: false,
         };
         let mut arm_types = Vec::new();
@@ -1102,7 +1161,32 @@ impl<'a> Checker<'a> {
 
         for arm in arms {
             self.scopes.push(HashMap::new());
+            // A refutable nested pattern is unreachable when one earlier
+            // unguarded arm already matches every value it matches. The
+            // existing per-constructor checks below cover literals, complete
+            // variants, and irrefutable tuples, so only run this extra check
+            // for partial tuple/variant shapes and or-patterns of them.
+            let deep_unreachable = !coverage.covered_all
+                && self.pattern_needs_deep_check(&arm.pattern)
+                && self.pattern_fully_covered(&arm.pattern, &unguarded_patterns);
+            let diagnostic_mark = self.diagnostics.items.len();
             self.check_pattern(&arm.pattern, &mut coverage, arm.guard.is_none());
+            if deep_unreachable
+                && !self.diagnostics.items[diagnostic_mark..]
+                    .iter()
+                    .any(|diagnostic| {
+                        diagnostic.code == "W0003" || diagnostic.severity == Severity::Error
+                    })
+            {
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        "W0003",
+                        "unreachable pattern: an earlier pattern already covers this shape",
+                        arm.pattern.span(),
+                    )
+                    .with_help("remove this arm or move it earlier"),
+                );
+            }
             if arm.guard.is_none() {
                 unguarded_patterns.push(&arm.pattern);
             }
@@ -1338,6 +1422,12 @@ impl<'a> Checker<'a> {
                 };
                 if compatible {
                     let key = literal_key(value);
+                    let covered_by_range = match value {
+                        LiteralPattern::Int(number) => {
+                            int_ranges_cover_point(&coverage.covered_ranges, *number)
+                        }
+                        _ => false,
+                    };
                     if coverage.covered_literals.contains(&key) {
                         self.diagnostics.push(
                             Diagnostic::warning(
@@ -1346,6 +1436,15 @@ impl<'a> Checker<'a> {
                                 *span,
                             )
                             .with_help("remove this arm or merge the cases"),
+                        );
+                    } else if covered_by_range {
+                        self.diagnostics.push(
+                            Diagnostic::warning(
+                                "W0003",
+                                "unreachable pattern: this literal is already covered by an earlier range",
+                                *span,
+                            )
+                            .with_help("remove this arm or move it earlier"),
                         );
                     } else if counts {
                         coverage.covered_literals.insert(key);
@@ -1358,6 +1457,7 @@ impl<'a> Checker<'a> {
                 inclusive,
                 span,
             } => {
+                let bounds = inclusive_range_bounds(*start, *end, *inclusive);
                 if coverage.covered_all {
                     self.diagnostics.push(
                         Diagnostic::warning(
@@ -1367,6 +1467,26 @@ impl<'a> Checker<'a> {
                         )
                         .with_help("remove this pattern or move it earlier"),
                     );
+                } else if matches!(scrutinee, Type::Any | Type::Int)
+                    && let Some((low, high)) = bounds
+                {
+                    let covered = int_ranges_cover_range(&coverage.covered_ranges, low, high)
+                        || (low == high
+                            && coverage
+                                .covered_literals
+                                .contains(&literal_key(&LiteralPattern::Int(low))));
+                    if covered {
+                        self.diagnostics.push(
+                            Diagnostic::warning(
+                                "W0003",
+                                "unreachable pattern: this range is already covered by an earlier arm",
+                                *span,
+                            )
+                            .with_help("remove this arm or move it earlier"),
+                        );
+                    } else if counts {
+                        int_ranges_insert(&mut coverage.covered_ranges, low, high);
+                    }
                 }
                 if !matches!(scrutinee, Type::Any | Type::Int) {
                     self.diagnostics.push(
@@ -1380,12 +1500,7 @@ impl<'a> Checker<'a> {
                         .with_help("use an integer value, or match on an enum"),
                     );
                 }
-                let empty = if *inclusive {
-                    start > end
-                } else {
-                    start >= end
-                };
-                if empty {
+                if bounds.is_none() {
                     let example = if *inclusive { "0..=5" } else { "0..6" };
                     self.diagnostics.push(
                         Diagnostic::error("E0318", "range pattern is empty", *span).with_help(
@@ -1495,7 +1610,7 @@ impl<'a> Checker<'a> {
                             )
                             .with_help("remove this arm or merge the cases"),
                         );
-                    } else if counts && self.variant_pattern_covers(fields) {
+                    } else if counts && self.variant_pattern_covers_typed(fields, &variant.fields) {
                         coverage.covered.insert(variant.name.clone());
                     }
                     if fields.len() != variant.fields.len() {
@@ -1580,7 +1695,11 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                if counts && shape_valid && self.tuple_pattern_covers(elements) {
+                if counts
+                    && shape_valid
+                    && let Type::Tuple(types) = scrutinee
+                    && self.tuple_pattern_covers_typed(elements, types)
+                {
                     coverage.covered_all = true;
                 }
             }
@@ -1622,6 +1741,7 @@ impl<'a> Checker<'a> {
         if counts {
             coverage.covered = seen.covered;
             coverage.covered_literals = seen.covered_literals;
+            coverage.covered_ranges = seen.covered_ranges;
             coverage.covered_all = seen.covered_all;
         }
         for (name, ty, span) in expected.unwrap_or_default() {
@@ -1709,6 +1829,7 @@ impl<'a> Checker<'a> {
                     strict: true,
                     covered: HashSet::new(),
                     covered_literals: HashSet::new(),
+                    covered_ranges: Vec::new(),
                     covered_all: false,
                 };
                 self.check_pattern(pattern, &mut nested_coverage, false);
@@ -1726,14 +1847,74 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Type-aware tuple coverage: every element must be irrefutable for its
+    /// declared type. A nested tuple or variant shape is not irrefutable when
+    /// its declared type is `Any`, because the runtime value may have another
+    /// shape.
+    fn tuple_pattern_covers_typed(&self, elements: &[PatternArg], types: &[Type]) -> bool {
+        elements.len() == types.len()
+            && elements
+                .iter()
+                .zip(types)
+                .all(|(element, ty)| self.pattern_arg_is_irrefutable_for(element, ty))
+    }
+
     /// Whether a variant pattern completely covers its own variant, meaning
-    /// every payload position is irrefutable for that field's type. Partial
-    /// nested patterns such as `Node(Leaf(x))` do not mark `Node` covered.
+    /// every payload position is irrefutable for that field's declared type.
+    /// Partial nested patterns such as `Node(Leaf(x))` do not mark `Node`
+    /// covered, and an `Any` payload is only covered by a binder or `_`.
     fn variant_pattern_covers(&self, fields: &[PatternArg]) -> bool {
         fields.iter().all(|field| match field {
             PatternArg::Bind { .. } | PatternArg::Wildcard { .. } => true,
             PatternArg::Nested { pattern, .. } => self.pattern_is_irrefutable(pattern),
         })
+    }
+
+    fn variant_pattern_covers_typed(&self, fields: &[PatternArg], declared: &[FieldInfo]) -> bool {
+        fields.len() == declared.len()
+            && fields
+                .iter()
+                .zip(declared)
+                .all(|(field, info)| self.pattern_arg_is_irrefutable_for(field, &info.ty))
+    }
+
+    fn pattern_arg_is_irrefutable_for(&self, arg: &PatternArg, ty: &Type) -> bool {
+        match arg {
+            PatternArg::Bind { .. } | PatternArg::Wildcard { .. } => true,
+            PatternArg::Nested { pattern, .. } => self.pattern_is_irrefutable_for(pattern, ty),
+        }
+    }
+
+    /// Type-aware irrefutability: whether `pattern` matches every value of
+    /// type `ty`. Unlike `pattern_is_irrefutable`, this never treats a tuple
+    /// or variant shape as irrefutable for an `Any` value.
+    fn pattern_is_irrefutable_for(&self, pattern: &Pattern, ty: &Type) -> bool {
+        match pattern {
+            Pattern::Wildcard { .. } => true,
+            Pattern::Literal { .. } | Pattern::Range { .. } => false,
+            Pattern::Or { alternatives, .. } => alternatives
+                .iter()
+                .any(|alternative| self.pattern_is_irrefutable_for(alternative, ty)),
+            Pattern::Tuple { elements, .. } => match ty {
+                Type::Tuple(types) => self.tuple_pattern_covers_typed(elements, types),
+                _ => false,
+            },
+            Pattern::Variant { name, fields, .. } => {
+                let Type::Enum(enum_name) = ty else {
+                    return false;
+                };
+                let Some(info) = self.enums.get(enum_name) else {
+                    return false;
+                };
+                if info.variants.len() != 1 {
+                    return false;
+                }
+                let Some(variant) = info.variant(name) else {
+                    return false;
+                };
+                self.variant_pattern_covers_typed(fields, &variant.fields)
+            }
+        }
     }
 
     /// A pattern is irrefutable when it matches every value of its own type.
@@ -1756,6 +1937,147 @@ impl<'a> Checker<'a> {
                 };
                 info.variants.len() == 1 && self.variant_pattern_covers(fields)
             }
+        }
+    }
+
+    /// Whether a pattern is a partial tuple/variant shape (or an or-pattern
+    /// containing one) that the per-constructor coverage checks do not track.
+    /// Literals, ranges, complete variants, and irrefutable tuples are already
+    /// handled where they are checked.
+    fn pattern_needs_deep_check(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Tuple { elements, .. } => !self.tuple_pattern_covers(elements),
+            Pattern::Variant { fields, .. } => !self.variant_pattern_covers(fields),
+            Pattern::Or { alternatives, .. } => alternatives
+                .iter()
+                .any(|alternative| self.pattern_needs_deep_check(alternative)),
+            Pattern::Wildcard { .. } | Pattern::Literal { .. } | Pattern::Range { .. } => false,
+        }
+    }
+
+    /// Whether one earlier unguarded pattern (or, for a new or-pattern, the
+    /// union of earlier patterns across its alternatives) matches every value
+    /// that `pattern` can match. This is a conservative one-pattern check; it
+    /// never combines several earlier patterns for a non-or shape.
+    fn pattern_fully_covered(&self, pattern: &Pattern, previous: &[&Pattern]) -> bool {
+        match pattern {
+            Pattern::Or { alternatives, .. } => alternatives.iter().all(|alternative| {
+                previous
+                    .iter()
+                    .any(|earlier| self.pattern_subsumes(earlier, alternative))
+            }),
+            _ => previous
+                .iter()
+                .any(|earlier| self.pattern_subsumes(earlier, pattern)),
+        }
+    }
+
+    /// Whether every value matched by `specific` is also matched by `general`.
+    /// Only identical constructors are compared: a tuple never subsumes a
+    /// variant, and a binder in the general position subsumes anything.
+    fn pattern_subsumes(&self, general: &Pattern, specific: &Pattern) -> bool {
+        match (general, specific) {
+            (Pattern::Wildcard { .. }, _) => true,
+            (Pattern::Or { alternatives, .. }, _) => alternatives
+                .iter()
+                .any(|alternative| self.pattern_subsumes(alternative, specific)),
+            (_, Pattern::Or { alternatives, .. }) => alternatives
+                .iter()
+                .all(|alternative| self.pattern_subsumes(general, alternative)),
+            (Pattern::Literal { value: left, .. }, Pattern::Literal { value: right, .. }) => {
+                left == right
+            }
+            (
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                },
+                Pattern::Literal {
+                    value: LiteralPattern::Int(number),
+                    ..
+                },
+            ) => inclusive_range_bounds(*start, *end, *inclusive)
+                .is_some_and(|(low, high)| low <= *number && *number <= high),
+            (
+                Pattern::Literal {
+                    value: LiteralPattern::Int(number),
+                    ..
+                },
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                },
+            ) => inclusive_range_bounds(*start, *end, *inclusive)
+                .is_some_and(|(low, high)| low == *number && high == *number),
+            (
+                Pattern::Range {
+                    start: left_start,
+                    end: left_end,
+                    inclusive: left_inclusive,
+                    ..
+                },
+                Pattern::Range {
+                    start: right_start,
+                    end: right_end,
+                    inclusive: right_inclusive,
+                    ..
+                },
+            ) => match (
+                inclusive_range_bounds(*left_start, *left_end, *left_inclusive),
+                inclusive_range_bounds(*right_start, *right_end, *right_inclusive),
+            ) {
+                (Some((left_low, left_high)), Some((right_low, right_high))) => {
+                    left_low <= right_low && right_high <= left_high
+                }
+                _ => false,
+            },
+            (
+                Pattern::Tuple { elements: left, .. },
+                Pattern::Tuple {
+                    elements: right, ..
+                },
+            ) if left.len() == right.len() => left
+                .iter()
+                .zip(right)
+                .all(|(general, specific)| self.pattern_arg_subsumes(general, specific)),
+            (
+                Pattern::Variant {
+                    name: left_name,
+                    fields: left,
+                    ..
+                },
+                Pattern::Variant {
+                    name: right_name,
+                    fields: right,
+                    ..
+                },
+            ) if left_name == right_name && left.len() == right.len() => left
+                .iter()
+                .zip(right)
+                .all(|(general, specific)| self.pattern_arg_subsumes(general, specific)),
+            _ => false,
+        }
+    }
+
+    fn pattern_arg_subsumes(&self, general: &PatternArg, specific: &PatternArg) -> bool {
+        match (general, specific) {
+            (PatternArg::Bind { .. } | PatternArg::Wildcard { .. }, _) => true,
+            (
+                PatternArg::Nested {
+                    pattern: general, ..
+                },
+                PatternArg::Nested {
+                    pattern: specific, ..
+                },
+            ) => self.pattern_subsumes(general, specific),
+            (
+                PatternArg::Nested { pattern, .. },
+                PatternArg::Bind { .. } | PatternArg::Wildcard { .. },
+            ) => matches!(pattern.as_ref(), Pattern::Wildcard { .. }),
         }
     }
 
@@ -4478,6 +4800,372 @@ mod tests {
             "{:?}",
             diagnostics.items
         );
+    }
+
+    #[test]
+    fn warns_on_duplicate_partial_tuple_pattern() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn main():\n",
+            "    let pair: (Int, Int) = (1, 2)\n",
+            "    match pair:\n",
+            "        (1, _):\n",
+            "            print(1)\n",
+            "        (1, _):\n",
+            "            print(2)\n",
+            "        _:\n",
+            "            print(3)\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("covers this shape")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_when_earlier_tuple_pattern_subsumes_later() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn main():\n",
+            "    let pair: (Int, Int) = (1, 2)\n",
+            "    match pair:\n",
+            "        (1, _):\n",
+            "            print(1)\n",
+            "        (1, 2):\n",
+            "            print(2)\n",
+            "        _:\n",
+            "            print(3)\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("covers this shape")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn distinct_partial_tuple_patterns_do_not_warn() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn main():\n",
+            "    let pair: (Int, Int) = (1, 2)\n",
+            "    match pair:\n",
+            "        (1, _):\n",
+            "            print(1)\n",
+            "        (2, _):\n",
+            "            print(2)\n",
+            "        _:\n",
+            "            print(3)\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            !diagnostics.items.iter().any(|d| d.code == "W0003"),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_on_duplicate_partial_variant_pattern() {
+        let (_model, diagnostics) = check_source(concat!(
+            "enum Maybe:\n",
+            "    Some(value: Int)\n",
+            "    None\n",
+            "\n",
+            "fn describe(value: Maybe) -> Int:\n",
+            "    return match value:\n",
+            "        Some(1): 1\n",
+            "        Some(1): 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(describe(None()))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("covers this shape")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_when_earlier_variant_pattern_subsumes_later() {
+        let (_model, diagnostics) = check_source(concat!(
+            "enum Maybe:\n",
+            "    Some(value: Int)\n",
+            "    None\n",
+            "\n",
+            "fn describe(value: Maybe) -> Int:\n",
+            "    return match value:\n",
+            "        Some(1..=5): 1\n",
+            "        Some(3): 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(describe(None()))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("covers this shape")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_on_or_pattern_covered_by_earlier_or_pattern() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn main():\n",
+            "    let pair: (Int, Int) = (1, 2)\n",
+            "    match pair:\n",
+            "        (1, _) | (2, _):\n",
+            "            print(1)\n",
+            "        (1, _) | (2, _):\n",
+            "            print(2)\n",
+            "        _:\n",
+            "            print(3)\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("covers this shape")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn nested_irrefutable_shape_does_not_subsume_binder_on_any_payload() {
+        let (_model, diagnostics) = check_source(concat!(
+            "enum Wrap:\n",
+            "    Value(payload: Any)\n",
+            "\n",
+            "fn main():\n",
+            "    let item: Any = Value((1, 2))\n",
+            "    match item:\n",
+            "        Value((a, b)):\n",
+            "            print(a, b)\n",
+            "        Value(x):\n",
+            "            print(x)\n",
+            "        _:\n",
+            "            print(\"other\")\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            !diagnostics.items.iter().any(|d| d.code == "W0003"),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn tuple_element_any_is_not_covered_by_nested_tuple_pattern() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn main():\n",
+            "    let value: (Int, Any) = (1, (2, 3))\n",
+            "    match value:\n",
+            "        (a, (b, c)):\n",
+            "            print(a, b, c)\n",
+            "        _:\n",
+            "            print(\"other\")\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            !diagnostics.items.iter().any(|d| d.code == "W0003"),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn guarded_partial_tuple_patterns_do_not_count_as_coverage() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(pair: (Int, Int), flag: Bool) -> Int:\n",
+            "    return match pair:\n",
+            "        (1, _) if flag: 1\n",
+            "        (1, 2): 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify((1, 2), true))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            !diagnostics.items.iter().any(|d| d.code == "W0003"),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn guarded_duplicate_after_unguarded_partial_pattern_warns() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(pair: (Int, Int), flag: Bool) -> Int:\n",
+            "    return match pair:\n",
+            "        (1, _): 1\n",
+            "        (1, _) if flag: 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify((1, 2), true))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("covers this shape")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_on_range_covered_by_earlier_range() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(n: Int) -> Int:\n",
+            "    return match n:\n",
+            "        1..=5: 1\n",
+            "        3..=4: 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify(1))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("range is already covered")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_on_range_covered_by_union_of_earlier_ranges() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(n: Int) -> Int:\n",
+            "    return match n:\n",
+            "        1..=3: 1\n",
+            "        4..=6: 2\n",
+            "        2..=5: 3\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify(1))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("range is already covered")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn partially_overlapping_ranges_do_not_warn() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(n: Int) -> Int:\n",
+            "    return match n:\n",
+            "        1..=5: 1\n",
+            "        3..=7: 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify(1))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            !diagnostics.items.iter().any(|d| d.code == "W0003"),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_on_literal_covered_by_earlier_range() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(n: Int) -> Int:\n",
+            "    return match n:\n",
+            "        1..=5: 1\n",
+            "        3: 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify(1))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("earlier range")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn warns_on_single_value_range_covered_by_earlier_literal() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(n: Int) -> Int:\n",
+            "    return match n:\n",
+            "        3: 1\n",
+            "        3..=3: 2\n",
+            "        _: 0\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify(1))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        assert!(
+            diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == "W0003" && d.message.contains("range is already covered")),
+            "{:?}",
+            diagnostics.items
+        );
+    }
+
+    #[test]
+    fn wildcard_before_range_reports_one_warning() {
+        let (_model, diagnostics) = check_source(concat!(
+            "fn classify(n: Int) -> Int:\n",
+            "    return match n:\n",
+            "        _: 1\n",
+            "        1..=5: 2\n",
+            "\n",
+            "fn main():\n",
+            "    print(classify(1))\n",
+        ));
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.items);
+        let warnings = diagnostics
+            .items
+            .iter()
+            .filter(|d| d.code == "W0003")
+            .count();
+        assert_eq!(warnings, 1, "{:?}", diagnostics.items);
     }
 
     #[test]

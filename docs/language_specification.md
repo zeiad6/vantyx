@@ -352,8 +352,11 @@ match shape:
   literals and may be negative. A range requires an `Int` or `Any` scrutinee
   (`E0301`); an empty range is `E0318`. Ranges are refutable and never make an
   `Int` match exhaustive, so an `Int` match still needs `_`. Overlapping ranges
-  are allowed and are tested in source order; only exact duplicate literals
-  produce `W0003`. See [ADR-0022](decisions/ADR-0022-range-patterns.md).
+  are allowed and are tested in source order. An unguarded range fully
+  contained in the union of earlier unguarded ranges produces `W0003`, as does
+  an integer literal inside an earlier unguarded range; partial overlap stays
+  allowed and silent, and a single earlier literal covers a one-value range.
+  See [ADR-0022](decisions/ADR-0022-range-patterns.md).
 - Payload bindings are immutable in the arm scope.
 - Every alternative of an or-pattern must bind the same names with the same
   types (`E0317`). An arm receives that single binding set regardless of which
@@ -404,11 +407,17 @@ match shape:
   beyond that). Or-patterns are supported only at the top level of an arm;
   alternatives may contain nested payload patterns, but an or-pattern cannot
   itself appear inside a payload or tuple position.
-- Unreachable arms (after an unguarded `_`, a duplicate unguarded variant, or
-  a duplicate unguarded literal) produce `W0003`. A variant or tuple arm is
-  only considered complete when every position is irrefutable; duplicate
-  partial nested patterns are not reported. Repeated guarded arms do not warn
-  because their guards may still select them.
+- Unreachable arms produce `W0003`: an unguarded `_` covers every later arm, a
+  duplicate unguarded variant or literal appears, or an earlier unguarded
+  pattern matches every value a later partial tuple/variant pattern or
+  or-pattern can match. Tuple and variant subsumption is recursive and only
+  compares identical constructors, so `(1, _)` covers `(1, 2)` but the
+  combination of `(1, _)` and `(_, 2)` is not proven to cover `(1, 2)`.
+  Coverage is type-aware: a nested tuple or variant shape under an `Any`
+  payload or `Any` tuple element does not count as covering the whole arm,
+  because the runtime value may have a different shape. Guarded arms contribute
+  no coverage; a guarded arm warns only when an earlier unguarded pattern
+  already subsumes it, because otherwise its guard may still select it.
 - A match statement whose arms all return satisfies the function's return-path
   check.
 

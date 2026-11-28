@@ -98,3 +98,42 @@ Negative:
 - Reuse the range syntax for expression-level ranges only with a separate
   decision and runtime semantics.
 - Consider tuple patterns only if a tuple type is added to the language.
+
+## Amendment (T-149, 2026-11-28)
+
+Point 6 above said that only exact duplicate scalar literals produce `W0003`
+and that the checker did not attempt interval-overlap analysis. T-149 adds
+sound coverage warnings without changing matching, exhaustiveness, or codegen:
+
+- Each unguarded range pattern is recorded as a normalized inclusive interval.
+  Intervals are sorted, merged, and queried as a union. A later range fully
+  contained in that union produces `W0003`; a partial overlap is still allowed
+  and produces no warning because the later arm can match values outside the
+  earlier coverage.
+- An integer literal inside an earlier unguarded range produces `W0003`. A
+  one-value range equal to an earlier unguarded literal also produces `W0003`.
+- Guarded arms contribute no coverage, exactly as before. A guarded arm is
+  reported only when an earlier unguarded pattern already subsumes it, in
+  which case its guard can never select it.
+- The analysis is deliberately conservative. It does not combine several
+  literals or a literal and a range into a larger covered interval, does not
+  reason about range complements, and does not attempt multi-dimensional
+  interval analysis for ranges nested inside tuple or variant payloads.
+  Matching remains source-ordered and overlapping ranges remain legal.
+- Payload subsumption is sound under `Any`: a nested tuple or single-variant
+  shape is never assumed to be irrefutable when a later payload position is a
+  binder, because the payload's static type may be `Any` and the earlier shape
+  can fail on a value the binder would accept. Only `_` in an earlier payload
+  covers a later binder.
+- Variant and tuple coverage is type-aware. A pattern such as `Value((a, b))`
+  does not mark `Value` covered when the payload field is declared `Any`, and
+  `(a, (b, c))` does not make a `(Int, Any)` match exhaustive, because the
+  runtime value may not be a tuple. Declared tuple and single-variant enum
+  types still use recursive structural coverage.
+- Interval arithmetic is overflow-checked at the boundaries: exclusive ranges
+  convert with `end - 1` only after proving `start < end`, and adjacency uses
+  saturating addition so `i64::MAX` cannot wrap.
+- Verification adds checker unit tests for contained, partially overlapping,
+  union-covered, literal-in-range, single-value-range, wildcard-before-range,
+  and guarded cases. No native behavior changes because the warning is
+  checker-only.
