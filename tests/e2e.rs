@@ -2796,6 +2796,71 @@ fn text_lines_dynamic_arguments_fail_at_runtime() {
 }
 
 #[test]
+fn text_index_of_boundaries() {
+    let run = run_file(
+        "text-index-of",
+        "fn main():\n\
+         \x20   print(index_of(\"banana\", \"na\"))\n\
+         \x20   print(index_of(\"banana\", \"x\"))\n\
+         \x20   print(index_of(\"\", \"\"))\n\
+         \x20   print(index_of(\"abc\", \"\"))\n\
+         \x20   print(index_of(\"\", \"a\"))\n\
+         \x20   print(index_of(\"héllo\", \"llo\"))\n\
+         \x20   print(index_of(\"héllo\", \"é\"))\n\
+         \x20   print(index_of(\"世界x\", \"x\"))\n\
+         \x20   print(index_of(\"aaa\", \"aa\"))\n\
+         \x20   print(index_of(\"abc\", \"abcd\"))\n\
+         \x20   print(index_of(\"abc\", \"c\"))\n\
+         \x20   print(index_of(\"a\\nb\", \"b\"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "2\n-1\n0\n0\n-1\n2\n1\n2\n0\n-1\n2\n2\n");
+}
+
+#[test]
+fn text_index_of_rejects_non_str_arguments() {
+    let run = check_file(
+        "text-index-of-types",
+        "fn main():\n\
+         \x20   print(index_of(1, \"a\"))\n\
+         \x20   print(index_of(\"a\", 1))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `index_of`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_index_of_dynamic_arguments_fail_at_runtime() {
+    let run = run_file(
+        "text-index-of-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(index_of(echo(\"banana\"), echo(\"na\")))\n\
+         \x20   print(index_of(echo(\"a\"), echo(1)))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "2\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
 fn empty_list_literals_in_contains_and_push_are_typed() {
     let run = run_file(
         "empty-list-contains-push",

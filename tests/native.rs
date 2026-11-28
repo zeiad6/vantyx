@@ -4195,6 +4195,55 @@ fn dynamic_lines_is_rejected_with_e0401() {
 }
 
 #[test]
+fn text_index_of_boundaries_match() {
+    let source = "fn main():\n\
+                  \x20   print(index_of(\"banana\", \"na\"))\n\
+                  \x20   print(index_of(\"banana\", \"x\"))\n\
+                  \x20   print(index_of(\"\", \"\"))\n\
+                  \x20   print(index_of(\"abc\", \"\"))\n\
+                  \x20   print(index_of(\"\", \"a\"))\n\
+                  \x20   print(index_of(\"héllo\", \"llo\"))\n\
+                  \x20   print(index_of(\"héllo\", \"é\"))\n\
+                  \x20   print(index_of(\"世界x\", \"x\"))\n\
+                  \x20   print(index_of(\"aaa\", \"aa\"))\n\
+                  \x20   print(index_of(\"abc\", \"abcd\"))\n\
+                  \x20   print(index_of(\"abc\", \"c\"))\n\
+                  \x20   print(index_of(\"a\\nb\", \"b\"))\n";
+    let directory = workspace("text-index-of", source);
+    let Some(engines) = run_engines_in_mode(directory, "text-index-of", true) else {
+        return;
+    };
+    assert!(
+        engines.build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&engines.build.stderr)
+    );
+    let native = engines.native.expect("native output");
+    assert_eq!(engines.interpreter.status.code(), Some(0));
+    assert_eq!(native.status.code(), Some(0));
+    let expected = "2\n-1\n0\n0\n-1\n2\n1\n2\n0\n-1\n2\n2\n";
+    assert_eq!(
+        String::from_utf8_lossy(&engines.interpreter.stdout),
+        expected
+    );
+    assert_eq!(String::from_utf8_lossy(&native.stdout), expected);
+}
+
+#[test]
+fn dynamic_index_of_is_rejected_with_e0401() {
+    let Some(engines) = run_engines(
+        "index-of-any-unsupported",
+        "fn main():\n    let text: Any = \"abc\"\n    print(index_of(text, \"b\"))\n",
+    ) else {
+        return;
+    };
+    assert_eq!(engines.build.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&engines.build.stderr);
+    assert!(stderr.contains("error[E0401]"), "{stderr}");
+    assert!(stderr.contains("Any"), "{stderr}");
+}
+
+#[test]
 fn text_replace_empty_pattern_matches() {
     let source = "fn main():\n    print(replace(\"abc\", \"\", \"x\"))\n";
     let directory = workspace("text-empty-pattern", source);

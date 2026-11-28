@@ -2469,6 +2469,36 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Value::str(result))
             }
+            "index_of" => {
+                self.arity(name, &args, 2, 2, span)?;
+                let text = match &args[0] {
+                    Value::Str(text) => text,
+                    other => {
+                        return Err(self.type_error(
+                            " as the text for `index_of`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let needle = match &args[1] {
+                    Value::Str(needle) => needle,
+                    other => {
+                        return Err(self.type_error(
+                            " as the needle for `index_of`",
+                            "`Str`",
+                            other,
+                            span,
+                        ));
+                    }
+                };
+                let index = text
+                    .find(&needle[..])
+                    .map(|byte| text[..byte].chars().count() as i64)
+                    .unwrap_or(-1);
+                Ok(Value::Int(index))
+            }
             "starts_with" | "ends_with" => {
                 self.arity(name, &args, 2, 2, span)?;
                 let text = match &args[0] {

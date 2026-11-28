@@ -59,6 +59,7 @@ pub const BUILTINS: &[&str] = &[
     "trim_start",
     "trim_end",
     "repeat",
+    "index_of",
     "starts_with",
     "ends_with",
     "replace",
@@ -3133,6 +3134,26 @@ impl<'a> Checker<'a> {
                     " as the count for `repeat`",
                 );
                 Type::Str
+            }
+            "index_of" => {
+                if !arity(self, 2, 2) {
+                    return Type::Int;
+                }
+                let text_ty = arg_ty(self, 0, Some(&Type::Str));
+                self.expect(
+                    &text_ty,
+                    &Type::Str,
+                    args[0].span,
+                    " as the text for `index_of`",
+                );
+                let needle_ty = arg_ty(self, 1, Some(&Type::Str));
+                self.expect(
+                    &needle_ty,
+                    &Type::Str,
+                    args[1].span,
+                    " as the needle for `index_of`",
+                );
+                Type::Int
             }
             "starts_with" | "ends_with" => {
                 if !arity(self, 2, 2) {

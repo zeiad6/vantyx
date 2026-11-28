@@ -2316,6 +2316,15 @@ impl<'a> Emitter<'a> {
                     "({{ vantyx_str {text_name} = {text}; int64_t {count_name} = {count}; vantyx_text_repeat({text_name}, {count_name}, {line}, {column}); }})"
                 )
             }
+            "index_of" => {
+                let text = self.expr(&args[0]);
+                let needle = self.expr(&args[1]);
+                let text_name = self.fresh("text");
+                let needle_name = self.fresh("needle");
+                format!(
+                    "({{ vantyx_str {text_name} = {text}; vantyx_str {needle_name} = {needle}; vantyx_text_index_of({text_name}, {needle_name}); }})"
+                )
+            }
             "starts_with" | "ends_with" => {
                 let function = if name == "starts_with" {
                     "vantyx_text_starts_with"
@@ -3643,6 +3652,7 @@ static vantyx_str vantyx_text_trim_end(vantyx_str text);
 static vantyx_str vantyx_text_repeat(vantyx_str text, int64_t count, int line,
                                      int column);
 static VantyxList* vantyx_text_lines(vantyx_str text, int line, int column);
+static int64_t vantyx_text_index_of(vantyx_str text, vantyx_str needle);
 
 /* The interpreter trims Unicode whitespace and then uses Rust's strict
    integer/float grammars. `strtoll`/`strtod` alone accept forms Rust rejects
@@ -4041,6 +4051,20 @@ static bool vantyx_text_is_whitespace(uint32_t code) {
         || code == 0x202F
         || code == 0x205F
         || code == 0x3000;
+}
+
+/* Return the Unicode scalar index of the first occurrence, or -1 when the
+   needle is absent. An empty needle matches at index 0. */
+static int64_t vantyx_text_index_of(vantyx_str text, vantyx_str needle) {
+    const char* match = strstr(text, needle);
+    if (match == NULL) return -1;
+    int64_t index = 0;
+    const char* cursor = text;
+    while (cursor < match) {
+        cursor += vantyx_utf8_char_len((const unsigned char)*cursor);
+        index++;
+    }
+    return index;
 }
 
 /* Match Rust's `str::lines`: split on `\n`, strip one `\r` that immediately

@@ -95,7 +95,7 @@ def bool_expr(rng: random.Random, depth: int) -> str:
 def str_expr(rng: random.Random, depth: int) -> str:
     if depth <= 0:
         return rng.choice(STR_LITERALS + ["s", "t"])
-    kind = rng.randrange(8)
+    kind = rng.randrange(9)
     if kind == 0:
         return f"({str_expr(rng, depth - 1)} + {str_expr(rng, depth - 1)})"
     if kind == 1:
@@ -117,6 +117,11 @@ def str_expr(rng: random.Random, depth: int) -> str:
         )
     if kind == 6:
         return f"join(lines({str_expr(rng, depth - 1)}), \"-\")"
+    if kind == 7:
+        return (
+            f"str(index_of({str_expr(rng, depth - 1)}, "
+            f"{rng.choice(['\"l\"', '\"\"', '\"zz\"'])}))"
+        )
     return (
         f"join(split({str_expr(rng, depth - 1)}, "
         f"{rng.choice(['\" \"', '\"l\"', '\"\"', '\"é\"'])}), \"-\")"
@@ -631,6 +636,9 @@ fn main():
     print(lines({word}))
     print(lines("a\\nb\\r\\nc"))
     print(join(lines("a\\nb\\r\\nc"), "|"))
+    print(index_of("banana", "na"))
+    print(index_of("héllo", "llo"))
+    print(index_of("abc", ""))
     print(split({word}, {separator}))
     print(join(split({word}, {separator}), {joiner}))
     print(starts_with({word}, {prefix}))

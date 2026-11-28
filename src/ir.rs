@@ -2776,6 +2776,35 @@ impl<'a> Builder<'a> {
                 }
                 IrType::Str
             }
+            "index_of" => {
+                if lowered.len() != 2 {
+                    return Err(IrError::internal(
+                        "`index_of` arity was not validated",
+                        span,
+                    ));
+                }
+                if lowered[0].ty != IrType::Str {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `index_of` requires a Str text, found `{}`",
+                            lowered[0].ty.name()
+                        ),
+                        span,
+                        "annotate the text as Str or run with `vantyx run`",
+                    ));
+                }
+                if lowered[1].ty != IrType::Str {
+                    return Err(IrError::unsupported(
+                        format!(
+                            "native `index_of` requires a Str needle, found `{}`",
+                            lowered[1].ty.name()
+                        ),
+                        span,
+                        "annotate the needle as Str or run with `vantyx run`",
+                    ));
+                }
+                IrType::Int
+            }
             "starts_with" | "ends_with" => {
                 if lowered.len() != 2 {
                     return Err(IrError::internal(

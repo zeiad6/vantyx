@@ -191,3 +191,28 @@ Adds one builtin to the same family:
 - Verification adds interpreter boundary, static type, and dynamic `Any`
   tests; native differential boundary and `E0401` tests; and `lines` coverage
   in the differential fuzz text generator.
+
+## Amendment (T-134, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `index_of` | `(Str, Str) -> Int` | Zero-based Unicode scalar index of the first occurrence, or `-1` |
+
+- An empty needle matches at index `0`. A needle longer than the text, or one
+  that does not occur, returns `-1`.
+- The result is a Unicode scalar index, consistent with `len(Str)` and `s[i]`,
+  not a byte offset. The search is byte-exact and performs no normalization.
+- The checker requires two `Str` arguments and returns `Int`; static non-`Str`
+  arguments are `E0301` with the text/needle role, wrong arity is `E0302`, a
+  dynamically typed `Any` value of the wrong type raises `R0005`, and the
+  native backend rejects non-`Str` or `Any` arguments with `E0401`.
+- The interpreter uses `str::find` and counts the Unicode scalars before the
+  byte match. The native helper uses `strstr` and the shared UTF-8 scalar
+  length table; a valid UTF-8 needle can only match at a scalar boundary.
+- The builtin allocates no result string and adds no error code. Arguments are
+  evaluated once, left to right.
+- Verification adds interpreter boundary, static type, and dynamic `Any`
+  tests; native differential boundary and `E0401` tests; and `index_of`
+  coverage in the differential fuzz text generator and string program.
