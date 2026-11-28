@@ -4,10 +4,14 @@
 use super::budget::Budget;
 use super::json::{self, Json};
 use super::provider::{
-    AI_E_CANCELLED, AI_E_INVALID_REQUEST, AI_E_IO, AI_E_JSON, AiError, ChatRequest, ChatResponse,
-    ContentPart, FinishReason, Message, Provider, Role, ToolCall, Usage,
+    AI_E_CANCELLED, AI_E_INVALID_REQUEST, AI_E_IO, AI_E_JSON, AI_E_LOOP, AI_E_PROVIDER,
+    AI_E_RESPONSE_TOO_LARGE, AiError, ChatRequest, ChatResponse, ContentPart, FinishReason,
+    Message, Provider, Role, ToolCall, Usage,
 };
-use super::stream::{CancellationToken, StreamEvent};
+use super::stream::{
+    CancellationToken, MAX_TOOL_CALL_ARGUMENT_BYTES, MAX_TOOL_CALL_ID_BYTES,
+    MAX_TOOL_CALL_NAME_BYTES, MAX_TOOL_CALLS_PER_RESPONSE, StreamEvent,
+};
 use super::tools::{CapabilitySet, ToolContext, ToolRegistry};
 use std::fs;
 use std::io::Write;
@@ -27,6 +31,10 @@ pub struct AgentConfig {
     pub max_completion_tokens: Option<u32>,
     pub approved_tools: Vec<String>,
     pub capabilities: CapabilitySet,
+    /// Maximum consecutive identical tool batches before the run stops with
+    /// `AI_E_LOOP`. Zero disables loop detection; step and tool-call limits
+    /// still apply.
+    pub max_repeated_tool_batches: u32,
     /// Use the provider's event stream instead of one buffered response.
     /// Tool calls are still executed only after argument assembly completes.
     pub stream: bool,
@@ -44,6 +52,7 @@ impl Default for AgentConfig {
             max_completion_tokens: Some(1024),
             approved_tools: Vec::new(),
             capabilities: CapabilitySet::new(),
+            max_repeated_tool_batches: DEFAULT_MAX_REPEATED_TOOL_BATCHES,
             stream: false,
         }
     }
@@ -162,6 +171,15 @@ pub const AGENT_STATE_VERSION: u32 = 1;
 /// Maximum serialized checkpoint size. A checkpoint contains the full
 /// conversation, so the bound is generous but finite.
 pub const MAX_AGENT_STATE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Default number of consecutive identical tool batches allowed before the
+/// agent stops with `AI_E_LOOP`.
+pub const DEFAULT_MAX_REPEATED_TOOL_BATCHES: u32 = 3;
+
+/// Maximum compact-JSON bytes from one tool result. A larger result is
+/// replaced by an explicit error message so a tool cannot silently bloat the
+/// conversation context.
+pub const MAX_TOOL_RESULT_BYTES: usize = 256 * 1024;
 
 const MAX_STATE_MESSAGES: usize = 1024;
 const MAX_STATE_CONTENT_PARTS: usize = 64;
@@ -1006,6 +1024,8 @@ impl Agent {
         on_event: &mut dyn FnMut(StreamEvent),
         checkpoint: &mut dyn FnMut(&AgentState) -> Result<(), AiError>,
     ) -> Result<AgentResult, AiError> {
+        let mut last_tool_batch: Option<Vec<(String, String)>> = None;
+        let mut repeated_tool_batches = 0u32;
         loop {
             if let Err(error) = self.check_cancel() {
                 self.trace
@@ -1073,6 +1093,10 @@ impl Agent {
                 response.message.tool_calls.len(),
                 response.finish_reason.clone(),
             ));
+            if let Err(error) = validate_provider_response(&response) {
+                self.trace.push(AgentTraceEvent::stopped(step, &error.code));
+                return Err(error);
+            }
 
             if response.message.tool_calls.is_empty() {
                 return Ok(AgentResult {
@@ -1082,6 +1106,32 @@ impl Agent {
                     usage,
                     trace: self.trace.clone(),
                 });
+            }
+
+            let batch: Vec<(String, String)> = response
+                .message
+                .tool_calls
+                .iter()
+                .map(|call| (call.name.clone(), call.arguments.clone()))
+                .collect();
+            if last_tool_batch.as_ref() == Some(&batch) {
+                repeated_tool_batches = repeated_tool_batches.saturating_add(1);
+            } else {
+                repeated_tool_batches = 1;
+                last_tool_batch = Some(batch);
+            }
+            if self.config.max_repeated_tool_batches > 0
+                && repeated_tool_batches > self.config.max_repeated_tool_batches
+            {
+                let error = AiError::new(
+                    AI_E_LOOP,
+                    format!(
+                        "agent repeated the same tool batch {repeated_tool_batches} times; the limit is {}",
+                        self.config.max_repeated_tool_batches
+                    ),
+                );
+                self.trace.push(AgentTraceEvent::stopped(step, &error.code));
+                return Err(error);
             }
 
             messages.push(response.message.clone());
@@ -1117,13 +1167,24 @@ impl Agent {
                     deadline: budget.deadline(),
                 };
                 let result = self.tools.call(&call.name, &arguments, &context);
-                let outcome = match &result {
-                    Ok(_) => AgentTraceOutcome::Ok,
-                    Err(error) => AgentTraceOutcome::error(&error.code),
-                };
-                let text = match result {
-                    Ok(value) => value.to_compact_string(),
-                    Err(error) => format!("error: {error}"),
+                let (outcome, text) = match result {
+                    Ok(value) => {
+                        let text = value.to_compact_string();
+                        if text.len() > MAX_TOOL_RESULT_BYTES {
+                            (
+                                AgentTraceOutcome::error(AI_E_RESPONSE_TOO_LARGE),
+                                format!(
+                                    "error: tool result exceeds the {MAX_TOOL_RESULT_BYTES} byte limit"
+                                ),
+                            )
+                        } else {
+                            (AgentTraceOutcome::Ok, text)
+                        }
+                    }
+                    Err(error) => (
+                        AgentTraceOutcome::error(&error.code),
+                        format!("error: {error}"),
+                    ),
                 };
                 self.trace
                     .push(AgentTraceEvent::tool(step, &call.name, outcome));
@@ -1172,6 +1233,80 @@ fn add_usage(total: &mut Usage, usage: Usage) {
     total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
 }
 
+/// Validates a provider response before any tool is executed. Request
+/// validation would catch these shapes on the next step, but the agent must not
+/// execute a malformed batch first.
+fn validate_provider_response(response: &ChatResponse) -> Result<(), AiError> {
+    if response.message.role != Role::Assistant {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            "provider returned a chat message that is not from the assistant role",
+        ));
+    }
+    let calls = &response.message.tool_calls;
+    if calls.is_empty() {
+        if response.finish_reason == FinishReason::ToolCalls {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                "provider finished with `tool_calls` but returned no tool calls",
+            ));
+        }
+        return Ok(());
+    }
+    if calls.len() > MAX_TOOL_CALLS_PER_RESPONSE {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            format!(
+                "provider returned {} tool calls in one response; the limit is {MAX_TOOL_CALLS_PER_RESPONSE}",
+                calls.len()
+            ),
+        ));
+    }
+    let mut ids: Vec<&str> = Vec::with_capacity(calls.len());
+    for (index, call) in calls.iter().enumerate() {
+        if call.id.trim().is_empty() {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} has an empty id"),
+            ));
+        }
+        if call.id.len() > MAX_TOOL_CALL_ID_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} id exceeds {MAX_TOOL_CALL_ID_BYTES} bytes"),
+            ));
+        }
+        if call.name.trim().is_empty() {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} has an empty name"),
+            ));
+        }
+        if call.name.len() > MAX_TOOL_CALL_NAME_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} name exceeds {MAX_TOOL_CALL_NAME_BYTES} bytes"),
+            ));
+        }
+        if call.arguments.len() > MAX_TOOL_CALL_ARGUMENT_BYTES {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!(
+                    "provider tool call {index} arguments exceed {MAX_TOOL_CALL_ARGUMENT_BYTES} bytes"
+                ),
+            ));
+        }
+        if ids.contains(&call.id.as_str()) {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!("provider tool call {index} repeats an earlier id"),
+            ));
+        }
+        ids.push(call.id.as_str());
+    }
+    Ok(())
+}
+
 /// Convenience constructor for a provider response that requests one tool call.
 pub fn tool_call_response(model: &str, id: &str, name: &str, arguments: &str) -> ChatResponse {
     ChatResponse {
@@ -1198,11 +1333,12 @@ mod tests {
     use super::*;
     use crate::ai::mock::MockProvider;
     use crate::ai::provider::{
-        AI_E_CANCELLED, AI_E_CAPABILITY, AI_E_JSON, AI_E_PROVIDER, AI_E_STEPS, FinishReason,
-        ProviderCapabilities, Role, ToolCall,
+        AI_E_CANCELLED, AI_E_CAPABILITY, AI_E_JSON, AI_E_LOOP, AI_E_PROVIDER,
+        AI_E_RESPONSE_TOO_LARGE, AI_E_STEPS, FinishReason, ProviderCapabilities, Role, ToolCall,
+        ToolSpec,
     };
     use crate::ai::stream::ToolCallDelta;
-    use crate::ai::tools::{ToolPolicy, WordCountTool};
+    use crate::ai::tools::{Capability, Tool, ToolError, ToolPolicy, WordCountTool};
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::sync::Mutex;
@@ -1212,6 +1348,26 @@ mod tests {
             model: "mock".into(),
             max_steps: 4,
             ..AgentConfig::default()
+        }
+    }
+
+    struct HugeTool;
+
+    impl Tool for HugeTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "huge".into(),
+                description: "returns an oversized result".into(),
+                parameters: Json::object([("type", Json::from("object"))]),
+            }
+        }
+
+        fn required_capabilities(&self) -> Vec<Capability> {
+            Vec::new()
+        }
+
+        fn call(&self, _arguments: &Json, _context: &ToolContext<'_>) -> Result<Json, ToolError> {
+            Ok(Json::from("x".repeat(MAX_TOOL_RESULT_BYTES + 1)))
         }
     }
 
@@ -1239,6 +1395,135 @@ mod tests {
         assert_eq!(result.steps, 2);
         assert_eq!(result.tool_calls, 1);
         assert_eq!(agent.tools().calls("word_count"), 1);
+    }
+
+    fn response_with_calls(calls: Vec<ToolCall>) -> ChatResponse {
+        ChatResponse {
+            id: None,
+            model: "mock".into(),
+            message: Message {
+                role: Role::Assistant,
+                content: Vec::new(),
+                name: None,
+                tool_call_id: None,
+                tool_calls: calls,
+            },
+            finish_reason: FinishReason::ToolCalls,
+            usage: Usage::default(),
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_or_empty_tool_call_identities_before_execution() {
+        let cases = [
+            vec![
+                ToolCall {
+                    id: "same".into(),
+                    name: "word_count".into(),
+                    arguments: r#"{"text":"a"}"#.into(),
+                },
+                ToolCall {
+                    id: "same".into(),
+                    name: "word_count".into(),
+                    arguments: r#"{"text":"b"}"#.into(),
+                },
+            ],
+            vec![ToolCall {
+                id: " ".into(),
+                name: "word_count".into(),
+                arguments: "{}".into(),
+            }],
+            vec![ToolCall {
+                id: "1".into(),
+                name: " ".into(),
+                arguments: "{}".into(),
+            }],
+        ];
+        for calls in cases {
+            let provider = MockProvider::new(
+                "mock",
+                vec![
+                    Ok(response_with_calls(calls)),
+                    Ok(ChatResponse::text("mock", "done")),
+                ],
+            );
+            let mut tools = ToolRegistry::new();
+            tools
+                .register(Box::new(WordCountTool), ToolPolicy::auto(4))
+                .unwrap();
+            let mut agent = Agent::new(Box::new(provider), tools, config());
+            let error = agent.run("bad calls").unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER);
+            assert_eq!(agent.tools().calls("word_count"), 0);
+        }
+    }
+
+    #[test]
+    fn stops_consecutive_identical_tool_batches() {
+        let provider = MockProvider::new(
+            "mock",
+            vec![
+                Ok(tool_call_response(
+                    "mock",
+                    "1",
+                    "word_count",
+                    r#"{"text":"a b"}"#,
+                )),
+                Ok(tool_call_response(
+                    "mock",
+                    "2",
+                    "word_count",
+                    r#"{"text":"a b"}"#,
+                )),
+                Ok(tool_call_response(
+                    "mock",
+                    "3",
+                    "word_count",
+                    r#"{"text":"a b"}"#,
+                )),
+                Ok(ChatResponse::text("mock", "done")),
+            ],
+        );
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(8))
+            .unwrap();
+        let mut config = config();
+        config.max_steps = 8;
+        config.max_repeated_tool_batches = 2;
+        let mut agent = Agent::new(Box::new(provider), tools, config);
+        let error = agent.run("loop").unwrap_err();
+        assert_eq!(error.code, AI_E_LOOP);
+        assert_eq!(agent.tools().calls("word_count"), 2);
+        assert!(agent.last_trace().iter().any(|event| matches!(
+            &event.kind,
+            AgentTraceKind::Stopped { code } if code == AI_E_LOOP
+        )));
+    }
+
+    #[test]
+    fn bounds_tool_results_and_reports_the_error_in_the_trace() {
+        let provider = MockProvider::new(
+            "mock",
+            vec![
+                Ok(tool_call_response("mock", "1", "huge", "{}")),
+                Ok(ChatResponse::text("mock", "done")),
+            ],
+        );
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(HugeTool), ToolPolicy::auto(1))
+            .unwrap();
+        let mut agent = Agent::new(Box::new(provider), tools, config());
+        let result = agent.run("huge").unwrap();
+        assert_eq!(result.text, "done");
+        assert!(result.trace.iter().any(|event| matches!(
+            &event.kind,
+            AgentTraceKind::Tool {
+                name,
+                outcome: AgentTraceOutcome::Error { code }
+            } if name == "huge" && code == AI_E_RESPONSE_TOO_LARGE
+        )));
     }
 
     #[test]
@@ -1663,9 +1948,11 @@ mod tests {
         );
         let tools = ToolRegistry::new();
         let mut agent = Agent::new(Box::new(provider), tools, config());
-        let result = agent.run("bounded trace").unwrap();
+        let error = agent.run("bounded trace").unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("name exceeds"));
 
-        match &result.trace[0].kind {
+        match &agent.last_trace()[0].kind {
             AgentTraceKind::Provider {
                 finish_reason: FinishReason::Other(value),
                 ..
@@ -1675,15 +1962,9 @@ mod tests {
             }
             other => panic!("unexpected provider trace: {other:?}"),
         }
-        match &result.trace[1].kind {
-            AgentTraceKind::Tool { name, .. } => {
-                assert_eq!(name.chars().count(), TRACE_LABEL_MAX_CHARS + 1);
-                assert!(name.ends_with('…'));
-            }
-            other => panic!("unexpected tool trace: {other:?}"),
-        }
-        assert!(!format!("{:?}", result.trace).contains(&long_name));
-        assert!(!format!("{:?}", result.trace).contains(&"r".repeat(200)));
+        let trace = format!("{:?}", agent.last_trace());
+        assert!(!trace.contains(&long_name));
+        assert!(!trace.contains(&"r".repeat(200)));
     }
 
     fn temp_state_dir(label: &str) -> std::path::PathBuf {
