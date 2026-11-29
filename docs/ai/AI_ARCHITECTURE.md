@@ -437,7 +437,9 @@ validated ChatRequest
   transport, so a cancelled call stops reading instead of draining the
   response. Cancellation is never retried.
 - Text deltas are forwarded as they arrive. `[DONE]` stops processing; frames
-  after it are ignored. A malformed frame is `AI_E_PROVIDER`, never a partial
+  after it are ignored. A stream that ends after a complete frame but without
+  either a finish reason or `[DONE]` is rejected as truncated instead of
+  returning partial text. A malformed frame is `AI_E_PROVIDER`, never a partial
   success.
 - Tool-call fragments are appended by index in `ai/stream.rs` and are never
   executed there. Every call needs an id, a name, and complete JSON arguments
@@ -643,8 +645,9 @@ same rules.
   immediately. `AI_E_CONNECT` is not retried.
 - `Retry-After` is parsed only in integer seconds, capped at 60 s. If the
   requested delay exceeds the 4 s policy ceiling, the retry stops rather than
-  retrying earlier than the server requested. HTTP-date values fall back to
-  exponential backoff.
+  retrying earlier than the server requested. A digit string too large for
+  `u64` is treated as the maximum delay, not as malformed. HTTP-date values
+  fall back to exponential backoff.
 - A streaming call is retried only before the first streamed event (text or
   tool-call delta). After any event, the error is returned so output is never
   duplicated and a tool call is never executed twice.

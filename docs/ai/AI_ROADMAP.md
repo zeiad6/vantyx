@@ -293,12 +293,13 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
-Verification (2026-11-29): the full suite passed with 937 tests (547 library
+Verification (2026-11-29): the full suite passed with 939 tests (549 library
 unit + 16 CLI unit + 63 AI integration + 145 end-to-end + 166 native), with
 `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
 clean. The guardrails, provider validation, HTTPS header parsing, BM25 change,
-file-tool boundary, chunk-size cap, and on-demand MMR similarity were exercised
-offline with scripted and loopback fixtures; no local model is installed.
+file-tool boundary, chunk-size cap, on-demand MMR similarity, truncated-stream
+rejection, and oversized `Retry-After` handling were exercised offline with
+scripted and loopback fixtures; no local model is installed.
 
 ## Phase AI-6 — Multimodal
 

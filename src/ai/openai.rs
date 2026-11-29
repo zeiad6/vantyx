@@ -214,6 +214,7 @@ struct ChatStreamState<'a> {
     id: Option<String>,
     text: String,
     finish_reason: FinishReason,
+    saw_finish_reason: bool,
     usage: Option<Usage>,
     done: bool,
     tool_calls: ToolCallAssembler,
@@ -228,6 +229,7 @@ impl<'a> ChatStreamState<'a> {
             id: None,
             text: String::new(),
             finish_reason: FinishReason::Stop,
+            saw_finish_reason: false,
             usage: None,
             done: false,
             tool_calls: ToolCallAssembler::new(),
@@ -294,6 +296,7 @@ impl<'a> ChatStreamState<'a> {
             return Ok(());
         };
         if let Some(reason) = choice.get("finish_reason").and_then(Json::as_str) {
+            self.saw_finish_reason = true;
             self.finish_reason = FinishReason::from_wire(Some(reason));
         }
         let Some(delta) = choice.get("delta") else {
@@ -596,6 +599,15 @@ impl Provider for OpenAiProvider {
         }
         if cancel.is_cancelled() {
             return Err(cancelled_error());
+        }
+        // A stream that stops after a complete SSE frame but before either a
+        // finish reason or `[DONE]` is truncated. Accepting it would return a
+        // partial answer as if it were complete.
+        if !state.done && !state.saw_finish_reason {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                "provider event stream ended before a finish reason or `[DONE]`",
+            ));
         }
         let tool_calls = state.tool_calls.finish()?;
         let text = state.text;
@@ -1557,6 +1569,40 @@ mod tests {
             .unwrap();
         assert_eq!(deltas, vec!["A"]);
         assert_eq!(response.message.text_content(), "A");
+    }
+
+    #[test]
+    fn stream_rejects_an_abruptly_ended_response() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![sse(
+                r#"{"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}"#,
+            )],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let error = provider
+            .chat_stream(&request, &mut budget, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("finish reason"), "{}", error.message);
+    }
+
+    #[test]
+    fn stream_accepts_a_finish_reason_without_done() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![sse(
+                r#"{"choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}"#,
+            )],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let response = provider
+            .chat_stream(&request, &mut budget, &mut |_| {})
+            .unwrap();
+        assert_eq!(response.message.text_content(), "complete");
+        assert_eq!(response.finish_reason, FinishReason::Stop);
     }
 
     #[test]

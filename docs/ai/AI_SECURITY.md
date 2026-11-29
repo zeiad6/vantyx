@@ -106,10 +106,12 @@ privilege, and honest documentation of residual risk.
 - Provider retries are bounded and provider-neutral: default 2, hard ceiling 8,
   deterministic exponential backoff capped at 4 s, and only errors marked
   retryable are retried. `Retry-After` is honored in integer seconds; a delay
-  above the policy ceiling stops retries instead of shortening the wait.
-  Authentication, validation, cancellation, and budget errors are never
-  retried. A stream is retried only before its first text delta, so partial
-  output cannot be duplicated.
+  above the policy ceiling stops retries instead of shortening the wait, and a
+  digit string too large for `u64` is treated as the maximum. Authentication,
+  validation, cancellation, and budget errors are never retried. A stream is
+  retried only before its first text delta, so partial output cannot be
+  duplicated, and a stream that ends without a finish reason or `[DONE]` is
+  rejected as truncated.
 - Metrics are opt-in and contain no payloads. Agent traces are metadata-only:
   step numbers, provider tool-call counts and finish reasons, tool names with
   `ok` or an error code, and terminal stop codes. They exclude prompts, tool

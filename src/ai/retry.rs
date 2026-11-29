@@ -166,7 +166,14 @@ pub fn retry_call_count<T>(
 /// malformed values are ignored rather than guessed. The result is capped at
 /// [`MAX_RETRY_AFTER`].
 pub fn retry_after_from_header(value: Option<&str>) -> Option<Duration> {
-    let seconds = value?.trim().parse::<u64>().ok()?;
+    let value = value?.trim();
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // A digit string that overflows `u64` is still an oversized delay. Treat
+    // it as the maximum so automatic retries stop instead of retrying earlier
+    // than the server requested.
+    let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
     Some(Duration::from_secs(seconds.min(MAX_RETRY_AFTER.as_secs())))
 }
 
@@ -769,6 +776,10 @@ mod tests {
         assert_eq!(retry_after_from_header(Some(" 0 ")), Some(Duration::ZERO));
         assert_eq!(
             retry_after_from_header(Some("999999")),
+            Some(MAX_RETRY_AFTER)
+        );
+        assert_eq!(
+            retry_after_from_header(Some("18446744073709551616")),
             Some(MAX_RETRY_AFTER)
         );
         assert_eq!(
