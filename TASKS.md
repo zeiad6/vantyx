@@ -1361,11 +1361,11 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Priority: P2 (continuous integration)
 - Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; commits `3c0422e` and `f56a0ca`; CI execution pending
 - Description: CI did not check example formatting, and there was no build/tooling job on macOS or Windows even though the project claims cross-platform source compatibility.
-- Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library and tooling CLI tests. No platform is marked verified without an observed run.
+- Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library, tooling CLI, and language-server tests. No platform is marked verified without an observed run.
 - Dependencies: T-128, T-110, T-119.
-- Implementation: `.github/workflows/ci.yml` adds the example formatter check to the Linux job and a `cross-platform` job for `macos-latest` and `windows-latest` running `cargo build --locked`, `cargo test --locked --lib`, and `cargo test --locked --test tooling`.
+- Implementation: `.github/workflows/ci.yml` adds the example formatter check to the Linux job and a `cross-platform` job for `macos-latest` and `windows-latest` running `cargo build --locked`, `cargo test --locked --lib`, `cargo test --locked --test tooling`, and `cargo test --locked --test lsp`.
 - Tests: The workflow itself is the test. Local Linux commands pass; macOS and Windows results are not yet observed.
-- Verification: 2026-11-28 — the added commands were run locally on Linux; workflow YAML was reviewed. CI execution has not been observed on this branch.
+- Verification: 2026-11-28/29 — the added commands were run locally on Linux, including `cargo test --test lsp` = 3 passed; workflow YAML was reviewed. macOS and Windows execution has not been observed on this branch.
 - Scope limits: The cross-platform job does not run the native differential suite or sanitizers, because the available Windows/macOS images and C compiler behavior are not yet validated. A green matrix job proves build and tooling tests, not native parity.
 
 ### T-135 — Reproducible tooling benchmark

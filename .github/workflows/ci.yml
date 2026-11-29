@@ -146,3 +146,6 @@ jobs:
 
       - name: Tooling CLI tests
         run: cargo test --locked --test tooling
+
+      - name: Language server tests
+        run: cargo test --locked --test lsp
