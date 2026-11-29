@@ -209,13 +209,25 @@ impl OpenAiProvider {
     }
 }
 
+/// Provider-reported usage with each field kept optional.
+///
+/// Omitting `prompt_tokens` or `completion_tokens` is not the same as
+/// reporting zero: the final usage fills missing fields from the local
+/// estimate and then raises `total_tokens` to cover their sum.
+#[derive(Clone, Copy, Debug, Default)]
+struct ReportedUsage {
+    prompt: Option<u64>,
+    completion: Option<u64>,
+    total: Option<u64>,
+}
+
 struct ChatStreamState<'a> {
     model: String,
     id: Option<String>,
     text: String,
     finish_reason: FinishReason,
     saw_finish_reason: bool,
-    usage: Option<Usage>,
+    usage: Option<ReportedUsage>,
     done: bool,
     tool_calls: ToolCallAssembler,
     on_event: &'a mut dyn FnMut(StreamEvent),
@@ -278,14 +290,10 @@ impl<'a> ChatStreamState<'a> {
             let reported_completion = usage.get("completion_tokens").and_then(Json::as_u64);
             let reported_total = usage.get("total_tokens").and_then(Json::as_u64);
             check_reported_usage(reported_prompt, reported_completion, reported_total)?;
-            let prompt_tokens = reported_prompt.unwrap_or(0);
-            let completion_tokens = reported_completion.unwrap_or(0);
-            let total_tokens =
-                reported_total.unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
-            self.usage = Some(Usage {
-                prompt_tokens,
-                completion_tokens,
-                total_tokens,
+            self.usage = Some(ReportedUsage {
+                prompt: reported_prompt,
+                completion: reported_completion,
+                total: reported_total,
             });
         }
         let Some(choice) = value
@@ -443,8 +451,14 @@ impl Provider for OpenAiProvider {
             u64::try_from(estimate_tokens(&text).saturating_add(argument_tokens))
                 .unwrap_or(u64::MAX)
         });
-        let total_tokens =
-            reported_total.unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
+        // A provider may report only `total_tokens` while omitting the
+        // component counts. The components are then estimated, and the
+        // reported total can be smaller than their sum. Keep the usage
+        // invariant `total >= prompt + completion` so a checkpoint does not
+        // reject a response the provider produced.
+        let total_tokens = prompt_tokens
+            .saturating_add(completion_tokens)
+            .max(reported_total.unwrap_or(0));
         budget.record_tokens(total_tokens)?;
 
         Ok(ChatResponse {
@@ -626,23 +640,23 @@ impl Provider for OpenAiProvider {
         }
         let tool_calls = state.tool_calls.finish()?;
         let text = state.text;
-        let prompt_tokens = state
-            .usage
-            .as_ref()
-            .map_or(prompt_estimate, |usage| usage.prompt_tokens);
+        let reported = state.usage;
+        let prompt_tokens = reported
+            .and_then(|usage| usage.prompt)
+            .unwrap_or(prompt_estimate);
         let completion_estimate = estimate_tokens(&text)
             + tool_calls
                 .iter()
                 .map(|call| estimate_tokens(&call.arguments))
                 .sum::<usize>();
-        let completion_tokens = state.usage.as_ref().map_or_else(
-            || u64::try_from(completion_estimate).unwrap_or(u64::MAX),
-            |usage| usage.completion_tokens,
-        );
-        let total_tokens = state.usage.as_ref().map_or_else(
-            || prompt_tokens.saturating_add(completion_tokens),
-            |usage| usage.total_tokens,
-        );
+        let completion_tokens = reported
+            .and_then(|usage| usage.completion)
+            .unwrap_or_else(|| u64::try_from(completion_estimate).unwrap_or(u64::MAX));
+        // Missing component fields are estimated, so the reported total may be
+        // smaller than their sum. Keep `total >= prompt + completion`.
+        let total_tokens = prompt_tokens
+            .saturating_add(completion_tokens)
+            .max(reported.and_then(|usage| usage.total).unwrap_or(0));
         budget.record_tokens(total_tokens)?;
         Ok(ChatResponse {
             id: state.id,
@@ -1864,6 +1878,48 @@ mod tests {
             response.usage.total_tokens,
             response.usage.prompt_tokens + response.usage.completion_tokens
         );
+        assert_eq!(budget.used_tokens(), response.usage.total_tokens);
+    }
+
+    #[test]
+    fn chat_raises_a_reported_total_that_cannot_cover_estimated_components() {
+        let body = r#"{"model":"m","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"total_tokens":1}}"#;
+        let provider = make_provider(200, body.to_string());
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let response = provider.chat(&request, &mut budget).unwrap();
+        assert!(response.usage.prompt_tokens > 0);
+        assert!(response.usage.completion_tokens > 0);
+        assert!(
+            response.usage.total_tokens
+                >= response.usage.prompt_tokens + response.usage.completion_tokens
+        );
+        assert!(response.usage.total_tokens > 1);
+        assert_eq!(budget.used_tokens(), response.usage.total_tokens);
+    }
+
+    #[test]
+    fn stream_fills_omitted_usage_components_and_covers_their_sum() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(r#"{"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]}"#),
+                sse(r#"{"choices":[],"usage":{"total_tokens":1}}"#),
+                sse("[DONE]"),
+            ],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let response = provider
+            .chat_stream(&request, &mut budget, &mut |_| {})
+            .unwrap();
+        assert!(response.usage.prompt_tokens > 0);
+        assert!(response.usage.completion_tokens > 0);
+        assert!(
+            response.usage.total_tokens
+                >= response.usage.prompt_tokens + response.usage.completion_tokens
+        );
+        assert!(response.usage.total_tokens > 1);
         assert_eq!(budget.used_tokens(), response.usage.total_tokens);
     }
 

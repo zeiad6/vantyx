@@ -466,7 +466,10 @@ validated ChatRequest
   argument content.
 - When a provider omits usage, both buffered and streamed paths estimate
   completion tokens from the response text plus any tool-call arguments, so a
-  tool-call response cannot understate the budget.
+  tool-call response cannot understate the budget. A partially reported usage
+  object is merged with those estimates, and `total_tokens` is raised to at
+  least `prompt_tokens + completion_tokens` so the result satisfies the same
+  invariant a checkpoint validates.
 - Retries stop before the first event of either kind, so a tool call is never
   emitted or executed twice (see the retry section below).
 - Error frames pass through secret redaction. Non-2xx bodies are bounded to
