@@ -97,16 +97,27 @@ impl Vector {
 
     pub fn euclidean_distance(&self, other: &Self) -> Result<f32, AiError> {
         self.ensure_same_dimension(other)?;
-        Ok(self
+        // Convert before subtracting: the difference of two finite `f32`
+        // values can overflow `f32`, and squaring a large difference does so
+        // for many ordinary vectors. Accumulate in `f64` and reject only when
+        // the true distance cannot be represented in the `f32` result.
+        let squared: f64 = self
             .values
             .iter()
             .zip(&other.values)
             .map(|(left, right)| {
-                let difference = left - right;
+                let difference = f64::from(*left) - f64::from(*right);
                 difference * difference
             })
-            .sum::<f32>()
-            .sqrt())
+            .sum();
+        let distance = squared.sqrt();
+        if !distance.is_finite() || distance > f64::from(f32::MAX) {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                "euclidean distance exceeds the f32 range for the supplied vectors",
+            ));
+        }
+        Ok(distance as f32)
     }
 
     pub fn normalized(&self) -> Result<Self, AiError> {
@@ -232,6 +243,23 @@ mod tests {
         assert_eq!(left.dot(&right).unwrap(), 0.0);
         assert_eq!(left.cosine_similarity(&right).unwrap(), 0.0);
         assert_eq!(left.cosine_similarity(&left).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn euclidean_distance_accumulates_large_finite_values_in_f64() {
+        // Each component is far apart enough that f32 squaring would overflow
+        // to infinity, but the true distance (2e20) is representable.
+        let left = vector(&[1.0e20]);
+        let right = vector(&[-1.0e20]);
+        assert_eq!(left.euclidean_distance(&right).unwrap(), 2.0e20);
+
+        // The true distance between these vectors is about 9.6e38, above
+        // f32::MAX. Report that instead of returning infinity.
+        let far_left = vector(&[f32::MAX, f32::MAX]);
+        let far_right = vector(&[-f32::MAX, -f32::MAX]);
+        let error = far_left.euclidean_distance(&far_right).unwrap_err();
+        assert_eq!(error.code, AI_E_INVALID_REQUEST);
+        assert!(error.message.contains("f32 range"));
     }
 
     #[test]

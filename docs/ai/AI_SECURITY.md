@@ -22,9 +22,11 @@ privilege, and honest documentation of residual risk.
 - Embedding requests are capped at 128 inputs, 8 KiB per input, 32 KiB per
   request, and 1–4096 dimensions; empty or oversized requests fail before
   transport. The OpenAI-compatible adapter validates response indexes, counts,
-  finite values, and dimensions before returning vectors. Vector cosine and
-  normalization accumulate in `f64` and reject zero or non-finite results, so a
-  provider cannot turn large finite values into NaN ranking scores.
+  finite values, and dimensions before returning vectors. Vector cosine,
+  Euclidean distance, and normalization accumulate in `f64`; cosine and
+  normalization reject zero or non-finite results, and Euclidean distance
+  rejects a result above the `f32` range, so a provider cannot turn large
+  finite values into NaN or infinite ranking scores.
 - The embedding cache is bounded (default 1,024 entries / 4 MiB), process-local,
   and never written to disk. Its key contains the raw input text, so callers
   handling sensitive text must treat cache memory as sensitive and call
