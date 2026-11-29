@@ -521,8 +521,11 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - `--diverse` (ADR-0025) applies deterministic MMR reranking over a bounded
   wider candidate pool, suppresses identical trimmed chunk text, uses cosine
   similarity when every candidate has a vector and BM25-token Jaccard
-  otherwise, and normalizes relevance by the best candidate score. It is a
-  context-efficiency control; measured retrieval-quality improvement is not
+  otherwise, and normalizes relevance by the best candidate score. Similarity
+  is computed lazily only for pairs involving a selected hit, so a filtered
+  search that ranks the whole index keeps O(n) memory instead of allocating an
+  n-by-n matrix. Chunk overlap never pushes a chunk past `--chunk-chars`. It is
+  a context-efficiency control; measured retrieval-quality improvement is not
   claimed.
 - `--dedup` suppresses chunks whose trimmed text is identical before truncation,
   keeping the highest-ranked copy. It widens the candidate pool so duplicates

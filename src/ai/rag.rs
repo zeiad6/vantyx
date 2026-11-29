@@ -238,7 +238,14 @@ pub fn chunk_document(
         };
         if !current.is_empty() && projected > options.max_chars {
             push_lines(&mut chunks, source, &current)?;
-            let tail = overlap_tail(&current, options.overlap_chars);
+            // Reserve room for the separator and the line that starts the
+            // next chunk. Overlap must not push a chunk past max_chars, which
+            // the CLI documents as the maximum characters per chunk.
+            let tail_budget = options
+                .max_chars
+                .saturating_sub(line_chars)
+                .saturating_sub(1);
+            let tail = overlap_tail(&current, options.overlap_chars.min(tail_budget));
             current = tail;
             current_chars = current
                 .iter()
@@ -1407,13 +1414,6 @@ impl RagIndex {
         }
     }
 
-    fn vector_for(&self, id: &str) -> Option<&Vector> {
-        self.chunks
-            .iter()
-            .find(|indexed| indexed.chunk.id == id)
-            .and_then(|indexed| indexed.vector.as_ref())
-    }
-
     /// Applies exact-text deduplication and deterministic MMR selection.
     ///
     /// Similarity uses stored vectors when every candidate has one; otherwise
@@ -1429,8 +1429,22 @@ impl RagIndex {
         if hits.len() <= 1 {
             return Ok(hits);
         }
-        let vectors: Vec<Option<&Vector>> =
-            hits.iter().map(|hit| self.vector_for(&hit.id)).collect();
+        // Build the id-to-vector map once. Looking each hit up with a linear
+        // scan made reranking quadratic before any similarity was computed.
+        let vectors_by_id: HashMap<&str, &Vector> = self
+            .chunks
+            .iter()
+            .filter_map(|indexed| {
+                indexed
+                    .vector
+                    .as_ref()
+                    .map(|vector| (indexed.chunk.id.as_str(), vector))
+            })
+            .collect();
+        let vectors: Vec<Option<&Vector>> = hits
+            .iter()
+            .map(|hit| vectors_by_id.get(hit.id.as_str()).copied())
+            .collect();
         let use_vectors = vectors.iter().all(Option::is_some);
         let token_sets: Vec<HashSet<String>> = if use_vectors {
             Vec::new()
@@ -1439,25 +1453,29 @@ impl RagIndex {
                 .map(|hit| tokenize(&hit.text).into_iter().collect())
                 .collect()
         };
-        let mut similarities = vec![vec![0.0_f32; hits.len()]; hits.len()];
-        for left in 0..hits.len() {
-            for right in (left + 1)..hits.len() {
-                let similarity = if use_vectors {
+        // MMR only needs the similarity between a selected hit and the
+        // remaining candidates. A full n-by-n matrix allocated 4*n^2 bytes and
+        // did n^2 work even when a handful of hits were requested; a filtered
+        // search can rank the whole 10,000-chunk index, so that matrix reached
+        // 400 MB. Compute only the pairs the selection actually needs.
+        mmr_select(
+            hits,
+            |left, right| {
+                if use_vectors {
                     let left_vector = vectors[left].expect("all candidates have vectors");
                     let right_vector = vectors[right].expect("all candidates have vectors");
                     if left_vector.norm() == 0.0 || right_vector.norm() == 0.0 {
-                        0.0
+                        Ok(0.0)
                     } else {
-                        left_vector.cosine_similarity(right_vector)?.clamp(0.0, 1.0)
+                        Ok(left_vector.cosine_similarity(right_vector)?.clamp(0.0, 1.0))
                     }
                 } else {
-                    jaccard_similarity(&token_sets[left], &token_sets[right])
-                };
-                similarities[left][right] = similarity;
-                similarities[right][left] = similarity;
-            }
-        }
-        Ok(mmr_select(hits, &similarities, lambda, limit))
+                    Ok(jaccard_similarity(&token_sets[left], &token_sets[right]))
+                }
+            },
+            lambda,
+            limit,
+        )
     }
 
     fn source_matches(&self, id: &str, filter: &CompiledFilter) -> bool {
@@ -1780,12 +1798,16 @@ fn jaccard_similarity(left: &HashSet<String>, right: &HashSet<String>) -> f32 {
 /// Relevance is normalized by the best candidate score, so `lambda` is
 /// comparable across lexical, semantic, and hybrid modes. Similarity must be in
 /// `[0, 1]`. Ties keep the earlier candidate for deterministic output.
+///
+/// `similarity` is called only for pairs involving an already-selected hit, so
+/// selection costs O(hits * limit) similarity computations instead of building
+/// an O(hits^2) matrix.
 fn mmr_select(
     hits: Vec<RetrievalHit>,
-    similarities: &[Vec<f32>],
+    mut similarity: impl FnMut(usize, usize) -> Result<f32, AiError>,
     lambda: f32,
     limit: usize,
-) -> Vec<RetrievalHit> {
+) -> Result<Vec<RetrievalHit>, AiError> {
     let target = limit.min(hits.len());
     let max_score = hits
         .iter()
@@ -1825,15 +1847,16 @@ fn mmr_select(
         order.push(index);
         for other in 0..hits.len() {
             if !used[other] {
-                max_similarity[other] = max_similarity[other].max(similarities[index][other]);
+                let value = similarity(index, other)?;
+                max_similarity[other] = max_similarity[other].max(value);
             }
         }
     }
     let mut slots: Vec<Option<RetrievalHit>> = hits.into_iter().map(Some).collect();
-    order
+    Ok(order
         .into_iter()
         .filter_map(|index| slots[index].take())
-        .collect()
+        .collect())
 }
 
 fn hit_from_chunk(
@@ -2455,6 +2478,24 @@ mod tests {
     }
 
     #[test]
+    fn chunking_keeps_overlap_within_the_character_limit() {
+        // Two short lines fill the first chunk, then the overlap tail is added
+        // to a long line. The overlapped chunk must still respect max_chars.
+        let text = format!("{}\n{}\n{}", "a".repeat(30), "b".repeat(30), "c".repeat(40));
+        let options = ChunkOptions::new(64, 32).unwrap();
+        let chunks = chunk_document("doc.txt", &text, &options).unwrap();
+        assert!(chunks.len() >= 2);
+        for chunk in &chunks {
+            assert!(
+                chunk.text.chars().count() <= options.max_chars,
+                "chunk has {} characters, limit is {}",
+                chunk.text.chars().count(),
+                options.max_chars
+            );
+        }
+    }
+
+    #[test]
     fn chunking_splits_pathological_lines_without_loss() {
         let text = "x".repeat(300);
         let options = ChunkOptions::new(64, 0).unwrap();
@@ -2612,18 +2653,52 @@ mod tests {
             retrieval_hit("b", 0.95, "rust memory safety"),
             retrieval_hit("c", 0.6, "webassembly browsers"),
         ];
-        let similarities = vec![
-            vec![0.0, 0.9, 0.1],
-            vec![0.9, 0.0, 0.1],
-            vec![0.1, 0.1, 0.0],
-        ];
-        let selected = mmr_select(hits.clone(), &similarities, 0.6, 3);
+        let similarities = [[0.0, 0.9, 0.1], [0.9, 0.0, 0.1], [0.1, 0.1, 0.0]];
+        let selected = mmr_select(
+            hits.clone(),
+            |left, right| Ok(similarities[left][right]),
+            0.6,
+            3,
+        )
+        .unwrap();
         let ids: Vec<&str> = selected.iter().map(|hit| hit.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "c", "b"]);
 
-        let relevance_only = mmr_select(hits, &similarities, 1.0, 3);
+        let relevance_only =
+            mmr_select(hits, |left, right| Ok(similarities[left][right]), 1.0, 3).unwrap();
         let ids: Vec<&str> = relevance_only.iter().map(|hit| hit.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn mmr_computes_similarity_only_for_selected_pairs() {
+        let hits: Vec<RetrievalHit> = (0..1_000)
+            .map(|index| {
+                retrieval_hit(
+                    &format!("h{index}"),
+                    1.0 - index as f32 / 2_000.0,
+                    "shared retrieval text",
+                )
+            })
+            .collect();
+        let calls = std::cell::Cell::new(0_usize);
+        let selected = mmr_select(
+            hits,
+            |left, right| {
+                calls.set(calls.get() + 1);
+                Ok(if left == right { 0.0 } else { 0.5 })
+            },
+            0.5,
+            3,
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 3);
+        // Three selections compare against at most the 999 remaining hits.
+        assert!(
+            calls.get() <= 3 * 999,
+            "{} similarity computations",
+            calls.get()
+        );
     }
 
     #[test]
