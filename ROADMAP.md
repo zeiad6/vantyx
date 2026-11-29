@@ -1,10 +1,12 @@
 # Vantyx Roadmap
 
-Updated: 2026-11-24
+Updated: 2026-11-28
 Status: core language at a verified v0.1 subset; AI host foundation verified
 offline and the cloud OpenAI-compatible path verified live on 2026-11-24 and
 re-verified at 20:59Z with 21/21 checks, but local-model evidence is still
 missing, cloud access is not guaranteed, and production hardening remains open.
+Formatter, expanded linter, multiline REPL input, and local project scaffolding
+are implemented and locally verified; LSP and package management remain open.
 
 This is the canonical high-level roadmap. The detailed phase checklist remains
 in [`docs/roadmap.md`](docs/roadmap.md), and AI phase exit gates remain in
@@ -59,8 +61,12 @@ no feature is claimed without implementation, tests, and observed evidence.
   special-file rejection, and fatal `R0015`/`R0016` errors
   (ADR-0026–ADR-0034).
 - Differential interpreter/native testing (117 cases) and 88 end-to-end tests.
-- REPL line editing, single-line history, top-level completion, and echo.
+- REPL line editing, single-line history, top-level completion, expression echo,
+  automatic block/bracket continuation, and `:clear`.
 - Benchmarks against Python, Rust, and C with raw results recorded.
+- Formatter (`vantyx fmt` with `--check`/`--write`), eight conservative lint
+  rules (`L0001`–`L0008`), and local project scaffolding (`vantyx init`/`new`
+  plus directory targets for `run`/`check`/`lint`/`build`).
 
 ### Next core priorities
 
@@ -78,8 +84,10 @@ no feature is claimed without implementation, tests, and observed evidence.
    recursive move, atomic copies, regex/case/normalization, grapheme-aware
    text, and recoverable `Result`-based errors, after the prerequisite
    error-handling and module design.
-6. **Tooling:** formatter, linter, test runner, multiline REPL history, field
-   completion, and package manager (T-019/T-020/T-034).
+6. **Tooling:** test runner, multiline history search, field completion, LSP,
+   and a package manager with a threat model (T-019/T-020/T-034). The
+   formatter, expanded linter, multiline input, and local project manifest are
+   implemented; no package downloads, LSP, or test runner exist yet.
 7. **Generics, traits, closures, iterators, `Result`/`?`, and FFI** in
    evidence-driven order.
 8. **Debug information, optimization, cross-platform CI, and an independent

@@ -1290,3 +1290,91 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: No new assertions; the existing e2e and native suites are the regression. Direct runs of the built test binaries with `TMPDIR=/proc TMP=/proc TEMP=/proc` passed 137/137 e2e and 165/165 native.
 - Verification: 2026-11-28 — `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all` clean; `cargo build --release` succeeded; the targeted `utf8_bom` and `build_refuses_to_overwrite_a_source_file` tests passed; direct e2e binary with `/proc` temp variables = 137 passed; direct native binary with `/proc` temp variables = 165 passed; full `cargo test` = 789 passed (425 library unit + 15 CLI unit + 47 AI integration + 137 e2e + 165 native, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 165 passed; sanitized native (ASan + UBSan, leak detection disabled) = 165 passed; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; fuzz smoke passed; 13 skills; 132 links in 209 Markdown files.
 - Scope limits: Only test-spawned processes are controlled. `cargo test` itself still uses the ambient temp directory for its own bookkeeping, and a manual `rustc` build without Cargo falls back to the process temp directory. The private root is removed at process start, not at process exit, so completed runs leave artifacts under the target directory.
+
+### T-128 — Deterministic token-aware formatter and `vantyx fmt`
+- Priority: P1 (developer experience)
+- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Description: The lexer discards comments, so ADR-0037 deferred the formatter. There was no way to normalize Vantyx source, and a naive whitespace rewriter could corrupt string literals, Unicode, comments, or indentation that carries block structure.
+- Acceptance: `vantyx fmt` formats a file to standard output, `-` reads standard input, `--write`/`-w` rewrites files, and `--check`/`-c` exits `1` when any file would change. Formatting is deterministic and idempotent, preserves comments, strings, Unicode, imports, and line structure, validates lexing and parsing before emitting output, and never writes a partial file. Multiple files require `--check` or `--write`. Invalid syntax produces the normal diagnostic and no formatted text.
+- Dependencies: ADR-0037, ADR-0061.
+- Implementation: `src/fmt.rs` lexes and parses first, assigns tokens to their original lines, recovers comments from raw lines outside strings, computes block depth from `Indent`/`Dedent`, computes bracket continuation, classifies token spacing (including unary operators and compact named arguments), normalizes BOM/CRLF/trailing whitespace/blank runs, and ends with one newline. `src/main.rs` adds the `fmt` command; `--write` uses a same-directory `create_new` temporary, preserves permissions, refuses symlinks and non-regular files, and renames atomically on Unix.
+- Tests: `src/fmt.rs` has 18 unit tests covering spacing, indentation, comments, strings, Unicode, imports, numeric spelling, structs/enums/patterns/guards, unary operators, range patterns, multiline brackets, named arguments, CRLF, BOM, blank runs, idempotency, invalid syntax, tabs, and a compile-and-run round trip. `tests/tooling.rs` has 10 formatter CLI tests covering stdout, stdin, `--check`, `--write`, multiple files, usage errors, invalid syntax, symlink refusal, permission preservation, and formatted output that still runs.
+- Verification: 2026-11-28 — `cargo build`, `cargo build --release`, `cargo clippy --all-targets -- -D warnings`, and `cargo fmt --check --all` clean; `cargo test` = 960 passed (549 library unit + 18 CLI unit + 63 AI integration + 145 e2e + 166 native + 19 tooling, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 166 passed; the same 166-test native suite passed under clang AddressSanitizer/UndefinedBehaviorSanitizer with leak detection disabled; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; `vantyx fmt --check examples/*.vtx` passed; fuzz smoke passed.
+- Scope limits: Formatting is line-preserving and does not wrap long lines, sort imports, reorder declarations, resolve modules, or apply lint fixes. A statement line is never split. `--write` is atomic on Unix and a direct write on other platforms. Formatting a syntactically valid program does not imply that it type-checks.
+
+### T-129 — Lint rules for unused functions, constant conditions, and unused bindings
+- Priority: P2 (static analysis)
+- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Description: The linter had four rules and explicitly skipped loop variables and match bindings. It could not report an unused entry-file function, a literal constant condition, an unused loop variable, or an unused match payload binding.
+- Acceptance: Add `L0005` unused entry-file function, `L0006` constant `if`/`elif` condition or `while false`, `L0007` unused loop variable, and `L0008` unused match binding. Each finding has a stable ID, a warning severity, and a source span. Names starting with `_`, `main`, `while true`, and reads in guards or nested blocks suppress the warning. No rule changes compilation or execution.
+- Dependencies: ADR-0037, ADR-0061.
+- Implementation: `src/lint.rs` adds `BindingKind`, a call-name collection pass, entry-file function tracking, loop and match binding scopes, and or-pattern binding deduplication. `L0005` reports only entry-file functions other than `main`; a call from any traversed function counts as a use. `L0006` matches only direct boolean literals. `L0007`/`L0008` reuse the existing read tracking and honor leading underscores.
+- Tests: `src/lint.rs` has 42 unit tests, including the new rules, `_` suppression, `while true`, calls from imported functions, or-pattern shared bindings, nested payloads, and guard reads. `tests/tooling.rs::lint_reports_the_expanded_rule_set` asserts `L0005`–`L0008` from the CLI, and `lint_clean_program_is_quiet` asserts no false positives on a clean program.
+- Verification: 2026-11-28 — `cargo test --lib lint::` = 42 passed; `cargo test --test tooling` = 19 passed; full suite, clippy, rustfmt, native gcc, sanitized native, fuzzer, and examples as recorded in T-128.
+- Scope limits: `L0005` does not prove reachability and does not report unused imports or duplicate declarations. `L0006` does not fold constant expressions or follow constant bindings. There is no suppression syntax, configuration file, severity override, machine-readable output, or automatic fix.
+
+### T-130 — REPL automatic block and bracket continuation
+- Priority: P2 (developer experience)
+- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Description: The REPL read one line at a time. A function, block, or multiline list had to be entered as one physical line, and an unmatched bracket produced a parse error instead of a continuation prompt.
+- Acceptance: The REPL continues input when a line leaves an unmatched bracket or ends in a block header, ignores brackets and `#` inside strings, submits automatically when the bracket depth returns to zero, and ends a block on a blank line. Meta commands still work while input is pending, and `:clear` discards accumulated input.
+- Dependencies: ADR-0013.
+- Implementation: `src/repl.rs` adds `bracket_depth` and `needs_continuation`, with string/comment-aware scanning and block-header detection. `src/main.rs` uses them in the REPL loop, keeps pending source across prompts, supports auto-submit and blank-line termination, and handles `:clear`.
+- Tests: `src/repl.rs` has 9 unit tests, including bracket depth with strings and comments, continuation for brackets and block headers, completion behavior, history deduplication, history capping, and private history files. The interactive loop is exercised manually; no PTY test harness exists.
+- Verification: 2026-11-28 — `cargo test --bin vantyx` = 18 passed; full suite as recorded in T-128; interactive continuation and `:clear` checked manually in a terminal.
+- Scope limits: History recall is single-line and completion is top-level only. There is no searchable history, contextual completion, multiline history persistence, or PTY-based regression test. A block that is complete without a blank line is submitted when its bracket depth is zero only if it is not a block header; nested blocks still require the blank line or a bracket.
+
+### T-131 — Local project manifest, scaffolding, and directory commands
+- Priority: P2 (project workflow)
+- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Description: Every command required an explicit file path, projects had no place to record a name, version, or entry point, and there was no safe scaffolding command.
+- Acceptance: `vantyx init [dir] [--name <name>]` and `vantyx new <dir>` create `vantyx.toml` and `src/main.vtx` without overwriting anything. `run`, `check`, `lint`, and `build` accept a directory containing a manifest and resolve its entry. The manifest is a strict local subset with no dependency, script, network, or lockfile behavior. Unknown sections and keys are errors. `--help` explains both commands.
+- Dependencies: ADR-0062.
+- Implementation: `src/project.rs` parses `[project]` with `name`, `version`, and `entry`, validates names, versions, and entry paths, and scaffolds with `create_new`. `src/main.rs` adds `init`/`new`, directory resolution for the four existing commands, and project build output at `target/<name>`.
+- Tests: `src/project.rs` has 8 unit tests covering the supported manifest, defaults, unknown sections/keys, duplicate keys, unsafe entries, invalid names/versions, scaffold creation/overwrite refusal, and missing manifests. `tests/tooling.rs` has 6 project tests covering `init`, `new`, directory `run`/`check`/`lint`, overwrite refusal, invalid manifests, project builds, and usage/help behavior.
+- Verification: 2026-11-28 — `cargo test --lib project::` = 8 passed; `cargo test --test tooling` = 19 passed; manual `init`, `new`, `run`, `check`, `lint`, and `build` on a fresh project; full suite as recorded in T-128.
+- Scope limits: No registry, dependency resolution, lockfile, workspace, build script, test runner, documentation generator, package publishing, global cache, or network access. The manifest is not TOML-complete and rejects arrays, tables, inline tables, escapes, and multiline strings. Module imports still use entry-directory confinement rather than a manifest root.
+
+### T-132 — Build output refuses symbolic links and directories
+- Priority: P1 (data protection)
+- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Description: `build -o` refused to overwrite the entry or a loaded module (T-124), but an existing symbolic link at the output path was passed to the C compiler, which followed it and replaced the link target. A directory output produced a confusing compiler failure.
+- Acceptance: Before invoking the compiler, an existing symbolic link or directory at the output path is refused with exit `64`, a diagnostic, and no source or link-target change. A normal output path still works.
+- Dependencies: T-124, ADR-0029.
+- Implementation: `src/main.rs` checks `symlink_metadata` on the requested output before code generation and compilation. A missing path and a regular file are accepted; a symlink or directory is refused.
+- Tests: `tests/tooling.rs::build_refuses_to_follow_an_output_symlink` (Unix) and `build_refuses_a_directory_output_path` assert exit `64`, the diagnostic, and an unchanged victim file.
+- Verification: 2026-11-28 — `cargo test --test tooling` = 19 passed; manual symlink and directory builds; full suite as recorded in T-128.
+- Scope limits: The check-then-execute race remains: the compiler opens the output path itself. A future change can compile to a same-directory temporary and rename on Unix. Only the output path is guarded; unrelated existing regular files are still replaced as by an ordinary compiler.
+
+### T-133 — Independent security audit (2026-11-28)
+- Priority: P1 (security)
+- Status: VERIFIED locally on 2026-11-28; report committed pending; CI not applicable
+- Description: The prior audit predated the formatter, project scaffolding, and build-output guard. A fresh review was needed for file replacement, symlink handling, project manifests, REPL history, module loading, recursive copy, and the AI HTTPS transport.
+- Acceptance: Record severity, concrete reproduction, affected source, impact, suggested mitigation, and existing-test status for each finding. Do not claim sandboxing, memory safety, or production readiness. Report core/AI defects without patching outside ownership.
+- Dependencies: `docs/security-audit-2026-11-22.md`, T-124, T-128, T-131, T-132.
+- Implementation: `docs/security-audit-2026-11-28.md` records A-013 through A-022 and updates `docs/security.md`. A-013 (build output symlink) is fixed and tested. A-014 (Windows destructive-root classification), A-015 (recursive-copy symlink race), and A-016 (HTTPS headers in `curl` argv) are open core/AI findings with suggested fixes. A-017 through A-022 are accepted, documented, or informational.
+- Tests: The fixed finding has regression tests in `tests/tooling.rs`; verified properties list the existing formatter, project, module, AI header, and parser-limit tests. No test was added for an unowned open finding.
+- Verification: 2026-11-28 — source review of `src/main.rs`, `src/fmt.rs`, `src/project.rs`, `src/repl.rs`, `src/fs_safety.rs`, `src/copy_tree.rs`, `src/module.rs`, `src/ai/http.rs`, and `src/ai/redact.rs`; targeted local reproductions on Linux; full suite as recorded in T-128; link check passed.
+- Scope limits: This is a source review and targeted reproduction, not a formal penetration test, fuzzing campaign against the HTTP boundary, or Windows/macOS execution. Open findings remain owned by the core and AI agents.
+
+### T-134 — CI formatter gate, sanitized fuzz, and cross-platform tooling matrix
+- Priority: P2 (continuous integration)
+- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; CI execution pending; commit pending
+- Description: CI did not check example formatting, and there was no build/tooling job on macOS or Windows even though the project claims cross-platform source compatibility.
+- Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library and tooling CLI tests. No platform is marked verified without an observed run.
+- Dependencies: T-128, T-110, T-119.
+- Implementation: `.github/workflows/ci.yml` adds the example formatter check to the Linux job and a `cross-platform` job for `macos-latest` and `windows-latest` running `cargo build --locked`, `cargo test --locked --lib`, and `cargo test --locked --test tooling`.
+- Tests: The workflow itself is the test. Local Linux commands pass; macOS and Windows results are not yet observed.
+- Verification: 2026-11-28 — the added commands were run locally on Linux; workflow YAML was reviewed. CI execution has not been observed on this branch.
+- Scope limits: The cross-platform job does not run the native differential suite or sanitizers, because the available Windows/macOS images and C compiler behavior are not yet validated. A green matrix job proves build and tooling tests, not native parity.
+
+### T-135 — Reproducible tooling benchmark
+- Priority: P3 (performance methodology)
+- Status: VERIFIED locally on 2026-11-28; commit pending; CI not applicable
+- Description: Benchmarks covered language workloads and RAG plumbing but not formatter, checker, linter, or startup behavior on a large source file. There was no harness that proved formatting was idempotent before timing it.
+- Acceptance: Generate deterministic source, verify `fmt --check` rejects it, format it, verify idempotency and `--check`, verify `vantyx check` accepts the result, then record warm-up-discarded medians, minima, maxima, standard deviations, source/output digests, platform, and binary version. Do not publish invented or cross-platform numbers.
+- Dependencies: T-128.
+- Implementation: `benchmarks/tooling.py` generates a fixed-seed 5,000-line program, runs the verification steps, measures startup, `fmt`, `fmt --check`, `check`, and `lint`, and writes JSON and Markdown under `benchmarks/results/`. `docs/benchmarks.md` records the methodology and limits.
+- Tests: The harness fails if any verification step fails or if formatting is not idempotent; the recorded run completed those checks.
+- Verification: 2026-11-28 — `python3 benchmarks/tooling.py --reps 7 --lines 5000` on Linux x86_64: `startup` median 7.357 ms, `fmt` 57.162 ms, `fmt --check` 69.235 ms, `check` 57.181 ms, `lint` 76.262 ms; source 164,971 bytes, 5,000 lines; large standard deviations are recorded rather than smoothed. Raw results in `benchmarks/results/2026-11-28-tooling.{json,md}`.
+- Scope limits: One Linux machine and one run; process startup is included, output goes to the null device, and the numbers are not a cross-platform or stable-throughput claim. The generator measures a warning-free chain of bindings rather than diagnostic rendering.

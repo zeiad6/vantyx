@@ -71,7 +71,9 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 | `src/module.rs` | File-based module loader, path confinement, cycles, declaration flattening |
 | `src/checker.rs` | Scopes, gradual typing, enums, exhaustiveness, reachability-aware return checking |
 | `src/interp.rs` | Reference tree-walking runtime |
-| `src/lint.rs` | Read-only static lints over the checked AST (`L0001`–`L0004`, ADR-0037) |
+| `src/lint.rs` | Read-only static lints over the checked AST (`L0001`–`L0008`, ADR-0037) |
+| `src/fmt.rs` | Token-aware, line-preserving formatter (ADR-0061) |
+| `src/project.rs` | Strict local project manifest and scaffolding (ADR-0062) |
 | `src/copy_tree.rs` | Recursive directory copy, source containment, entry/depth caps (ADR-0034) |
 | `src/glob.rs` | Lexical glob parser, matcher, and bounded walk (ADR-0033) |
 | `src/ir.rs` | Typed, backend-neutral IR; `E0401` boundary |
@@ -144,8 +146,9 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
   and moved the `v0.1.0` tag.
-- `cargo test`: 789 passed (425 library unit + 15 CLI unit + 47 AI integration +
-  137 e2e + 165 native); the full native suite also passes with `VANTYX_CC=gcc`.
+- `cargo test`: 960 passed (549 library unit + 18 CLI unit + 63 AI integration +
+  145 e2e + 166 native + 19 tooling); the full native suite also passes with
+  `VANTYX_CC=gcc`.
   The e2e and native test helpers use Cargo's `CARGO_TARGET_TMPDIR` (override
   with `VANTYX_TEST_TMPDIR`) and set `TMPDIR`/`TMP`/`TEMP` on spawned `vantyx`
   commands, so a cleanup of the process temp directory cannot break the suite.
@@ -192,12 +195,19 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   (T-082/T-083); the fuzzer covers all three. CI runs the self-tests,
   80 iterations on seed 1, the bounded fuzz smoke, and the native suite under
   AddressSanitizer and UndefinedBehaviorSanitizer (T-110).
-- Tooling: `vantyx lint` reports `L0001` unused binding, `L0002` `var` never
-  reassigned, `L0003` unreachable statement after direct terminators and
-  all-terminating `if`/`match`, and `L0004` unused parameter, with compile
-  errors still exiting `1` and lint-only findings exiting `0` (T-073, T-085,
-  T-118, ADR-0037). The checker no longer reports a false `E0309` for dead code
-  after a reachable `return` (T-074, ADR-0037).
+- Tooling: `vantyx fmt` formats deterministically and idempotently, validates
+  syntax first, preserves comments/strings/Unicode/imports, and supports
+  `--check`/`--write`; `vantyx lint` reports `L0001` unused binding, `L0002`
+  `var` never reassigned, `L0003` unreachable statement after direct
+  terminators and all-terminating `if`/`match`, `L0004` unused parameter,
+  `L0005` unused entry-file function, `L0006` constant condition, `L0007`
+  unused loop variable, and `L0008` unused match binding, with compile errors
+  still exiting `1` and lint-only findings exiting `0` (T-073, T-085, T-118,
+  T-129, ADR-0037). `vantyx init`/`new` scaffold a strict local
+  `vantyx.toml` project and `run`/`check`/`lint`/`build` accept a project
+  directory (T-131, ADR-0062). The REPL continues unmatched brackets and
+  block headers automatically (T-130). The checker no longer reports a false
+  `E0309` for dead code after a reachable `return` (T-074, ADR-0037).
 - Native support: scalars, strings, `List[T]`, `Map[K,V]` with a scalar-key
   hash index and `remove(map, key)` with insertion-order-preserving
   compaction and a key-snapshot `for k in map` (T-115), structs, enums, `match` with nested payload patterns, top-level
@@ -274,8 +284,10 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   arena, refcount, or GC stage is implemented, and ADR-0054 frees nested
   display temporaries), O(n) structural-key native maps, a fixed hash
   seed for scalar keys, and O(n) scalar-key map-removal index rebuilds, no
-  generics/closures/async/FFI, no formatter or LSP,
-  the linter has only four conservative rules with no suppression or fixes,
+  generics/closures/async/FFI, no LSP or package manager,
+  the linter has eight conservative rules with no suppression or fixes,
+  the formatter does not wrap or reorder, and local projects have no
+  dependencies or lockfile,
   basic whole-file I/O with atomic whole-file replacement (T-116),
   single-level and recursive directory operations, lexical glob expansion,
   rename/copy, recursive directory copy, metadata probes, text builtins,

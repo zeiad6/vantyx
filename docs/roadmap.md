@@ -36,7 +36,8 @@ Language identity, syntax, gradual type model, memory strategy, compiler pipelin
 - [x] Runtime errors with spans and stack traces
 - [x] Basic REPL
 - [x] REPL persistence and error recovery (T-009)
-- [x] REPL line editing, history, completion, and expression echo (T-029, ADR-0013)
+- [x] REPL line editing, history, completion, expression echo, and automatic block/bracket continuation (T-029, T-130, ADR-0013)
+- [ ] REPL multi-line history search and field/local completion
 
 ## Phase 5 — Type system ✅ (v0.1)
 - [x] Static types and inference for literals/operators
@@ -91,8 +92,10 @@ Language identity, syntax, gradual type model, memory strategy, compiler pipelin
 
 ## Phase 10 — Ecosystem
 - [ ] Standard library (file I/O, single-level and recursive directories, lexical globbing, rename/copy, recursive directory copy, metadata probes, lexical paths, and basic text exist; metadata objects/preservation, recursive move, atomic copies, regex/case/normalization, grapheme-aware text, and recoverable errors remain)
-- [ ] Formatter, linter, test runner
-- [ ] Package manager and registry
+- [x] Formatter (`vantyx fmt` with `--check`/`--write`) and linter rules `L0001`–`L0008` (T-128/T-129)
+- [ ] Test runner, lint suppression/configuration, and formatter line wrapping
+- [x] Local project manifest and scaffolding (`vantyx init`/`new`, T-131); no downloads
+- [ ] Package manager and registry with a threat model and integrity design
 - [ ] LSP and editor support
 
 ## Phase AI — AI-native toolchain

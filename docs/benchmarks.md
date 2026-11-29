@@ -223,6 +223,42 @@ Build time and binary size:
   interpreter's `struct_ops` peak is much higher due to `Rc<RefCell<...>>` per
   struct and per field.
 
+## Tooling benchmark (2026-11-28)
+
+`benchmarks/tooling.py` measures formatter and front-end throughput on a
+deterministic 5,000-line, 164,971-byte source file. The generator uses
+two-space indentation and compact operators, so the formatter performs real
+rewriting rather than a no-op. Before timing, the harness verifies that
+`fmt --check` rejects the unformatted source, that formatting is idempotent,
+and that `vantyx check` accepts the formatted file. One warm-up run is
+discarded, then seven measured runs are taken with the child's output sent to
+the null device; process startup is included.
+
+| Command | Median ms | Min ms | Max ms | Stdev ms |
+| --- | ---: | ---: | ---: | ---: |
+| `vantyx version` (startup) | 7.357 | 7.170 | 8.197 | 0.357 |
+| `vantyx fmt` (stdout) | 57.162 | 42.377 | 108.167 | 23.637 |
+| `vantyx fmt --check` | 69.235 | 45.672 | 117.092 | 24.308 |
+| `vantyx check` | 57.181 | 50.695 | 120.127 | 28.744 |
+| `vantyx lint` | 76.262 | 54.630 | 116.833 | 24.495 |
+
+The large standard deviations reflect machine load during this run, not a
+stable throughput claim; use the raw per-run timings for comparison. Formatting
+and checking are in the same band as the checker on this input, so the
+formatter does not dominate front-end time. `lint` adds the read-only AST pass
+and remained close to `check` on a warning-free file. These numbers are for one
+Linux x86_64 machine and are not a cross-platform claim.
+
+Raw results:
+[`benchmarks/results/2026-11-28-tooling.json`](../benchmarks/results/2026-11-28-tooling.json)
+and
+[`benchmarks/results/2026-11-28-tooling.md`](../benchmarks/results/2026-11-28-tooling.md).
+
+```sh
+cargo build --release
+python3 benchmarks/tooling.py --reps 7 --lines 5000
+```
+
 ## Reproduce
 
 ```sh
