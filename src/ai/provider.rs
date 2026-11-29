@@ -27,6 +27,8 @@ pub const AI_E_CANCELLED: &str = "AI_E_CANCELLED";
 pub const AI_E_IO: &str = "AI_E_IO";
 pub const AI_E_FORMAT: &str = "AI_E_FORMAT";
 pub const AI_E_INTEGRITY: &str = "AI_E_INTEGRITY";
+/// A grounded answer failed completeness or citation requirements.
+pub const AI_E_GROUNDING: &str = "AI_E_GROUNDING";
 
 /// Hard limits for one embedding request. They are conservative request
 /// guards, not model-specific limits.

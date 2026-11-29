@@ -17,7 +17,7 @@
 
 use super::json::Json;
 use super::provider::{
-    AI_E_INVALID_REQUEST, AI_E_PROVIDER, AI_E_RESPONSE_TOO_LARGE, AiError, Message,
+    AI_E_INVALID_REQUEST, AI_E_PROVIDER, AI_E_RESPONSE_TOO_LARGE, AiError, FinishReason, Message,
 };
 use super::rag::{MAX_QUERY_BYTES, RetrievalHit};
 
@@ -89,6 +89,17 @@ impl GroundingStatus {
             Self::NotFound => "not_found",
         }
     }
+}
+
+/// Whether a provider finish reason permits treating an answer as complete.
+///
+/// Only `stop` is complete. `length` and `content_filter` mean the provider
+/// truncated or filtered the answer, and any unrecognized reason is unknown.
+/// Citation bookkeeping over a truncated answer can look valid while the answer
+/// is missing its ending, so callers must not present those answers as
+/// complete grounded results.
+pub fn answer_is_complete(reason: &FinishReason) -> bool {
+    matches!(reason, FinishReason::Stop)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -755,6 +766,15 @@ mod tests {
         assert_eq!(verified.citations.len(), 1);
         assert!(verified.unresolved_citations.is_empty());
         assert!(verified.quotes[0].verified);
+    }
+
+    #[test]
+    fn only_stop_is_a_complete_finish_reason() {
+        assert!(answer_is_complete(&FinishReason::Stop));
+        assert!(!answer_is_complete(&FinishReason::Length));
+        assert!(!answer_is_complete(&FinishReason::ContentFilter));
+        assert!(!answer_is_complete(&FinishReason::ToolCalls));
+        assert!(!answer_is_complete(&FinishReason::Other("paused".into())));
     }
 
     #[test]

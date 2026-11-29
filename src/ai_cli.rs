@@ -1581,17 +1581,44 @@ fn rag_ask(args: &[String]) -> i32 {
             return report_error(&error);
         }
     };
-    let event = MetricEvent::new(provider.id(), &model, "ask")
-        .success(started.elapsed().as_millis() as u64)
-        .usage(
-            response.usage.prompt_tokens,
-            response.usage.completion_tokens,
-            response.usage.total_tokens,
-        )
-        .finish_reason(response.finish_reason.as_str())
-        .retries(provider.last_retry_count());
+    let complete = ai::answer_is_complete(&response.finish_reason);
+    let citation_failure = options.require_citations
+        && (!complete
+            || !matches!(
+                verified.status,
+                ai::GroundingStatus::Cited | ai::GroundingStatus::NotFound
+            ));
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let event = MetricEvent::new(provider.id(), &model, "ask");
+    let event = if citation_failure {
+        event
+            .failure(latency_ms, ai::provider::AI_E_GROUNDING)
+            .usage(
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+                response.usage.total_tokens,
+            )
+            .finish_reason(response.finish_reason.as_str())
+            .retries(provider.last_retry_count())
+    } else {
+        event
+            .success(latency_ms)
+            .usage(
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+                response.usage.total_tokens,
+            )
+            .finish_reason(response.finish_reason.as_str())
+            .retries(provider.last_retry_count())
+    };
     if let Err(error) = metrics.record(&event) {
         eprintln!("warning: {error}");
+    }
+    if !complete {
+        eprintln!(
+            "warning: provider stopped with finish_reason `{}`; the grounded answer may be incomplete",
+            response.finish_reason.as_str()
+        );
     }
 
     if options.json {
@@ -1669,19 +1696,25 @@ fn rag_ask(args: &[String]) -> i32 {
             eprintln!("warning: long sentence has no citation: {segment}");
         }
     }
-    if options.require_citations
-        && !matches!(
+    if citation_failure {
+        if !complete {
+            eprintln!(
+                "error: grounded answer is incomplete (finish_reason: {})",
+                response.finish_reason.as_str()
+            );
+        }
+        if !matches!(
             verified.status,
             ai::GroundingStatus::Cited | ai::GroundingStatus::NotFound
-        )
-    {
-        eprintln!(
-            "error: grounded answer did not meet citation requirements (status: {})",
-            verified.status.as_str()
-        );
-        eprintln!(
-            "help: every citation must resolve, every quote must appear in a cited source, and long sentences must carry a citation"
-        );
+        ) {
+            eprintln!(
+                "error: grounded answer did not meet citation requirements (status: {})",
+                verified.status.as_str()
+            );
+            eprintln!(
+                "help: every citation must resolve, every quote must appear in a cited source, and long sentences must carry a citation"
+            );
+        }
         return 1;
     }
     0

@@ -3357,6 +3357,78 @@ fn rag_ask_uses_a_loopback_openai_endpoint() {
 }
 
 #[test]
+fn rag_ask_rejects_a_truncated_answer_when_citations_are_required() {
+    let root = temp_path("rag-ask-truncated-corpus");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("rust.md"),
+        "# Rust\nRust enforces memory safety without a garbage collector.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-ask-truncated-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--mode", "lexical", "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let body = r#"{"model":"demo","choices":[{"message":{"role":"assistant","content":"Rust enforces memory safety [1]."},"finish_reason":"length"}],"usage":{"prompt_tokens":40,"completion_tokens":8,"total_tokens":48}}"#;
+    let (endpoint, handle) = serve_openai_once(body);
+    let run = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "1",
+            "--provider",
+            "openai",
+            "--model",
+            "demo",
+            "--endpoint",
+            &endpoint,
+            "--api-key-env",
+            "VANTYX_TEST_KEY",
+            "--require-citations",
+            "--json",
+        ],
+        None,
+        &[("VANTYX_TEST_KEY", "local-test-key")],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("grounded answer is incomplete"),
+        "{}",
+        run.stderr
+    );
+    let value = vantyx::ai::parse(run.stdout.trim()).expect("truncated ask JSON");
+    assert_eq!(
+        value.get("finish_reason").and_then(|value| value.as_str()),
+        Some("length")
+    );
+    assert_eq!(
+        value
+            .get("answer")
+            .and_then(|value| value.get("status"))
+            .and_then(|value| value.as_str()),
+        Some("cited")
+    );
+    let _ = handle.join();
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
 fn rag_search_and_ask_deduplicate_exact_chunk_text() {
     let root = temp_path("rag-dedup-corpus");
     fs::create_dir_all(&root).unwrap();
