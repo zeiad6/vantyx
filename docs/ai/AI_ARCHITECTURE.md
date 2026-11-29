@@ -518,7 +518,12 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   conveniences, not an access-control boundary.
 - BM25 is lexical. Hybrid retrieval fuses lexical and semantic ranks with
   reciprocal-rank fusion (k = 60) and deterministic id tie breaking. Results
-  label both scores and both ranks.
+  label both scores and both ranks. Fusion consumes the complete ranking from
+  both modes rather than a per-mode top-k prefix: reciprocal-rank fusion is not
+  top-k decomposable, and a document just past a prefix cutoff can appear in
+  both lists and outrank every truncated result. Both sub-searches already
+  score the whole index, so this adds no ranking work; a chunk-id map keeps the
+  fusion pass linear, and MMR still reranks only a bounded candidate pool.
 - Search scans vectors linearly. This is honest for local corpora and is not a
   production vector database.
 - `--diverse` (ADR-0025) applies deterministic MMR reranking over a bounded

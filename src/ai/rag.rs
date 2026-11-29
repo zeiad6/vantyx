@@ -1286,19 +1286,28 @@ impl RagIndex {
         }
 
         // A filter may discard most candidates, so rank the whole index before
-        // truncating. Unfiltered searches keep the cheaper bounded candidate set.
+        // truncating. Hybrid fusion must also see the complete per-mode
+        // rankings: reciprocal-rank fusion is not top-k decomposable, and a
+        // document just past a per-list cutoff can appear in both lists and
+        // outrank every truncated result. Both sub-searches already score the
+        // whole index, so retaining their full rankings adds no ranking work.
         // Diversity reranking and deduplication need a wider pool than the final
-        // top-k so duplicates cannot starve the result.
-        let candidate_limit = if filter.is_active() {
+        // top-k so duplicates cannot starve the result; hybrid results are
+        // capped to that pool after fusion.
+        let candidate_limit = if filter.is_active() || mode == SearchMode::Hybrid {
             self.chunks.len()
         } else if diversity.is_some() || deduplicate {
             diversity_candidates(limit)
         } else {
-            match mode {
-                SearchMode::Lexical | SearchMode::Semantic => limit,
-                SearchMode::Hybrid => limit.saturating_mul(4).clamp(20, MAX_TOP_K),
-            }
+            limit
         };
+        // Look chunks up by id once. `chunk()` and `source_matches()` scan the
+        // whole index, which made a full hybrid ranking quadratic.
+        let chunks_by_id: HashMap<&str, &Chunk> = self
+            .chunks
+            .iter()
+            .map(|indexed| (indexed.chunk.id.as_str(), &indexed.chunk))
+            .collect();
         let lexical = if mode != SearchMode::Semantic {
             self.bm25.search(query, candidate_limit)
         } else {
@@ -1322,9 +1331,13 @@ impl RagIndex {
         let hits: Vec<RetrievalHit> = match mode {
             SearchMode::Lexical => lexical
                 .into_iter()
-                .filter(|hit| self.source_matches(&hit.id, &filter))
+                .filter(|hit| {
+                    chunks_by_id
+                        .get(hit.id.as_str())
+                        .is_some_and(|chunk| filter.matches(&chunk.source))
+                })
                 .filter_map(|hit| {
-                    let chunk = self.chunk(&hit.id)?;
+                    let chunk = chunks_by_id.get(hit.id.as_str())?;
                     Some(hit_from_chunk(
                         chunk,
                         hit.score,
@@ -1337,9 +1350,13 @@ impl RagIndex {
                 .collect(),
             SearchMode::Semantic => semantic
                 .into_iter()
-                .filter(|hit| self.source_matches(&hit.id, &filter))
+                .filter(|hit| {
+                    chunks_by_id
+                        .get(hit.id.as_str())
+                        .is_some_and(|chunk| filter.matches(&chunk.source))
+                })
                 .filter_map(|hit| {
-                    let chunk = self.chunk(&hit.id)?;
+                    let chunk = chunks_by_id.get(hit.id.as_str())?;
                     Some(hit_from_chunk(
                         chunk,
                         hit.score,
@@ -1352,13 +1369,19 @@ impl RagIndex {
                 .collect(),
             SearchMode::Hybrid => {
                 let mut fused: Vec<RetrievalHit> = Vec::new();
+                let mut fused_index: HashMap<&str, usize> = HashMap::new();
                 for (rank, hit) in lexical
                     .iter()
-                    .filter(|hit| self.source_matches(&hit.id, &filter))
+                    .filter(|hit| {
+                        chunks_by_id
+                            .get(hit.id.as_str())
+                            .is_some_and(|chunk| filter.matches(&chunk.source))
+                    })
                     .enumerate()
                 {
-                    if let Some(chunk) = self.chunk(&hit.id) {
+                    if let Some(chunk) = chunks_by_id.get(hit.id.as_str()) {
                         let score = reciprocal_rank(rank);
+                        fused_index.insert(hit.id.as_str(), fused.len());
                         fused.push(hit_from_chunk(
                             chunk,
                             score,
@@ -1371,15 +1394,21 @@ impl RagIndex {
                 }
                 for (rank, hit) in semantic
                     .iter()
-                    .filter(|hit| self.source_matches(&hit.id, &filter))
+                    .filter(|hit| {
+                        chunks_by_id
+                            .get(hit.id.as_str())
+                            .is_some_and(|chunk| filter.matches(&chunk.source))
+                    })
                     .enumerate()
                 {
                     let score = reciprocal_rank(rank);
-                    if let Some(existing) = fused.iter_mut().find(|item| item.id == hit.id) {
+                    if let Some(&position) = fused_index.get(hit.id.as_str()) {
+                        let existing = &mut fused[position];
                         existing.score += score;
                         existing.semantic_score = Some(hit.score);
                         existing.semantic_rank = Some(rank + 1);
-                    } else if let Some(chunk) = self.chunk(&hit.id) {
+                    } else if let Some(chunk) = chunks_by_id.get(hit.id.as_str()) {
+                        fused_index.insert(hit.id.as_str(), fused.len());
                         fused.push(hit_from_chunk(
                             chunk,
                             score,
@@ -1407,6 +1436,12 @@ impl RagIndex {
             hits
         };
         if let Some(lambda) = diversity {
+            // Hybrid fusion needs the full rankings, but MMR similarity work is
+            // bounded by the same candidate pool used for single-mode search.
+            let pool = diversity_candidates(limit);
+            if hits.len() > pool {
+                hits.truncate(pool);
+            }
             self.diversify_hits(hits, lambda, limit)
         } else {
             hits.truncate(limit);
@@ -1476,11 +1511,6 @@ impl RagIndex {
             lambda,
             limit,
         )
-    }
-
-    fn source_matches(&self, id: &str, filter: &CompiledFilter) -> bool {
-        self.chunk(id)
-            .is_some_and(|chunk| filter.matches(&chunk.source))
     }
 
     fn semantic_search(&self, query: &Vector, limit: usize) -> Result<Vec<ScoredId>, AiError> {
@@ -3030,6 +3060,68 @@ mod tests {
         assert!(hybrid.iter().all(|hit| hit.score > 0.0));
         assert!(hybrid.iter().any(|hit| hit.lexical_rank.is_some()));
         assert!(hybrid.iter().any(|hit| hit.semantic_rank.is_some()));
+    }
+
+    #[test]
+    fn hybrid_fusion_sees_ranks_past_the_per_mode_cutoff() {
+        // `x` is 21st in both lexical and semantic order, so a `limit * 4`
+        // per-mode cutoff dropped it from both lists before fusion. Its two
+        // reciprocal-rank contributions still beat every single-list result.
+        let mut chunks = Vec::new();
+        let mut vectors = Vec::new();
+        let unit = |cosine: f32| {
+            let sine = (1.0 - cosine * cosine).sqrt();
+            Vector::new(vec![cosine, sine]).unwrap()
+        };
+        let mut push = |id: &str, text: String, cosine: f32| {
+            chunks.push(Chunk {
+                id: format!("{id}.md#L1-L1#{id}"),
+                source: format!("{id}.md"),
+                start_line: 1,
+                end_line: 1,
+                text,
+            });
+            vectors.push(unit(cosine));
+        };
+        // Best lexical match; its semantic rank is last, so its second
+        // reciprocal-rank contribution stays small.
+        push("y", "alpha ".repeat(30), -1.0);
+        // Lexical ranks 2..20. Their semantic rank is near the end, after the
+        // filler documents.
+        for index in 0..19 {
+            push(&format!("l{index:02}"), "alpha ".repeat(11 + index), -1.0);
+        }
+        // Semantic ranks 1..20, absent from the lexical ranking.
+        for index in 0..20 {
+            push(
+                &format!("s{index:02}"),
+                "beta".to_string(),
+                0.99 - 0.01 * index as f32,
+            );
+        }
+        // Push the lexical-only documents to the bottom of the semantic list.
+        for index in 0..60 {
+            push(&format!("f{index:02}"), "gamma".to_string(), -0.5);
+        }
+        // Rank 21 in both lists.
+        push("x", "alpha beta".to_string(), 0.6);
+
+        let index = RagIndex::new("test", "test-embedding", 2, chunks, vectors).unwrap();
+        let query = Vector::new(vec![1.0, 0.0]).unwrap();
+        let lexical = index
+            .search("alpha", None, SearchMode::Lexical, 21)
+            .unwrap();
+        assert_eq!(lexical[20].id, "x.md#L1-L1#x");
+        let semantic = index
+            .search("alpha", Some(&query), SearchMode::Semantic, 21)
+            .unwrap();
+        assert_eq!(semantic[20].id, "x.md#L1-L1#x");
+
+        let hybrid = index
+            .search("alpha", Some(&query), SearchMode::Hybrid, 1)
+            .unwrap();
+        assert_eq!(hybrid.len(), 1);
+        assert_eq!(hybrid[0].id, "x.md#L1-L1#x");
     }
 
     #[test]
