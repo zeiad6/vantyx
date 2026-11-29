@@ -1567,7 +1567,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-155 — Reclaim interpolation and `str` display temporaries
 - Priority: P1 (native memory reclamation)
-- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-29; committed as `f611030`; CI pending
 - Description: Every aggregate display allocates a fresh string, but interpolation and string `+` chains appended that string without freeing it, so `print("x {xs} y")` in a loop leaked one rendering per iteration even for a borrowed collection. A fresh string part such as `{str(i)}` leaked its allocation too, and a direct fresh list/map/tuple/struct/enum source used by interpolation or `str(...)` leaked its own value. T-155 binds each aggregate rendering to a temporary, appends it, and calls `vantyx_display_free`; a provably fresh string part is freed after its bytes are copied; and a direct fresh list/map/tuple/struct/enum source is shallow-destroyed after rendering.
 - Acceptance: Multi-part interpolation and string `+` chains free every aggregate display temporary; single-part interpolation and `str(...)` free a direct fresh aggregate source while returning the display string; bindings, fields, indices, calls, and match results are never destroyed; string parts are freed only when `ownership::string_owned` proves a fresh allocation. Output, exit codes, evaluation order, and diagnostics are unchanged.
 - Dependencies: ADR-0056 Stage 2, T-114, T-121, T-151, T-153, T-154.
