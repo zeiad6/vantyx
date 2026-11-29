@@ -87,7 +87,7 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 | `tests/native.rs` | Differential interpreter vs native tests |
 | `tests/ai.rs` | Offline AI CLI and loopback HTTP integration tests |
 
-## Current verified baseline (2026-11-27)
+## Current verified baseline (2026-11-29)
 
 - Public repository: https://github.com/zeiad6/vantyx (MIT; renamed from
   `zeiad6/auren`; CI run 45365926013 green on `e3d8bdd` with 457 tests; a clean
@@ -145,7 +145,11 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   Cargo's target temp root, verified with an unwritable process temp directory;
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
-  and moved the `v0.1.0` tag.
+  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-136
+  (formatter, lint rules `L0005`–`L0008`, REPL continuation, local projects,
+  build-output guard, security audit, CI matrix, tooling benchmark, and
+  cross-agent integration review) with 960 tests locally; those commits are not
+  on `main` until the branch is merged.
 - `cargo test`: 960 passed (549 library unit + 18 CLI unit + 63 AI integration +
   145 e2e + 166 native + 19 tooling); the full native suite also passes with
   `VANTYX_CC=gcc`.

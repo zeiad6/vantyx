@@ -1293,7 +1293,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-128 — Deterministic token-aware formatter and `vantyx fmt`
 - Priority: P1 (developer experience)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
 - Description: The lexer discards comments, so ADR-0037 deferred the formatter. There was no way to normalize Vantyx source, and a naive whitespace rewriter could corrupt string literals, Unicode, comments, or indentation that carries block structure.
 - Acceptance: `vantyx fmt` formats a file to standard output, `-` reads standard input, `--write`/`-w` rewrites files, and `--check`/`-c` exits `1` when any file would change. Formatting is deterministic and idempotent, preserves comments, strings, Unicode, imports, and line structure, validates lexing and parsing before emitting output, and never writes a partial file. Multiple files require `--check` or `--write`. Invalid syntax produces the normal diagnostic and no formatted text.
 - Dependencies: ADR-0037, ADR-0061.
@@ -1304,7 +1304,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-129 — Lint rules for unused functions, constant conditions, and unused bindings
 - Priority: P2 (static analysis)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
 - Description: The linter had four rules and explicitly skipped loop variables and match bindings. It could not report an unused entry-file function, a literal constant condition, an unused loop variable, or an unused match payload binding.
 - Acceptance: Add `L0005` unused entry-file function, `L0006` constant `if`/`elif` condition or `while false`, `L0007` unused loop variable, and `L0008` unused match binding. Each finding has a stable ID, a warning severity, and a source span. Names starting with `_`, `main`, `while true`, and reads in guards or nested blocks suppress the warning. No rule changes compilation or execution.
 - Dependencies: ADR-0037, ADR-0061.
@@ -1315,7 +1315,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-130 — REPL automatic block and bracket continuation
 - Priority: P2 (developer experience)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
 - Description: The REPL read one line at a time. A function, block, or multiline list had to be entered as one physical line, and an unmatched bracket produced a parse error instead of a continuation prompt.
 - Acceptance: The REPL continues input when a line leaves an unmatched bracket or ends in a block header, ignores brackets and `#` inside strings, submits automatically when the bracket depth returns to zero, and ends a block on a blank line. Meta commands still work while input is pending, and `:clear` discards accumulated input.
 - Dependencies: ADR-0013.
@@ -1326,7 +1326,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-131 — Local project manifest, scaffolding, and directory commands
 - Priority: P2 (project workflow)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
 - Description: Every command required an explicit file path, projects had no place to record a name, version, or entry point, and there was no safe scaffolding command.
 - Acceptance: `vantyx init [dir] [--name <name>]` and `vantyx new <dir>` create `vantyx.toml` and `src/main.vtx` without overwriting anything. `run`, `check`, `lint`, and `build` accept a directory containing a manifest and resolve its entry. The manifest is a strict local subset with no dependency, script, network, or lockfile behavior. Unknown sections and keys are errors. `--help` explains both commands.
 - Dependencies: ADR-0062.
@@ -1337,7 +1337,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-132 — Build output refuses symbolic links and directories
 - Priority: P1 (data protection)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
 - Description: `build -o` refused to overwrite the entry or a loaded module (T-124), but an existing symbolic link at the output path was passed to the C compiler, which followed it and replaced the link target. A directory output produced a confusing compiler failure.
 - Acceptance: Before invoking the compiler, an existing symbolic link or directory at the output path is refused with exit `64`, a diagnostic, and no source or link-target change. A normal output path still works.
 - Dependencies: T-124, ADR-0029.
@@ -1348,7 +1348,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-133 — Independent security audit (2026-11-28)
 - Priority: P1 (security)
-- Status: VERIFIED locally on 2026-11-28; report committed pending; CI not applicable
+- Status: VERIFIED locally on 2026-11-28; report committed in `28f11e7`; CI not applicable
 - Description: The prior audit predated the formatter, project scaffolding, and build-output guard. A fresh review was needed for file replacement, symlink handling, project manifests, REPL history, module loading, recursive copy, and the AI HTTPS transport.
 - Acceptance: Record severity, concrete reproduction, affected source, impact, suggested mitigation, and existing-test status for each finding. Do not claim sandboxing, memory safety, or production readiness. Report core/AI defects without patching outside ownership.
 - Dependencies: `docs/security-audit-2026-11-22.md`, T-124, T-128, T-131, T-132.
@@ -1359,7 +1359,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-134 — CI formatter gate, sanitized fuzz, and cross-platform tooling matrix
 - Priority: P2 (continuous integration)
-- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; CI execution pending; commit pending
+- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; commit `3c0422e`; CI execution pending
 - Description: CI did not check example formatting, and there was no build/tooling job on macOS or Windows even though the project claims cross-platform source compatibility.
 - Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library and tooling CLI tests. No platform is marked verified without an observed run.
 - Dependencies: T-128, T-110, T-119.
@@ -1370,7 +1370,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-135 — Reproducible tooling benchmark
 - Priority: P3 (performance methodology)
-- Status: VERIFIED locally on 2026-11-28; commit pending; CI not applicable
+- Status: VERIFIED locally on 2026-11-28; commit `3c0422e`; CI not applicable
 - Description: Benchmarks covered language workloads and RAG plumbing but not formatter, checker, linter, or startup behavior on a large source file. There was no harness that proved formatting was idempotent before timing it.
 - Acceptance: Generate deterministic source, verify `fmt --check` rejects it, format it, verify idempotency and `--check`, verify `vantyx check` accepts the result, then record warm-up-discarded medians, minima, maxima, standard deviations, source/output digests, platform, and binary version. Do not publish invented or cross-platform numbers.
 - Dependencies: T-128.
@@ -1381,11 +1381,11 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-136 — Cross-agent integration review
 - Priority: P1 (integration coordination)
-- Status: VERIFIED locally on 2026-11-29; merge blocked; commit pending; CI not applicable
+- Status: VERIFIED locally on 2026-11-29; commit `74c27d3`; merge blocked; CI not applicable
 - Description: The core and AI branches advanced after the tooling branch was created, and the shared integration surface was not recorded.
 - Acceptance: Inspect each branch's history and diffs, identify ownership crossings, trial-merge without changing any agent branch, record API and documentation conflicts, and state whether a merge is safe.
 - Dependencies: T-128–T-135.
 - Implementation: `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md` records both branch heads, trial-merge results, the two core/tooling conflicts, the core builtin and tuple-syntax surface, and the checklist. No branch was merged.
 - Tests: Trial merges ran in a detached temporary worktree and were aborted. AI merged cleanly at the file level; core conflicted in `src/lint.rs` and `docs/language_specification.md`. The combined tree was not built because the conflicts must be resolved first.
-- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 960-test evidence is unchanged.
+- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `git rev-list --count origin/main..origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 960-test evidence is unchanged.
 - Scope limits: This is a merge-readiness review, not a merge. No combined-tree test, sanitizer, fuzz, benchmark, macOS, or Windows run exists yet. The core branch crosses `src/lint.rs`, which is Agent 03-owned, so its lint changes need an explicit resolution rather than a blind merge.
