@@ -26,13 +26,16 @@ impl JsonNumber {
             Self::Int(value) => Some(value),
             Self::UInt(value) => i64::try_from(value).ok(),
             Self::Float(value) => {
-                if value.is_finite() && value.fract() == 0.0 {
-                    let rounded = value as i64;
-                    if (rounded as f64) == value {
-                        return Some(rounded);
-                    }
+                // Rust's float-to-integer casts saturate. An explicit range
+                // check is required: `2^63` casts to `i64::MAX`, and converting
+                // that back to `f64` rounds to `2^63`, so a round-trip check
+                // alone would accept the out-of-range value.
+                const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
+                if !value.is_finite() || value.fract() != 0.0 || !(-LIMIT..LIMIT).contains(&value) {
+                    return None;
                 }
-                None
+                let rounded = value as i64;
+                ((rounded as f64) == value).then_some(rounded)
             }
         }
     }
@@ -42,11 +45,15 @@ impl JsonNumber {
             Self::Int(value) => u64::try_from(value).ok(),
             Self::UInt(value) => Some(value),
             Self::Float(value) => {
-                if value.is_finite() && value.fract() == 0.0 && value >= 0.0 {
-                    Some(value as u64)
-                } else {
-                    None
+                // See `as_i64`: reject the out-of-range values before casting,
+                // because `2^64` would otherwise saturate to `u64::MAX` and
+                // round-trip back to the same float.
+                const LIMIT: f64 = 18_446_744_073_709_551_616.0; // 2^64
+                if !value.is_finite() || value.fract() != 0.0 || !(0.0..LIMIT).contains(&value) {
+                    return None;
                 }
+                let rounded = value as u64;
+                ((rounded as f64) == value).then_some(rounded)
             }
         }
     }
@@ -803,6 +810,29 @@ mod tests {
     fn preserves_integer_precision() {
         let value = parse("9007199254740993").unwrap();
         assert_eq!(value.as_i64(), Some(9_007_199_254_740_993));
+    }
+
+    #[test]
+    fn rejects_integral_floats_outside_the_integer_range() {
+        let two_63 = parse("9223372036854775808").unwrap();
+        assert_eq!(two_63.as_i64(), None);
+        assert_eq!(
+            parse("-9223372036854775808").unwrap().as_i64(),
+            Some(i64::MIN)
+        );
+
+        let two_64 = parse("18446744073709551616").unwrap();
+        assert_eq!(two_64.as_u64(), None);
+        assert_eq!(
+            parse("18446744073709551615").unwrap().as_u64(),
+            Some(u64::MAX)
+        );
+        assert_eq!(parse("1e300").unwrap().as_u64(), None);
+        assert_eq!(parse("1e300").unwrap().as_i64(), None);
+        assert_eq!(parse("1.5").unwrap().as_u64(), None);
+        assert_eq!(parse("-1.0").unwrap().as_u64(), None);
+        assert_eq!(parse("1.0").unwrap().as_u64(), Some(1));
+        assert_eq!(parse("0.0").unwrap().as_u64(), Some(0));
     }
 
     #[test]
