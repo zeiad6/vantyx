@@ -46,7 +46,11 @@ error name unresolved citations, quotes not found in a cited source, and long
 sentences without a citation. `--json` prints one object with the answer,
 citations, quote checks, filters, usage, and finish reason.
 
-`--require-citations` exits `1` unless the status is `cited` or `not_found`.
+`--require-citations` exits `1` unless the status is `cited` or `not_found`
+and the provider finish reason is `stop`. A truncated or filtered answer
+(`length`, `content_filter`) is reported as incomplete even when its citations
+happen to resolve, because the missing ending could contain uncited claims.
+Without `--require-citations`, an incomplete answer still prints a warning.
 A retrieval result with no chunks exits `1` before any provider call; the tool
 does not fabricate a "not found" answer when retrieval itself is empty.
 

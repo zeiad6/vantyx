@@ -54,6 +54,10 @@ privilege, and honest documentation of residual risk.
 - Answer verification resolves `[n]` markers and exact quoted spans and flags
   long uncited sentences. It does not prove entailment or detect a false claim
   that cites a real source; `cited` is not a truth or confidence claim.
+- `--require-citations` also requires a `stop` finish reason. A `length` or
+  `content_filter` answer is rejected as incomplete even when its visible
+  citations resolve, so a truncated answer cannot pass as a complete grounded
+  result. The failure is recorded as `AI_E_GROUNDING`.
 - Grounded prompts are capped at 24 KiB, answers at 16 KiB, sources at 8,
   citation markers at 64, and checked quotes at 32. `ask` metrics omit prompts,
   sources, and answers.
@@ -111,7 +115,9 @@ privilege, and honest documentation of residual risk.
   validation, cancellation, and budget errors are never retried. A stream is
   retried only before its first text delta, so partial output cannot be
   duplicated, and a stream that ends without a finish reason or `[DONE]` is
-  rejected as truncated.
+  rejected as truncated. Backoff is deadline-aware: a delay that cannot fit the
+  remaining wall-clock budget returns `AI_E_BUDGET` before sleeping instead of
+  overrunning the run.
 - Metrics are opt-in and contain no payloads. Agent traces are metadata-only:
   step numbers, provider tool-call counts and finish reasons, tool names with
   `ok` or an error code, and terminal stop codes. They exclude prompts, tool

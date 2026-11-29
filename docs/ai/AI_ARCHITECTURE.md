@@ -444,8 +444,9 @@ validated ChatRequest
 - Tool-call fragments are appended by index in `ai/stream.rs` and are never
   executed there. Every call needs an id, a name, and complete JSON arguments
   before `finish()` returns it; incomplete or invalid arguments are
-  `AI_E_PROVIDER`. Tool schema validation and capability checks still happen in
-  the agent/tool layer.
+  `AI_E_PROVIDER`. A `tool_calls` finish reason with no assembled calls is
+  rejected, matching the buffered parser. Tool schema validation and capability
+  checks still happen in the agent/tool layer.
 - Assembly is bounded: 8 calls, 256-byte ids, 128-byte names, 64 KiB of
   arguments per call, 256 KiB total, and 4096 delta frames per response. The
   assembler rejects instead of truncating, and error messages never echo
@@ -621,6 +622,7 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 | Oversized tool result | `AI_E_RESPONSE_TOO_LARGE`; the result is replaced by an error message before entering the conversation |
 | Inconsistent provider usage | `AI_E_PROVIDER` when `total_tokens` understates reported prompt and completion tokens |
 | Checkpoint mismatch | `AI_E_INVALID_REQUEST` naming the provider, model, or prompt mismatch |
+| Grounding requirement failure | `AI_E_GROUNDING` when `--require-citations` rejects an incomplete, uncited, or partially verified answer |
 | Checkpoint I/O or format | `AI_E_IO` for filesystem failures; `AI_E_JSON` or `AI_E_INVALID_REQUEST` for malformed or oversized state |
 | Stream cancelled | `AI_E_CANCELLED`; not retried, no further tools execute |
 
@@ -648,6 +650,10 @@ same rules.
   retrying earlier than the server requested. A digit string too large for
   `u64` is treated as the maximum delay, not as malformed. HTTP-date values
   fall back to exponential backoff.
+- A retry delay that cannot fit the remaining wall-clock budget stops the
+  retry loop before sleeping and returns `AI_E_BUDGET`. Backoff therefore
+  cannot overrun an agent deadline; the failed attempt is not counted as a
+  retry.
 - A streaming call is retried only before the first streamed event (text or
   tool-call delta). After any event, the error is returned so output is never
   duplicated and a tool call is never executed twice.
