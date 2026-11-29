@@ -3,6 +3,7 @@
 
 use super::budget::Budget;
 use super::json::{self, Json};
+use super::model::Sha256;
 use super::provider::{
     AI_E_CANCELLED, AI_E_INVALID_REQUEST, AI_E_IO, AI_E_JSON, AI_E_LOOP, AI_E_PROVIDER,
     AI_E_RESPONSE_TOO_LARGE, AiError, ChatRequest, ChatResponse, ContentPart, FinishReason,
@@ -13,6 +14,7 @@ use super::stream::{
     MAX_TOOL_CALL_NAME_BYTES, MAX_TOOL_CALLS_PER_RESPONSE, StreamEvent,
 };
 use super::tools::{CapabilitySet, ToolContext, ToolRegistry};
+use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,9 +32,11 @@ pub struct AgentConfig {
     pub max_completion_tokens: Option<u32>,
     pub approved_tools: Vec<String>,
     pub capabilities: CapabilitySet,
-    /// Maximum consecutive identical tool batches before the run stops with
-    /// `AI_E_LOOP`. Zero disables loop detection; step and tool-call limits
-    /// still apply.
+    /// Maximum occurrences of one identical tool batch within the recent
+    /// batch window before the run stops with `AI_E_LOOP`. The window is the
+    /// last `2 * (limit + 1)` batches, so alternating cycles such as A, B, A,
+    /// B are detected as well as consecutive repeats. Zero disables loop
+    /// detection; step and tool-call limits still apply.
     pub max_repeated_tool_batches: u32,
     /// Per-provider-request timeout. The effective value is the smaller of this
     /// and the remaining wall-clock budget, so one slow response cannot outlive
@@ -176,9 +180,42 @@ pub const AGENT_STATE_VERSION: u32 = 1;
 /// conversation, so the bound is generous but finite.
 pub const MAX_AGENT_STATE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Default number of consecutive identical tool batches allowed before the
-/// agent stops with `AI_E_LOOP`.
+/// Default number of occurrences of one identical tool batch allowed within
+/// the recent batch window before the agent stops with `AI_E_LOOP`.
 pub const DEFAULT_MAX_REPEATED_TOOL_BATCHES: u32 = 3;
+
+/// Largest recent-batch window inspected for repeated batches. Each entry is a
+/// 32-byte fingerprint, so loop detection never retains tool arguments or more
+/// than 128 KiB of history.
+const MAX_LOOP_WINDOW: usize = 4096;
+
+/// Number of recent batches inspected for repeats. Twice the allowed
+/// occurrences is enough to see a repeated batch even when a second batch is
+/// interleaved, while keeping the check O(window) per step.
+fn loop_window(max_repeated: u32) -> usize {
+    usize::try_from(max_repeated)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
+        .saturating_mul(2)
+        .min(MAX_LOOP_WINDOW)
+}
+
+/// A stable, collision-resistant fingerprint of one tool batch. Tool
+/// arguments can be large and are already stored in the conversation, so the
+/// loop detector keeps only a SHA-256 digest. Length prefixes keep the
+/// encoding unambiguous.
+fn tool_batch_fingerprint(batch: &[(String, String)]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"vantyx-agent-tool-batch-v1");
+    hasher.update(&(batch.len() as u64).to_be_bytes());
+    for (name, arguments) in batch {
+        hasher.update(&(name.len() as u64).to_be_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(&(arguments.len() as u64).to_be_bytes());
+        hasher.update(arguments.as_bytes());
+    }
+    hasher.finalize()
+}
 
 /// Maximum compact-JSON bytes from one tool result. A larger result is
 /// replaced by an explicit error message so a tool cannot silently bloat the
@@ -1021,8 +1058,8 @@ impl Agent {
         on_event: &mut dyn FnMut(StreamEvent),
         checkpoint: &mut dyn FnMut(&AgentState) -> Result<(), AiError>,
     ) -> Result<AgentResult, AiError> {
-        let mut last_tool_batch: Option<Vec<(String, String)>> = None;
-        let mut repeated_tool_batches = 0u32;
+        let mut recent_tool_batches: VecDeque<[u8; 32]> = VecDeque::new();
+        let recent_window = loop_window(self.config.max_repeated_tool_batches);
         loop {
             if let Err(error) = self.check_cancel() {
                 self.trace
@@ -1112,19 +1149,23 @@ impl Agent {
                 .iter()
                 .map(|call| (call.name.clone(), call.arguments.clone()))
                 .collect();
-            if last_tool_batch.as_ref() == Some(&batch) {
-                repeated_tool_batches = repeated_tool_batches.saturating_add(1);
-            } else {
-                repeated_tool_batches = 1;
-                last_tool_batch = Some(batch);
+            let fingerprint = tool_batch_fingerprint(&batch);
+            recent_tool_batches.push_back(fingerprint);
+            while recent_tool_batches.len() > recent_window {
+                recent_tool_batches.pop_front();
             }
+            let repeated = recent_tool_batches
+                .iter()
+                .filter(|seen| **seen == fingerprint)
+                .count();
             if self.config.max_repeated_tool_batches > 0
-                && repeated_tool_batches > self.config.max_repeated_tool_batches
+                && repeated > self.config.max_repeated_tool_batches as usize
             {
                 let error = AiError::new(
                     AI_E_LOOP,
                     format!(
-                        "agent repeated the same tool batch {repeated_tool_batches} times; the limit is {}",
+                        "agent repeated the same tool batch {repeated} times within the last {} batches; the limit is {}",
+                        recent_tool_batches.len(),
                         self.config.max_repeated_tool_batches
                     ),
                 );
@@ -1636,6 +1677,92 @@ mod tests {
             &event.kind,
             AgentTraceKind::Stopped { code } if code == AI_E_LOOP
         )));
+    }
+
+    #[test]
+    fn stops_alternating_tool_batches() {
+        // Alternating batches A, B, A, B evade a comparison against only the
+        // immediately previous batch. The recent-batch window must catch the
+        // third occurrence of A.
+        let mut scripted = Vec::new();
+        for (id, text) in [("1", "a"), ("2", "b"), ("3", "a"), ("4", "b"), ("5", "a")] {
+            scripted.push(Ok(tool_call_response(
+                "mock",
+                id,
+                "word_count",
+                &format!(r#"{{"text":"{text}"}}"#),
+            )));
+        }
+        scripted.push(Ok(ChatResponse::text("mock", "done")));
+        let provider = MockProvider::new("mock", scripted);
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(8))
+            .unwrap();
+        let mut config = config();
+        config.max_steps = 8;
+        config.max_repeated_tool_batches = 2;
+        let mut agent = Agent::new(Box::new(provider), tools, config);
+        let error = agent.run("cycle").unwrap_err();
+        assert_eq!(error.code, AI_E_LOOP);
+        assert_eq!(agent.tools().calls("word_count"), 4);
+    }
+
+    #[test]
+    fn allows_alternating_batches_below_the_limit() {
+        let mut scripted = Vec::new();
+        for (id, text) in [("1", "a"), ("2", "b"), ("3", "a"), ("4", "b")] {
+            scripted.push(Ok(tool_call_response(
+                "mock",
+                id,
+                "word_count",
+                &format!(r#"{{"text":"{text}"}}"#),
+            )));
+        }
+        scripted.push(Ok(ChatResponse::text("mock", "done")));
+        let provider = MockProvider::new("mock", scripted);
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(8))
+            .unwrap();
+        let mut config = config();
+        config.max_steps = 8;
+        config.max_repeated_tool_batches = 2;
+        let mut agent = Agent::new(Box::new(provider), tools, config);
+        let result = agent.run("alternate").unwrap();
+        assert_eq!(result.text, "done");
+        assert_eq!(agent.tools().calls("word_count"), 4);
+    }
+
+    #[test]
+    fn loop_detection_can_be_disabled() {
+        let provider = MockProvider::new(
+            "mock",
+            vec![
+                Ok(tool_call_response(
+                    "mock",
+                    "1",
+                    "word_count",
+                    r#"{"text":"a"}"#,
+                )),
+                Ok(tool_call_response(
+                    "mock",
+                    "2",
+                    "word_count",
+                    r#"{"text":"a"}"#,
+                )),
+                Ok(ChatResponse::text("mock", "done")),
+            ],
+        );
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(8))
+            .unwrap();
+        let mut config = config();
+        config.max_repeated_tool_batches = 0;
+        let mut agent = Agent::new(Box::new(provider), tools, config);
+        assert_eq!(agent.run("repeat").unwrap().text, "done");
+        assert_eq!(agent.tools().calls("word_count"), 2);
     }
 
     #[test]
