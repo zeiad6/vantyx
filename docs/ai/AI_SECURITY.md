@@ -28,11 +28,12 @@ privilege, and honest documentation of residual risk.
   requests have timeouts (clamped to a 3600 s transport ceiling), and SSE
   parsing is bounded.
 - Response framing is strict and shared by the buffered and streaming readers:
-  a body with both `Transfer-Encoding` and `Content-Length`, conflicting
-  `Content-Length` values, or a transfer coding other than plain `chunked` is
-  rejected as a provider protocol error. Chunk sizes must be non-empty ASCII
-  hex, and a chunked body must end with the zero chunk, any trailers, and the
-  final empty line; a truncated trailer is an error rather than a short body.
+  a body with both `Transfer-Encoding` and `Content-Length`, conflicting or
+  non-decimal `Content-Length` values, or a transfer coding other than plain
+  `chunked` is rejected as a provider protocol error. Chunk sizes must be
+  non-empty ASCII hex, and a chunked body must end with the zero chunk, any
+  trailers, and the final empty line; a truncated trailer is an error rather
+  than a short body.
 - Request header values are checked for CR/LF injection and rejected if they
   contain any other control byte except horizontal tab, so a NUL or escape
   sequence cannot reach a server or the `curl` argument list.
@@ -142,7 +143,8 @@ privilege, and honest documentation of residual risk.
 - API keys are read only from a named environment variable; errors, metrics,
   and CLI output redact secrets and never include prompts or responses. Known
   secrets are replaced longest-first so an overlapping shorter secret cannot
-  leave part of a longer one visible.
+  leave part of a longer one visible, and bearer tokens are redacted
+  case-insensitively because HTTP authentication schemes are case-insensitive.
 - Provider retries are bounded and provider-neutral: default 2, hard ceiling 8,
   deterministic exponential backoff capped at 4 s, and only errors marked
   retryable are retried. `Retry-After` is honored in integer seconds; a delay

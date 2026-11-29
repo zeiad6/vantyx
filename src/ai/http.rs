@@ -1007,6 +1007,12 @@ fn response_framing(headers: &[(String, String)], limit: usize) -> Result<BodyFr
     let Some(first) = content_lengths.first().copied() else {
         return Ok(BodyFraming::Close);
     };
+    if first.is_empty() || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            "invalid Content-Length in response",
+        ));
+    }
     let length = first
         .parse::<usize>()
         .map_err(|_| AiError::new(AI_E_PROVIDER, "invalid Content-Length in response"))?;
@@ -1770,6 +1776,18 @@ mod tests {
             let error = transport.request("GET", &url, &[], None).unwrap_err();
             assert_eq!(error.code, AI_E_PROVIDER, "{response}");
             handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_non_decimal_content_lengths() {
+        // Rust's integer parser accepts a leading `+`; HTTP does not. A
+        // malformed length must be rejected instead of silently normalized.
+        for value in ["+5", "-5", "5x", "0x5"] {
+            let headers = vec![("Content-Length".to_string(), value.to_string())];
+            let error = response_framing(&headers, 1024).unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER, "{value}");
+            assert!(error.message.contains("Content-Length"), "{value}");
         }
     }
 
