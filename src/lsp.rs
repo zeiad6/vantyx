@@ -13,9 +13,13 @@
 //!   identifiers in the buffer
 //! - `textDocument/hover` for builtins and top-level declarations
 //! - `textDocument/definition` for top-level declarations
+//! - `textDocument/references`, `textDocument/prepareRename`, and
+//!   `textDocument/rename` for lexically resolved bindings in this buffer
 //!
-//! It does not implement references, rename, semantic tokens, incremental
-//! sync, workspace folders, or cross-file navigation. Imported modules are
+//! It does not implement semantic tokens, incremental sync, workspace folders,
+//! or cross-file navigation. Rename is conservative: it refuses a new name
+//! that is a keyword, a builtin, or used by any other binding in the file,
+//! even in a disjoint scope. Imported modules are
 //! loaded by the CLI, not by this single-buffer server, so `E0510` ("imports
 //! are only supported when compiling a file") is suppressed in editor
 //! diagnostics.
@@ -25,6 +29,7 @@ use crate::ast::{FnDecl, Item, LetPattern, Program, StmtKind, TypeExpr};
 use crate::checker::BUILTINS;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::lexer;
+use crate::lsp_resolve;
 use crate::parser;
 use crate::span::Span;
 use crate::{compile_with_options, fmt};
@@ -38,6 +43,10 @@ const KEYWORDS: &[&str] = &[
     "and", "break", "continue", "elif", "else", "enum", "false", "fn", "for", "from", "if",
     "import", "in", "let", "match", "not", "or", "return", "struct", "true", "var", "while",
 ];
+
+/// Type names the checker reserves (`E0202`). A rename to one of these would
+/// produce a program that no longer compiles, so the server refuses it.
+const BUILTIN_TYPES: &[&str] = &["Int", "Float", "Bool", "Str", "Unit", "Any", "List", "Map"];
 
 #[derive(Debug)]
 struct Document {
@@ -192,6 +201,40 @@ impl Server {
                 let offset = position_offset(&params, &document.text);
                 reply(id, definition(uri, &document.text, offset))
             }
+            "textDocument/references" => {
+                let Some(uri) = text_document_uri(&params) else {
+                    return reply(id, Json::Null);
+                };
+                let Some(document) = self.documents.get(uri) else {
+                    return reply(id, Json::Null);
+                };
+                let offset = position_offset(&params, &document.text);
+                reply(id, references(uri, &document.text, offset, &params))
+            }
+            "textDocument/prepareRename" => {
+                let Some(uri) = text_document_uri(&params) else {
+                    return reply(id, Json::Null);
+                };
+                let Some(document) = self.documents.get(uri) else {
+                    return reply(id, Json::Null);
+                };
+                let offset = position_offset(&params, &document.text);
+                reply(id, prepare_rename(&document.text, offset))
+            }
+            "textDocument/rename" => {
+                let Some(uri) = text_document_uri(&params) else {
+                    return reply(id, Json::Null);
+                };
+                let Some(document) = self.documents.get(uri) else {
+                    return reply(id, Json::Null);
+                };
+                let offset = position_offset(&params, &document.text);
+                let new_name = params
+                    .get("newName")
+                    .and_then(Json::as_str)
+                    .unwrap_or_default();
+                reply(id, rename(uri, &document.text, offset, new_name))
+            }
             _ => {
                 if let Some(id) = id {
                     vec![error_response(&id, -32601, "method not found")]
@@ -248,6 +291,11 @@ fn capabilities() -> Json {
         ),
         ("hoverProvider", Json::from(true)),
         ("definitionProvider", Json::from(true)),
+        ("referencesProvider", Json::from(true)),
+        (
+            "renameProvider",
+            obj(vec![("prepareProvider", Json::from(true))]),
+        ),
         (
             "completionProvider",
             obj(vec![(
@@ -834,35 +882,88 @@ fn hover(source: &str, offset: u32) -> Json {
 }
 
 fn definition(uri: &str, source: &str, offset: u32) -> Json {
-    let Some((name, _)) = identifier_at(source, offset) else {
-        return Json::Null;
-    };
     let Some(program) = parse_program(source) else {
         return Json::Null;
     };
-    for item in &program.items {
-        let span = match item {
-            Item::Fn(function) if function.name == name => Some(function.name_span),
-            Item::Struct(declaration) if declaration.name == name => Some(declaration.name_span),
-            Item::Enum(declaration) if declaration.name == name => Some(declaration.name_span),
-            Item::Stmt(statement) => match &statement.kind {
-                StmtKind::Let {
-                    name: binding,
-                    name_span,
-                    ..
-                } if *binding == name => Some(*name_span),
-                StmtKind::LetPattern { pattern, .. } => pattern_names(pattern)
-                    .into_iter()
-                    .find_map(|(binding, span)| (binding == name.as_str()).then_some(*span)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(span) = span {
-            return obj(vec![("uri", s(uri)), ("range", span_range(source, span))]);
-        }
+    let resolution = lsp_resolve::resolve(&program);
+    let Some(binding) = resolution.binding_at(offset) else {
+        return Json::Null;
+    };
+    let Some(target) = resolution.binding(binding) else {
+        return Json::Null;
+    };
+    obj(vec![
+        ("uri", s(uri)),
+        ("range", span_range(source, target.declaration)),
+    ])
+}
+
+fn references(uri: &str, source: &str, offset: u32, params: &Json) -> Json {
+    let Some(program) = parse_program(source) else {
+        return Json::Null;
+    };
+    let resolution = lsp_resolve::resolve(&program);
+    let Some(binding) = resolution.binding_at(offset) else {
+        return Json::Null;
+    };
+    let include_declaration = params
+        .get("context")
+        .and_then(|context| context.get("includeDeclaration"))
+        .and_then(Json::as_bool)
+        .unwrap_or(true);
+    let locations = lsp_resolve::references(&resolution, binding, include_declaration)
+        .into_iter()
+        .map(|span| obj(vec![("uri", s(uri)), ("range", span_range(source, span))]))
+        .collect();
+    Json::Array(locations)
+}
+
+fn prepare_rename(source: &str, offset: u32) -> Json {
+    let Some(program) = parse_program(source) else {
+        return Json::Null;
+    };
+    let resolution = lsp_resolve::resolve(&program);
+    let Some(binding) = resolution.binding_at(offset) else {
+        return Json::Null;
+    };
+    let Some(occurrence) = resolution.occurrence_at(offset) else {
+        return Json::Null;
+    };
+    let Some(target) = resolution.binding(binding) else {
+        return Json::Null;
+    };
+    obj(vec![
+        ("range", span_range(source, occurrence.span)),
+        ("placeholder", s(&target.name)),
+    ])
+}
+
+fn rename(uri: &str, source: &str, offset: u32, new_name: &str) -> Json {
+    let Some(program) = parse_program(source) else {
+        return Json::Null;
+    };
+    let resolution = lsp_resolve::resolve(&program);
+    let Some(binding) = resolution.binding_at(offset) else {
+        return Json::Null;
+    };
+    if !lsp_resolve::is_valid_identifier(new_name)
+        || KEYWORDS.contains(&new_name)
+        || BUILTINS.contains(&new_name)
+        || BUILTIN_TYPES.contains(&new_name)
+        || resolution.has_other_occurrence_named(new_name, binding)
+    {
+        return Json::Null;
     }
-    Json::Null
+    let edits = lsp_resolve::references(&resolution, binding, true)
+        .into_iter()
+        .map(|span| {
+            obj(vec![
+                ("range", span_range(source, span)),
+                ("newText", s(new_name)),
+            ])
+        })
+        .collect();
+    obj(vec![("changes", obj(vec![(uri, Json::Array(edits))]))])
 }
 
 fn identifier_at(source: &str, offset: u32) -> Option<(String, Span)> {
@@ -1060,6 +1161,155 @@ mod tests {
     }
 
     #[test]
+    fn definition_finds_a_local_binding_and_respects_shadowing() {
+        let source = "fn main():\n    let value = 1\n    if value > 0:\n        let value = 2\n        print(value)\n    print(value)\n";
+        let inner_use = (source.find("print(value)").unwrap() + "print(".len()) as u32;
+        let inner = definition("file:///test.vtx", source, inner_use);
+        assert_eq!(
+            inner
+                .get("range")
+                .and_then(|range| range.get("start"))
+                .and_then(|start| start.get("line"))
+                .and_then(Json::as_i64),
+            Some(3)
+        );
+        let outer_use = source.find("value > 0").unwrap() as u32;
+        let outer = definition("file:///test.vtx", source, outer_use);
+        assert_eq!(
+            outer
+                .get("range")
+                .and_then(|range| range.get("start"))
+                .and_then(|start| start.get("line"))
+                .and_then(Json::as_i64),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn references_include_declaration_and_uses() {
+        let source = "fn helper() -> Int:\n    return 1\n\nfn main():\n    return helper()\n";
+        let offset = source.rfind("helper").unwrap() as u32;
+        let params = parse_json(r#"{"context":{"includeDeclaration":true}}"#).unwrap();
+        let result = references("file:///test.vtx", source, offset, &params);
+        let locations = result.as_array().expect("locations");
+        assert_eq!(locations.len(), 2);
+        assert!(locations.iter().all(|location| {
+            location.get("uri").and_then(Json::as_str) == Some("file:///test.vtx")
+        }));
+
+        let params = parse_json(r#"{"context":{"includeDeclaration":false}}"#).unwrap();
+        let result = references("file:///test.vtx", source, offset, &params);
+        assert_eq!(result.as_array().map(|locations| locations.len()), Some(1));
+    }
+
+    #[test]
+    fn prepare_rename_reports_the_identifier_under_the_cursor() {
+        let source = "fn helper() -> Int:\n    return 1\n\nfn main():\n    return helper()\n";
+        let offset = source.rfind("helper").unwrap() as u32;
+        let result = prepare_rename(source, offset);
+        assert_eq!(
+            result.get("placeholder").and_then(Json::as_str),
+            Some("helper")
+        );
+        assert!(result.get("range").is_some());
+        assert_eq!(prepare_rename(source, 0).to_string(), "null");
+    }
+
+    #[test]
+    fn rename_updates_the_declaration_and_every_use() {
+        let source = "fn helper() -> Int:\n    return 1\n\nfn main():\n    return helper()\n";
+        let offset = source.rfind("helper").unwrap() as u32;
+        let result = rename("file:///test.vtx", source, offset, "compute");
+        let edits = result
+            .get("changes")
+            .and_then(|changes| changes.get("file:///test.vtx"))
+            .and_then(Json::as_array)
+            .expect("edits");
+        assert_eq!(edits.len(), 2);
+        assert!(
+            edits
+                .iter()
+                .all(|edit| { edit.get("newText").and_then(Json::as_str) == Some("compute") })
+        );
+    }
+
+    #[test]
+    fn rename_respects_shadowed_bindings() {
+        let source = "fn main():\n    let value = 1\n    if true:\n        let value = 2\n        print(value)\n    print(value)\n";
+        let outer = source.find("value").unwrap() as u32;
+        let result = rename("file:///test.vtx", source, outer, "outer");
+        let edits = result
+            .get("changes")
+            .and_then(|changes| changes.get("file:///test.vtx"))
+            .and_then(Json::as_array)
+            .expect("edits");
+        assert_eq!(edits.len(), 2);
+        let ranges = edits
+            .iter()
+            .map(|edit| edit.get("range").unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert!(ranges.iter().all(|range| !range.contains("\"line\":3")));
+    }
+
+    #[test]
+    fn rename_refuses_keywords_builtins_collisions_and_invalid_names() {
+        let source = "fn helper() -> Int:\n    return 1\n\nfn other() -> Int:\n    return 2\n\nfn main():\n    return helper()\n";
+        let offset = source.rfind("helper").unwrap() as u32;
+        for name in [
+            "fn",
+            "print",
+            "Int",
+            "List",
+            "other",
+            "two words",
+            "2name",
+            "",
+        ] {
+            assert_eq!(
+                rename("file:///test.vtx", source, offset, name).to_string(),
+                "null",
+                "rename to {name:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn rename_refuses_shadowing_an_imported_name() {
+        let source =
+            "import \"lib.vtx\"\n\nfn main():\n    let value = helper()\n    print(value)\n";
+        let offset = source.find("value").unwrap() as u32;
+        assert_eq!(
+            rename("file:///test.vtx", source, offset, "helper").to_string(),
+            "null"
+        );
+        let result = rename("file:///test.vtx", source, offset, "renamed");
+        let edits = result
+            .get("changes")
+            .and_then(|changes| changes.get("file:///test.vtx"))
+            .and_then(Json::as_array)
+            .expect("edits");
+        assert_eq!(edits.len(), 2);
+    }
+
+    #[test]
+    fn rename_updates_struct_types_and_constructors() {
+        let source = "struct Point:\n    x: Int\n\nfn make() -> Point:\n    return Point(x=1)\n";
+        let offset = source.find("Point").unwrap() as u32;
+        let result = rename("file:///test.vtx", source, offset, "Coordinate");
+        let edits = result
+            .get("changes")
+            .and_then(|changes| changes.get("file:///test.vtx"))
+            .and_then(Json::as_array)
+            .expect("edits");
+        assert_eq!(edits.len(), 3);
+        assert!(
+            edits
+                .iter()
+                .all(|edit| { edit.get("newText").and_then(Json::as_str) == Some("Coordinate") })
+        );
+    }
+
+    #[test]
     fn hover_shows_a_function_signature() {
         let source =
             "fn helper(value: Int) -> Int:\n    return value\n\nfn main():\n    return helper(1)\n";
@@ -1108,6 +1358,58 @@ mod tests {
         let output = server.handle(&request);
         assert_eq!(output.len(), 1);
         assert!(output[0].get("result").and_then(Json::as_array).is_some());
+    }
+
+    #[test]
+    fn server_handles_references_prepare_rename_and_rename() {
+        let mut server = Server::new();
+        let source =
+            "fn helper(value: Int) -> Int:\n    return value\n\nfn main():\n    return helper(1)\n";
+        let open = parse_json(&format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///rename.vtx","version":1,"text":{}}}}}}}"#,
+            Json::from(source)
+        ))
+        .unwrap();
+        assert_eq!(server.handle(&open).len(), 1);
+
+        let references_request = parse_json(
+            r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":4,"character":12},"context":{"includeDeclaration":true}}}"#,
+        )
+        .unwrap();
+        let output = server.handle(&references_request);
+        assert_eq!(
+            output[0]
+                .get("result")
+                .and_then(Json::as_array)
+                .map(|locations| locations.len()),
+            Some(2)
+        );
+
+        let prepare_request = parse_json(
+            r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":4,"character":12}}}"#,
+        )
+        .unwrap();
+        let output = server.handle(&prepare_request);
+        assert_eq!(
+            output[0]
+                .get("result")
+                .and_then(|result| result.get("placeholder"))
+                .and_then(Json::as_str),
+            Some("helper")
+        );
+
+        let rename_request = parse_json(
+            r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":4,"character":12},"newName":"compute"}}"#,
+        )
+        .unwrap();
+        let output = server.handle(&rename_request);
+        let edits = output[0]
+            .get("result")
+            .and_then(|result| result.get("changes"))
+            .and_then(|changes| changes.get("file:///rename.vtx"))
+            .and_then(Json::as_array)
+            .expect("rename edits");
+        assert_eq!(edits.len(), 2);
     }
 
     #[test]

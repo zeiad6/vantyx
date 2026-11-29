@@ -107,6 +107,19 @@ fn lsp_initializes_diagnoses_formats_and_completes() {
             .and_then(Json::as_bool),
         Some(true)
     );
+    assert_eq!(
+        capabilities
+            .get("referencesProvider")
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        capabilities
+            .get("renameProvider")
+            .and_then(|rename| rename.get("prepareProvider"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
     session.send(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#);
 
     let source = "fn main():\n    let unused=1\n";
@@ -287,6 +300,77 @@ fn lsp_hover_definition_and_did_change() {
             .map(|diagnostics| diagnostics.len()),
         Some(0)
     );
+
+    session.send(r#"{"jsonrpc":"2.0","id":6,"method":"shutdown","params":null}"#);
+    assert_eq!(result(&session.receive()).to_string(), "null");
+    session.finish();
+}
+
+#[test]
+fn lsp_references_and_rename_respect_shadowing() {
+    let mut session = Session::start();
+    session.send(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#,
+    );
+    let _ = session.receive();
+    session.send(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#);
+
+    let source = "fn main():\n    let value = 1\n    if value > 0:\n        let value = 2\n        print(value)\n    print(value)\n";
+    session.send(&format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///rename.vtx","languageId":"vantyx","version":1,"text":{}}}}}}}"#,
+        Json::from(source)
+    ));
+    let published = session.receive();
+    assert_eq!(
+        published
+            .get("params")
+            .and_then(|params| params.get("diagnostics"))
+            .and_then(Json::as_array)
+            .map(|diagnostics| diagnostics.len()),
+        Some(0),
+        "expected a clean buffer in {published}"
+    );
+
+    session.send(
+        r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":1,"character":8},"context":{"includeDeclaration":true}}}"#,
+    );
+    let references = session.receive();
+    let locations = result(&references).as_array().expect("locations");
+    assert_eq!(locations.len(), 3, "{references}");
+    assert!(locations.iter().all(|location| {
+        location.get("uri").and_then(Json::as_str) == Some("file:///rename.vtx")
+    }));
+
+    session.send(
+        r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":1,"character":8}}}"#,
+    );
+    let prepare = session.receive();
+    assert_eq!(
+        result(&prepare).get("placeholder").and_then(Json::as_str),
+        Some("value")
+    );
+
+    session.send(
+        r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":1,"character":8},"newName":"outer"}}"#,
+    );
+    let rename = session.receive();
+    let edits = result(&rename)
+        .get("changes")
+        .and_then(|changes| changes.get("file:///rename.vtx"))
+        .and_then(Json::as_array)
+        .expect("rename edits");
+    assert_eq!(edits.len(), 3, "{rename}");
+    assert!(
+        edits
+            .iter()
+            .all(|edit| { edit.get("newText").and_then(Json::as_str) == Some("outer") })
+    );
+
+    session.send(
+        r#"{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///rename.vtx"},"position":{"line":1,"character":8},"newName":"print"}}"#,
+    );
+    let refused = session.receive();
+    assert_eq!(result(&refused).to_string(), "null");
 
     session.send(r#"{"jsonrpc":"2.0","id":6,"method":"shutdown","params":null}"#);
     assert_eq!(result(&session.receive()).to_string(), "null");

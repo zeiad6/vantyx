@@ -17,7 +17,7 @@ read project files, resolve imports, or navigate across modules.
 
 | Capability | Behavior |
 | --- | --- |
-| `initialize` / `initialized` | Advertises full-document sync, hover, definition, completion, document symbols, and formatting |
+| `initialize` / `initialized` | Advertises full-document sync, hover, definition, references, rename, completion, document symbols, and formatting |
 | `textDocument/didOpen` | Stores the buffer and publishes diagnostics |
 | `textDocument/didChange` | Replaces the full buffer and republishes diagnostics |
 | `textDocument/didClose` | Drops the buffer and clears its diagnostics |
@@ -27,6 +27,9 @@ read project files, resolve imports, or navigate across modules.
 | `textDocument/completion` | Keywords, builtins, top-level declarations, and identifiers in the buffer |
 | `textDocument/hover` | Builtin description, function signature, struct fields, or enum variants |
 | `textDocument/definition` | Top-level functions, structs, enums, and bindings |
+| `textDocument/references` | Declaration and uses of a lexically resolved binding; honors `includeDeclaration` |
+| `textDocument/prepareRename` | Identifier range and placeholder for a renameable binding, or `null` |
+| `textDocument/rename` | A `WorkspaceEdit` for a lexically resolved binding; refuses keywords, builtin functions, reserved type names, invalid names, and any name already used by another binding or unresolved identifier |
 | `shutdown` / `exit` | Normal lifecycle; exit before shutdown returns status `1` |
 
 `E0510` ("imports are only supported when compiling a file") is suppressed in
@@ -36,7 +39,7 @@ cross-file diagnostics.
 
 ## Not implemented
 
-- References, rename, semantic tokens, folding ranges, inlay hints
+- Semantic tokens, folding ranges, inlay hints
 - Incremental text synchronization
 - Workspace folders, configuration, or cross-file navigation
 - Import resolution, project manifests, or build integration
@@ -66,16 +69,23 @@ hover, or definition.
 ## Implementation
 
 - `src/lsp.rs`: framing, JSON-RPC dispatch, document state, position mapping,
-  diagnostics, symbols, completion, hover, and definition.
+  diagnostics, symbols, completion, hover, definition, references, and rename.
+- `src/lsp_resolve.rs`: conservative lexical binding resolution over the parsed
+  AST. It resolves functions, structs, enums, variants, parameters, locals,
+  loop variables, and pattern bindings; it leaves builtins, imported names,
+  fields, and named arguments unresolved. Type positions resolve only against
+  top-level struct and enum declarations.
 - Reuses `src/ai/json.rs` for strict JSON parsing/serialization, the existing
   lexer/parser/checker, `src/fmt.rs`, and `src/lint.rs`.
 - Adds no third-party dependency and no network access.
 - Unit tests cover UTF-16 positions, framing, formatting, diagnostics, symbols,
-  completion, hover, definition, and lifecycle.
-- `tests/lsp.rs` has three tests that start the real binary and exercise
+  completion, hover, definition, references, prepare-rename, rename, shadowing,
+  and lifecycle.
+- `tests/lsp.rs` has four tests that start the real binary and exercise
   initialize, didOpen diagnostics, formatting, document symbols, completion,
-  hover, definition, didChange, didClose, shutdown, exit, and exit before
-  shutdown returning status `1`.
+  hover, definition, references, prepare-rename, rename with shadowing,
+  didChange, didClose, shutdown, exit, and exit before shutdown returning
+  status `1`.
 
 ## Verification
 
@@ -84,5 +94,8 @@ cargo test --lib lsp::
 cargo test --test lsp
 ```
 
-Both pass on 2026-11-29. See [ADR-0063](decisions/ADR-0063-stdio-lsp-foundation.md)
-for the scope decision.
+`cargo test --lib lsp` passes 35 tests (25 server and 10 resolver) and
+`cargo test --test lsp` passes 4 tests on 2026-11-29. See
+[ADR-0063](decisions/ADR-0063-stdio-lsp-foundation.md) for the foundation and
+[ADR-0065](decisions/ADR-0065-conservative-lsp-references-and-rename.md) for the
+references/rename scope.

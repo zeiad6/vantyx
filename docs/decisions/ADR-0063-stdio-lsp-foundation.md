@@ -40,9 +40,9 @@ single unsaved buffer cannot use the module loader.
 - Editors get working diagnostics, formatting, symbols, completion, hover, and
   definition without an extension or dependency.
 - Positions are UTF-16, matching the LSP default.
-- Imported modules, references, rename, semantic tokens, incremental sync,
-  workspace folders, and cross-file navigation remain unsupported and are
-  documented as limits.
+- Imported modules, semantic tokens, incremental sync, workspace folders, and
+  cross-file navigation remain unsupported and are documented as limits.
+  References and rename were added later by ADR-0065.
 - The server is not a sandbox and trusts the editor's protocol messages. It
   does not execute Vantyx programs.
 - Future work can add incremental sync, references, rename, semantic tokens,
