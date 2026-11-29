@@ -153,3 +153,31 @@ The tooling branch passed on 2026-11-28/29:
 - Fuzz smoke: 9 depth/limit cases and 400 random/mutated inputs controlled.
 - Link check: 155 relative links in 232 Markdown files.
 - Skill validator: 13 skills valid.
+
+## Follow-up review (2026-11-29, after the LSP work)
+
+`origin/vantyx-ai-agent` advanced from `7fbd70e` to `8a60ebb` (10 new commits:
+atomic AI state/index writes, incomplete-agent-response refusal, complete
+hybrid ranking fusion, retry/stream/grounding boundary documentation, grounded
+answer completeness, tool-call stream validation, retry backoff deadline,
+truncated-stream and Retry-After bounds, RAG overlap/MMR work bounds, and JSON
+duplicate-check/file-tool read bounds). The tooling branch advanced from
+`3c0422e` to `20dc86e` with the LSP and design records.
+
+A fresh detached trial merge of `8a60ebb` into `20dc86e` was clean. The combined
+tree passed:
+
+- `cargo test` with `VANTYX_CC=clang`: **1025 passed, 0 failed** (610 library
+  unit + 18 CLI unit + 64 AI integration + 145 end-to-end + 3 LSP integration +
+  166 native + 19 tooling).
+- `cargo fmt --check --all`: clean.
+- `cargo clippy --all-targets -- -D warnings`: clean.
+
+The AI branch still touches only `src/ai/**`, `src/ai_cli.rs`, `tests/ai.rs`,
+`docs/ai/**`, and `benchmarks/ai/**`. No Agent 03-owned file is modified, and
+no dependency was added. The trial worktree was removed after the run; no
+branch was merged.
+
+`origin/vantyx-core-agent` remains at `ce14b2f`; the two conflicts in
+`src/lint.rs` and `docs/language_specification.md` are unchanged, so the
+resolution plan above still applies.

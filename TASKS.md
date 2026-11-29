@@ -1381,14 +1381,15 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-136 — Cross-agent integration review
 - Priority: P1 (integration coordination)
-- Status: VERIFIED locally on 2026-11-29; commit `74c27d3`; merge blocked; CI not applicable
+- Status: VERIFIED locally on 2026-11-29; commit `74c27d3`, follow-up review recorded 2026-11-29; merge blocked by the core conflicts; CI not applicable
 - Description: The core and AI branches advanced after the tooling branch was created, and the shared integration surface was not recorded.
 - Acceptance: Inspect each branch's history and diffs, identify ownership crossings, trial-merge without changing any agent branch, record API and documentation conflicts, and state whether a merge is safe.
 - Dependencies: T-128–T-135.
 - Implementation: `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md` records both branch heads, trial-merge results, the two core/tooling conflicts, the core builtin and tuple-syntax surface, and the checklist. No branch was merged.
-- Tests: Trial merges ran in a detached temporary worktree and were aborted. AI merged cleanly at the file level; core conflicted in `src/lint.rs` and `docs/language_specification.md`. The combined tree was not built because the conflicts must be resolved first.
-- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `git rev-list --count origin/main..origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 960-test evidence is unchanged.
-- Scope limits: This is a merge-readiness review, not a merge. No combined-tree test, sanitizer, fuzz, benchmark, macOS, or Windows run exists yet. The core branch crosses `src/lint.rs`, which is Agent 03-owned, so its lint changes need an explicit resolution rather than a blind merge.
+- Tests: Trial merges ran in detached temporary worktrees and were aborted. AI merged cleanly at the file level; core conflicted in `src/lint.rs` and `docs/language_specification.md`. The AI-combined tree passed 1025 tests with clang plus rustfmt and clippy; the core-combined tree was not built because its conflicts must be resolved first.
+- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `git rev-list --count origin/main..origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 979-test evidence is recorded under T-137 and T-138.
+- Follow-up: `origin/vantyx-ai-agent` advanced to `8a60ebb` (21 commits ahead) and was trial-merged into tooling HEAD `20dc86e` cleanly; the combined tree passed 1025 tests with clang, rustfmt, and clippy, recorded in `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md`. No branch was merged.
+- Scope limits: This is a merge-readiness review, not a merge. No sanitizer, fuzz, benchmark, macOS, or Windows run exists on the combined tree yet. The core branch crosses `src/lint.rs`, which is Agent 03-owned, so its lint changes need an explicit resolution rather than a blind merge.
 
 ### T-137 — Dependency-free stdio language server
 - Priority: P2 (editor integration)
