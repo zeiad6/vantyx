@@ -2375,6 +2375,13 @@ impl<'a> Emitter<'a> {
                         cleanup.push(format!("vantyx_list_destroy({name});"));
                     } else if crate::ownership::map_owned(arg) {
                         cleanup.push(format!("vantyx_map_destroy({name});"));
+                    } else if crate::ownership::aggregate_owned(arg) {
+                        // A direct tuple/struct/variant construction allocates
+                        // one object. No other print argument can reach it:
+                        // every argument is evaluated before the object exists
+                        // and the temporary is never bound. Free only the
+                        // object; its field and payload values stay owned.
+                        cleanup.push(format!("free((void*){name});"));
                     }
                 }
                 calls.push(format!("vantyx_print_end({line}, {column})"));
@@ -2452,11 +2459,27 @@ impl<'a> Emitter<'a> {
                 // `type` reports a static type name, but it is still an
                 // ordinary call: the interpreter evaluates its argument, so
                 // native code must preserve observable side effects (calls,
-                // output, runtime errors) before yielding the name.
+                // output, runtime errors) before yielding the name. The
+                // argument value itself is discarded, so a provably fresh
+                // list, map, tuple, struct, enum, or string can be released
+                // after evaluation. Bindings and other aliases are never
+                // destroyed.
                 let value = self.expr(&args[0]);
                 let name = self.fresh("type_arg");
+                let cleanup = if crate::ownership::list_owned(&args[0]) {
+                    format!("vantyx_list_destroy({name}); ")
+                } else if crate::ownership::map_owned(&args[0]) {
+                    format!("vantyx_map_destroy({name}); ")
+                } else if crate::ownership::aggregate_owned(&args[0])
+                    || crate::ownership::string_owned(&args[0])
+                {
+                    // A direct aggregate or a fresh string is one allocation.
+                    format!("free((void*){name}); ")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "({{ {} {name} = {value}; (void){name}; {}; }})",
+                    "({{ {} {name} = {value}; (void){name}; {cleanup}{}; }})",
                     self.ctype(&args[0].ty),
                     c_string(&args[0].ty.runtime_name())
                 )

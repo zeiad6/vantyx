@@ -168,6 +168,18 @@ element, field, key, and value payloads are never freed. The final
 interpolation/`str` result is reclaimed only by a surrounding owned `print`.
 This remains a per-expression rule, not a last-use analysis.
 
+T-156 is the sixth implemented slice: a top-level `print` now also frees a
+direct fresh tuple, struct, or variant argument after the line is written, and
+the `type` builtin releases any provably fresh argument because it discards the
+value and returns only a static type name. `type` accepts the same
+`list_owned`/`map_owned`/`aggregate_owned`/`string_owned` facts, so a fresh
+list, map, tuple, struct, enum, or string is destroyed after evaluation while
+bindings, fields, indices, calls, and match results stay owned by the program.
+The print case is safe because every argument is evaluated before the fresh
+object exists and the temporary is never bound; no other argument can reach it.
+Both sites remain shallow: field and payload values are never freed, and this
+is still a per-expression rule rather than a last-use analysis.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:

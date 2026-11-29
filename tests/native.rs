@@ -722,6 +722,109 @@ fn main():
 }
 
 #[test]
+fn print_and_type_reclaim_fresh_aggregate_arguments_in_generated_c() {
+    // A direct fresh tuple/struct/variant `print` argument is a temporary
+    // that no other argument can reach. `type` discards its value entirely,
+    // so every provably fresh argument can be released after evaluation.
+    // Bindings stay owned by the program.
+    let source = r#"struct P:
+    x: Int
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let p = P(x=1)
+    let t = (1, 2)
+    let e = A(3)
+    print(P(x=4))
+    print((5, 6))
+    print(A(7))
+    print(End())
+    print(p, t, e)
+    print(type(P(x=8)))
+    print(type((9, 10)))
+    print(type(A(11)))
+    print(type([12]))
+    print(type({"k": 13}))
+    print(type(str(14)))
+    print(type(p))
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // Four fresh print aggregates: P, tuple, A, and End.
+    assert_eq!(
+        c.matches("free((void*)vantyx_print_arg_").count(),
+        4,
+        "each fresh tuple/struct/variant print argument must be freed"
+    );
+    // Four fresh `type` values: P, tuple, A, and str(14).
+    assert_eq!(
+        c.matches("free((void*)vantyx_type_arg_").count(),
+        4,
+        "fresh aggregate and string `type` arguments must be freed"
+    );
+    // A fresh list and map `type` argument use the shallow destroy helpers.
+    assert_eq!(c.matches("vantyx_list_destroy(vantyx_type_arg_").count(), 1);
+    assert_eq!(c.matches("vantyx_map_destroy(vantyx_type_arg_").count(), 1);
+
+    // Bindings and their display renderings are never destroyed here.
+    assert!(!c.contains("free((void*)vantyx_l_p"));
+    assert!(!c.contains("free((void*)vantyx_l_t"));
+    assert!(!c.contains("free((void*)vantyx_l_e"));
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_"));
+}
+
+#[test]
+fn print_and_type_reclaim_fresh_aggregates_match() {
+    // Repeated fresh aggregate prints and `type` calls exercise both
+    // reclamation paths; the final borrowed prints prove that escaped
+    // bindings and nested list payloads remain valid after shallow destroys.
+    assert_same(
+        "print-type-aggregate-reclamation",
+        r#"struct P:
+    x: Int
+    y: List[Int]
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let p = P(x=1, y=[2])
+    let t = (3, 4)
+    let e = A(5)
+    let xs = [6, 7]
+    let m = {"k": 8}
+    for i in range(0, 1000):
+        print(P(x=i, y=[i]))
+        print((i, i + 1))
+        print(A(i))
+        print(End())
+        print(type(P(x=i, y=[i])))
+        print(type((i, i + 1)))
+        print(type(A(i)))
+        print(type([i, i + 1]))
+        print(type({"k": i}))
+        print(type(str(i)))
+    print(p, t, e, xs, m)
+    print(type(p), type(t), type(e), type(xs), type(m))
+"#,
+    );
+}
+
+#[test]
 fn functions_use_lexical_globals_matching() {
     // A callee resolves names against its own frame and the program's global
     // scope. Caller locals with the same name must not shadow the global.
