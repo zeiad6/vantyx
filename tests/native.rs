@@ -455,6 +455,34 @@ fn main():
 }
 
 #[test]
+fn recursive_copy_stream_buffer_is_heap_allocated() {
+    // GCC inlines the stream helper into the recursive directory walker. A
+    // 64 KiB stack buffer there produced 65,824-byte frames and a SIGSEGV at
+    // the 128-level copy-depth cap under GCC -O2, so the buffer must stay on
+    // the heap regardless of inlining decisions.
+    let source = "fn main():\n    copy_file(\"from\", \"to\")\n";
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    assert!(
+        c.contains("char* buffer = (char*)vantyx_alloc(65536);"),
+        "the copy buffer must be heap-allocated"
+    );
+    assert!(
+        !c.contains("char buffer[65536];"),
+        "a 64 KiB stack buffer can be inlined into the recursive copy walker"
+    );
+}
+
+#[test]
 fn print_reclaims_provably_fresh_strings_in_generated_c() {
     // `Str` print arguments are normally borrowed, but concatenations,
     // interpolation, conversions, and allocating builtins produce a fresh
@@ -6236,6 +6264,11 @@ fn recursive_copy_depth_limit_matches_in_both_engines() {
     let stderr = String::from_utf8_lossy(&native.stderr);
     assert!(stderr.contains("error[R0015]"), "{stderr}");
     assert!(stderr.contains("maximum depth"), "{stderr}");
+    assert_eq!(
+        first_error_line(&interpreter),
+        first_error_line(&native),
+        "recursive copy depth error headline differs"
+    );
     let _ = fs::remove_dir_all(directory.join("copy"));
 }
 
@@ -6318,6 +6351,11 @@ fn recursive_copy_symlink_rules_match_in_both_engines() {
                     "{label}: expected {needle:?} in {stderr}"
                 );
             }
+            assert_eq!(
+                first_error_line(&interpreter),
+                first_error_line(&native),
+                "{label}: error headline differs"
+            );
         } else {
             assert_eq!(
                 String::from_utf8_lossy(&interpreter.stdout),
@@ -6340,6 +6378,20 @@ fn recursive_copy_symlink_rules_match_in_both_engines() {
     run_case(
         "copy-link-inner",
         "fn main():\n    copy_dir_all(\"tree\", \"copy\")\n",
+        setup_inner,
+        2,
+        "symbolic link",
+    );
+    run_case(
+        "copy-link-inner-source-slash",
+        "fn main():\n    copy_dir_all(\"tree/\", \"copy\")\n",
+        setup_inner,
+        2,
+        "symbolic link",
+    );
+    run_case(
+        "copy-link-inner-target-slash",
+        "fn main():\n    copy_dir_all(\"tree\", \"copy/\")\n",
         setup_inner,
         2,
         "symbolic link",
@@ -6417,6 +6469,117 @@ fn recursive_copy_special_files_match_in_both_engines() {
         let stderr = String::from_utf8_lossy(stderr);
         assert!(stderr.contains("error[R0015]"), "{stderr}");
         assert!(stderr.contains(needle), "expected {needle:?} in {stderr}");
+    }
+    assert_eq!(
+        first_error_line(&interpreter),
+        first_error_line(&native),
+        "recursive copy special-file error headline differs"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn recursive_copy_inner_permission_errors_match_in_both_engines() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !compiler_available() {
+        return;
+    }
+    let source = "fn main():\n    copy_dir_all(\"tree\", \"copy\")\n";
+
+    fn setup_locked_dir(directory: &Path) {
+        let locked = directory.join("tree/locked");
+        fs::create_dir_all(&locked).expect("create locked directory");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock directory");
+    }
+
+    fn setup_locked_file(directory: &Path) {
+        fs::create_dir_all(directory.join("tree")).expect("create locked tree");
+        let locked = directory.join("tree/locked.txt");
+        fs::write(&locked, "secret").expect("write locked file");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock file");
+    }
+
+    fn locked_path(directory: &Path, kind: &str) -> PathBuf {
+        if kind == "dir" {
+            directory.join("tree/locked")
+        } else {
+            directory.join("tree/locked.txt")
+        }
+    }
+
+    for (label, setup) in [
+        ("dir", setup_locked_dir as fn(&Path)),
+        ("file", setup_locked_file as fn(&Path)),
+    ] {
+        let interpreter_directory = workspace(&format!("copy-perm-{label}-interpreter"), source);
+        setup(&interpreter_directory);
+        let probe = locked_path(&interpreter_directory, label);
+        let enforced = if label == "dir" {
+            fs::read_dir(&probe).is_err()
+        } else {
+            fs::read(&probe).is_err()
+        };
+        if !enforced {
+            // A privileged test process ignores the permission bits, so the
+            // copy succeeds in both engines and there is no error to compare.
+            eprintln!("skipping permission case `{label}`: permissions are not enforced");
+            let _ = fs::set_permissions(&probe, fs::Permissions::from_mode(0o755));
+            continue;
+        }
+        let interpreter = vantyx_command()
+            .arg("run")
+            .arg(interpreter_directory.join("main.vtx"))
+            .current_dir(&interpreter_directory)
+            .output()
+            .expect("run permission interpreter");
+        assert_eq!(
+            interpreter.status.code(),
+            Some(2),
+            "{label} interpreter stderr: {}",
+            String::from_utf8_lossy(&interpreter.stderr)
+        );
+
+        let native_directory = workspace(&format!("copy-perm-{label}-native"), source);
+        setup(&native_directory);
+        let executable = native_directory.join("program");
+        let build = vantyx_command()
+            .arg("build")
+            .arg(native_directory.join("main.vtx"))
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("build permission native");
+        assert!(
+            build.status.success(),
+            "{label} native build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = Command::new(&executable)
+            .current_dir(&native_directory)
+            .output()
+            .expect("run permission native");
+        assert_eq!(
+            native.status.code(),
+            Some(2),
+            "{label} native stderr: {}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(
+            first_error_line(&interpreter),
+            first_error_line(&native),
+            "{label}: permission error headline differs"
+        );
+        assert!(
+            first_error_line(&interpreter).contains("Permission denied"),
+            "{label}: expected a permission error: {}",
+            first_error_line(&interpreter)
+        );
+
+        for directory in [&interpreter_directory, &native_directory] {
+            let locked = locked_path(directory, label);
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+        }
     }
 }
 

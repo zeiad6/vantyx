@@ -5864,6 +5864,40 @@ static vantyx_unit vantyx_rename(vantyx_str from, vantyx_str to, int line, int c
     return (vantyx_unit)0;
 }
 
+/* Copies one open stream to another, closes both, and returns 0 or the first
+   errno value. Shared by standalone `copy_file` and recursive-copy files so
+   their byte handling and close ordering cannot drift.
+
+   The buffer is heap-allocated rather than a local array: GCC inlines this
+   helper into the recursive directory walker, and a 64 KiB stack buffer in
+   every walker frame overflowed the stack at the 128-level copy-depth cap
+   under GCC -O2 (65,824-byte frames, observed as SIGSEGV). Keeping the buffer
+   off the stack makes frame size independent of inlining decisions. */
+static int vantyx_copy_streams(FILE* source, FILE* target) {
+    char* buffer = (char*)vantyx_alloc(65536);
+    int error_number = 0;
+    for (;;) {
+        size_t count = fread(buffer, 1, 65536, source);
+        if (count == 0) {
+            if (ferror(source)) error_number = errno;
+            break;
+        }
+        if (fwrite(buffer, 1, count, target) != count) {
+            error_number = errno;
+            break;
+        }
+        if (count < 65536) {
+            if (ferror(source)) error_number = errno;
+            break;
+        }
+    }
+    if (fflush(target) != 0 && error_number == 0) error_number = errno;
+    if (fclose(source) != 0 && error_number == 0) error_number = errno;
+    if (fclose(target) != 0 && error_number == 0) error_number = errno;
+    free(buffer);
+    return error_number;
+}
+
 /* Copy bytes only: permissions, timestamps, links, and other metadata are not
    preserved. The contents are not validated as UTF-8, so this can copy files
    that `read_file` would reject. */
@@ -5913,26 +5947,7 @@ static vantyx_unit vantyx_copy_file(vantyx_str from, vantyx_str to, int line, in
                  from, to, vantyx_os_error(error_number));
         vantyx_rt_error("R0015", message, line, column);
     }
-    char buffer[65536];
-    int error_number = 0;
-    for (;;) {
-        size_t count = fread(buffer, 1, sizeof buffer, source);
-        if (count == 0) {
-            if (ferror(source)) error_number = errno;
-            break;
-        }
-        if (fwrite(buffer, 1, count, target) != count) {
-            error_number = errno;
-            break;
-        }
-        if (count < sizeof buffer) {
-            if (ferror(source)) error_number = errno;
-            break;
-        }
-    }
-    if (fflush(target) != 0 && error_number == 0) error_number = errno;
-    if (fclose(source) != 0 && error_number == 0) error_number = errno;
-    if (fclose(target) != 0 && error_number == 0) error_number = errno;
+    int error_number = vantyx_copy_streams(source, target);
     if (error_number != 0) {
         char message[512];
         snprintf(message, sizeof message,
@@ -5950,15 +5965,51 @@ static vantyx_unit vantyx_copy_file(vantyx_str from, vantyx_str to, int line, in
 #define VANTYX_COPY_MAX_ENTRIES ((size_t)100000)
 #define VANTYX_COPY_MAX_DEPTH ((size_t)128)
 
+/* Copies one regular file below a recursive-copy root. The interpreter wraps
+   every inner failure with the root source and target, so this helper reports
+   the same `cannot open` / `cannot create` / `cannot copy` details under that
+   wrapper instead of the standalone `copy_file` wording. */
+static void vantyx_copy_tree_file(
+    const char* from, const char* to, const char* root_from, const char* root_to,
+    int line, int column) {
+    FILE* source = fopen(from, "rb");
+    if (source == NULL) {
+        char message[1024];
+        snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: cannot open `%.200s`: %.200s",
+                 root_from, root_to, from, vantyx_os_error(errno));
+        vantyx_rt_error("R0015", message, line, column);
+    }
+    FILE* target = fopen(to, "wb");
+    if (target == NULL) {
+        int error_number = errno;
+        (void)fclose(source);
+        char message[1024];
+        snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: cannot create `%.200s`: %.200s",
+                 root_from, root_to, to, vantyx_os_error(error_number));
+        vantyx_rt_error("R0015", message, line, column);
+    }
+    int error_number = vantyx_copy_streams(source, target);
+    if (error_number != 0) {
+        char message[1024];
+        snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: cannot copy `%.200s` to `%.200s`: %.200s",
+                 root_from, root_to, from, to, vantyx_os_error(error_number));
+        vantyx_rt_error("R0015", message, line, column);
+    }
+}
+
 static void vantyx_copy_tree(
-    const char* source, const char* target, size_t depth,
-    size_t* entries, int line, int column) {
+    const char* source, const char* target, const char* root_from,
+    const char* root_to, size_t depth, size_t* entries, int line, int column) {
     DIR* directory = opendir(source);
     if (directory == NULL) {
-        char message[512];
+        char message[768];
         snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: "
                  "cannot read directory `%.200s`: %.200s",
-                 source, vantyx_os_error(errno));
+                 root_from, root_to, source, vantyx_os_error(errno));
         vantyx_rt_error("R0015", message, line, column);
     }
     for (;;) {
@@ -5968,10 +6019,11 @@ static void vantyx_copy_tree(
             if (errno != 0) {
                 int error_number = errno;
                 (void)closedir(directory);
-                char message[512];
+                char message[768];
                 snprintf(message, sizeof message,
+                         "cannot copy directory `%.200s` to `%.200s`: "
                          "cannot read directory `%.200s`: %.200s",
-                         source, vantyx_os_error(error_number));
+                         root_from, root_to, source, vantyx_os_error(error_number));
                 vantyx_rt_error("R0015", message, line, column);
             }
             break;
@@ -5982,39 +6034,47 @@ static void vantyx_copy_tree(
         *entries += 1;
         if (*entries > VANTYX_COPY_MAX_ENTRIES) {
             (void)closedir(directory);
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
+                     "cannot copy directory `%.200s` to `%.200s`: "
                      "directory tree exceeds %zu entries",
-                     VANTYX_COPY_MAX_ENTRIES);
+                     root_from, root_to, VANTYX_COPY_MAX_ENTRIES);
             vantyx_rt_error("R0015", message, line, column);
         }
         size_t source_base = strlen(source);
         size_t target_base = strlen(target);
         size_t name_length = strlen(entry->d_name);
+        /* `Path::join` never doubles a separator, so `tree/` plus `link`
+           displays as `tree/link`, not `tree//link`. */
+        bool source_slash = source_base > 0 && source[source_base - 1] == '/';
+        size_t child_source_base = source_base + (source_slash ? 0 : 1);
         char* child_source = (char*)vantyx_alloc(source_base + name_length + 2);
         char* child_target = (char*)vantyx_alloc(target_base + name_length + 2);
         memcpy(child_source, source, source_base);
-        child_source[source_base] = '/';
-        memcpy(child_source + source_base + 1, entry->d_name, name_length + 1);
+        if (!source_slash) child_source[source_base] = '/';
+        memcpy(child_source + child_source_base, entry->d_name, name_length + 1);
         memcpy(child_target, target, target_base);
         child_target[target_base] = '/';
         memcpy(child_target + target_base + 1, entry->d_name, name_length + 1);
         struct stat info;
         if (lstat(child_source, &info) != 0) {
             int error_number = errno;
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
+                     "cannot copy directory `%.200s` to `%.200s`: "
                      "cannot inspect `%.200s`: %.200s",
-                     child_source, vantyx_os_error(error_number));
+                     root_from, root_to, child_source, vantyx_os_error(error_number));
             free(child_source);
             free(child_target);
             (void)closedir(directory);
             vantyx_rt_error("R0015", message, line, column);
         }
         if (S_ISLNK(info.st_mode)) {
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
-                     "symbolic link `%.200s` is not supported", child_source);
+                     "cannot copy directory `%.200s` to `%.200s`: "
+                     "symbolic link `%.200s` is not supported",
+                     root_from, root_to, child_source);
             free(child_source);
             free(child_target);
             (void)closedir(directory);
@@ -6024,31 +6084,37 @@ static void vantyx_copy_tree(
                 free(child_source);
                 free(child_target);
                 (void)closedir(directory);
-                char message[512];
+                char message[768];
                 snprintf(message, sizeof message,
+                         "cannot copy directory `%.200s` to `%.200s`: "
                          "directory tree exceeds maximum depth %zu",
-                         VANTYX_COPY_MAX_DEPTH);
+                         root_from, root_to, VANTYX_COPY_MAX_DEPTH);
                 vantyx_rt_error("R0015", message, line, column);
             }
             if (mkdir(child_target, 0777) != 0) {
                 int error_number = errno;
-                char message[512];
+                char message[768];
                 snprintf(message, sizeof message,
+                         "cannot copy directory `%.200s` to `%.200s`: "
                          "cannot create directory `%.200s`: %.200s",
-                         child_target, vantyx_os_error(error_number));
+                         root_from, root_to, child_target, vantyx_os_error(error_number));
                 free(child_source);
                 free(child_target);
                 (void)closedir(directory);
                 vantyx_rt_error("R0015", message, line, column);
             }
             vantyx_copy_tree(
-                child_source, child_target, depth + 1, entries, line, column);
+                child_source, child_target, root_from, root_to, depth + 1,
+                entries, line, column);
         } else if (S_ISREG(info.st_mode)) {
-            vantyx_copy_file(child_source, child_target, line, column);
+            vantyx_copy_tree_file(
+                child_source, child_target, root_from, root_to, line, column);
         } else {
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
-                     "`%.200s` is not a regular file or directory", child_source);
+                     "cannot copy directory `%.200s` to `%.200s`: "
+                     "`%.200s` is not a regular file or directory",
+                     root_from, root_to, child_source);
             free(child_source);
             free(child_target);
             (void)closedir(directory);
@@ -6058,10 +6124,11 @@ static void vantyx_copy_tree(
         free(child_target);
     }
     if (closedir(directory) != 0) {
-        char message[512];
+        char message[768];
         snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: "
                  "cannot read directory `%.200s`: %.200s",
-                 source, vantyx_os_error(errno));
+                 root_from, root_to, source, vantyx_os_error(errno));
         vantyx_rt_error("R0015", message, line, column);
     }
 }
@@ -6202,7 +6269,7 @@ static vantyx_unit vantyx_copy_dir_all(vantyx_str from, vantyx_str to, int line,
         vantyx_rt_error("R0015", message, line, column);
     }
     size_t entries = 0;
-    vantyx_copy_tree(from, target, 1, &entries, line, column);
+    vantyx_copy_tree(from, target, from, to, 1, &entries, line, column);
     free(target);
     return (vantyx_unit)0;
 }
