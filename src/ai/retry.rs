@@ -12,7 +12,9 @@
 //!
 //! `Retry-After` is honored in its integer-seconds form. HTTP-date values are
 //! ignored rather than guessed, and an oversized delay stops automatic retries
-//! instead of retrying earlier than the server requested.
+//! instead of retrying earlier than the server requested. A retry delay that
+//! cannot fit the remaining wall-clock budget stops the retry loop before any
+//! sleep, so backoff cannot overrun the caller's deadline.
 
 use super::budget::Budget;
 use super::provider::{
@@ -22,7 +24,7 @@ use super::provider::{
 use super::stream::{CancellationToken, StreamEvent};
 use std::cell::Cell;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn stream_cancelled() -> AiError {
     AiError::new(AI_E_CANCELLED, "stream cancelled by caller")
@@ -177,6 +179,29 @@ pub fn retry_after_from_header(value: Option<&str>) -> Option<Duration> {
     Some(Duration::from_secs(seconds.min(MAX_RETRY_AFTER.as_secs())))
 }
 
+/// Waits for a retry delay without crossing the wall-clock deadline.
+///
+/// When the remaining budget is shorter than the delay, no sleep happens and a
+/// budget error is returned. Sleeping would overrun the caller's deadline, and
+/// retrying early would violate the provider's requested delay.
+fn wait_within_budget(budget: &Budget, delay: Duration) -> Result<(), AiError> {
+    if delay.is_zero() {
+        return Ok(());
+    }
+    if let Some(deadline) = budget.deadline() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < delay {
+            return Err(AiError::budget(format!(
+                "retry delay of {} ms does not fit the remaining wall-clock budget of {} ms",
+                delay.as_millis(),
+                remaining.as_millis()
+            )));
+        }
+    }
+    thread::sleep(delay);
+    Ok(())
+}
+
 /// A provider decorator that applies a [`RetryPolicy`] to chat, streaming,
 /// model-list, and embedding calls.
 ///
@@ -216,17 +241,19 @@ impl RetryingProvider {
             match operation(budget) {
                 Ok(value) => return (Ok(value), retries),
                 Err(error) => {
-                    if !self.policy.should_retry(retries.saturating_add(1), &error) {
+                    let next_retry = retries.saturating_add(1);
+                    if !self.policy.should_retry(next_retry, &error) {
                         return (Err(error), retries);
                     }
                     if let Err(budget_error) = budget.check_time() {
                         return (Err(budget_error), retries);
                     }
-                    retries += 1;
-                    let delay = self.policy.delay(retries, &error);
-                    if !delay.is_zero() {
-                        thread::sleep(delay);
+                    if let Err(budget_error) =
+                        wait_within_budget(budget, self.policy.delay(next_retry, &error))
+                    {
+                        return (Err(budget_error), retries);
                     }
+                    retries = next_retry;
                     if let Err(budget_error) = budget.check_time() {
                         return (Err(budget_error), retries);
                     }
@@ -284,7 +311,8 @@ impl Provider for RetryingProvider {
                     return Ok(response);
                 }
                 Err(error) => {
-                    if emitted || !self.policy.should_retry(retries + 1, &error) {
+                    let next_retry = retries + 1;
+                    if emitted || !self.policy.should_retry(next_retry, &error) {
                         self.last_retries.set(retries);
                         return Err(error);
                     }
@@ -292,11 +320,13 @@ impl Provider for RetryingProvider {
                         self.last_retries.set(retries);
                         return Err(budget_error);
                     }
-                    retries += 1;
-                    let delay = self.policy.delay(retries, &error);
-                    if !delay.is_zero() {
-                        thread::sleep(delay);
+                    if let Err(budget_error) =
+                        wait_within_budget(budget, self.policy.delay(next_retry, &error))
+                    {
+                        self.last_retries.set(retries);
+                        return Err(budget_error);
                     }
+                    retries = next_retry;
                     if let Err(budget_error) = budget.check_time() {
                         self.last_retries.set(retries);
                         return Err(budget_error);
@@ -351,9 +381,10 @@ impl Provider for RetryingProvider {
                     return Ok(response);
                 }
                 Err(error) => {
+                    let next_retry = retries + 1;
                     if emitted
                         || cancel.is_cancelled()
-                        || !self.policy.should_retry(retries + 1, &error)
+                        || !self.policy.should_retry(next_retry, &error)
                     {
                         self.last_retries.set(retries);
                         return Err(error);
@@ -362,11 +393,13 @@ impl Provider for RetryingProvider {
                         self.last_retries.set(retries);
                         return Err(budget_error);
                     }
-                    retries += 1;
-                    let delay = self.policy.delay(retries, &error);
-                    if !delay.is_zero() {
-                        thread::sleep(delay);
+                    if let Err(budget_error) =
+                        wait_within_budget(budget, self.policy.delay(next_retry, &error))
+                    {
+                        self.last_retries.set(retries);
+                        return Err(budget_error);
                     }
+                    retries = next_retry;
                     if cancel.is_cancelled() {
                         self.last_retries.set(retries);
                         return Err(stream_cancelled());
@@ -901,5 +934,62 @@ mod tests {
         let error = provider.chat(&request, &mut budget).unwrap_err();
         assert_eq!(error.code, AI_E_BUDGET);
         assert_eq!(provider.last_retry_count(), 0);
+    }
+
+    #[test]
+    fn a_retry_delay_beyond_the_wall_clock_stops_without_sleeping() {
+        let provider = RetryingProvider::new(
+            Box::new(StubProvider::new(
+                vec![Err(retryable()), Ok(ChatResponse::text("stub", "ok"))],
+                Vec::new(),
+                Vec::new(),
+            )),
+            RetryPolicy::new(1).with_delays(Duration::from_secs(60), Duration::from_secs(60)),
+        );
+        let request = ChatRequest::new("stub", vec![Message::user("hi")]);
+        let mut budget = Budget::default().with_wall_time(Duration::from_secs(5));
+        let started = Instant::now();
+        let error = provider.chat(&request, &mut budget).unwrap_err();
+        assert_eq!(error.code, AI_E_BUDGET);
+        assert!(error.message.contains("retry delay"), "{}", error.message);
+        assert_eq!(provider.last_retry_count(), 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_retry_delay_within_the_wall_clock_is_honored() {
+        let provider = RetryingProvider::new(
+            Box::new(StubProvider::new(
+                vec![Err(retryable()), Ok(ChatResponse::text("stub", "ok"))],
+                Vec::new(),
+                Vec::new(),
+            )),
+            RetryPolicy::new(1).with_delays(Duration::from_millis(1), Duration::from_millis(1)),
+        );
+        let request = ChatRequest::new("stub", vec![Message::user("hi")]);
+        let mut budget = Budget::default().with_wall_time(Duration::from_secs(5));
+        let response = provider.chat(&request, &mut budget).unwrap();
+        assert_eq!(response.message.text_content(), "ok");
+        assert_eq!(provider.last_retry_count(), 1);
+    }
+
+    #[test]
+    fn an_event_stream_retry_delay_beyond_the_wall_clock_stops_without_sleeping() {
+        let provider = RetryingProvider::new(
+            Box::new(EventStubProvider::new(vec![
+                EventScript::Fail(retryable(), Vec::new()),
+                EventScript::Ok(Vec::new()),
+            ])),
+            RetryPolicy::new(1).with_delays(Duration::from_secs(60), Duration::from_secs(60)),
+        );
+        let request = ChatRequest::new("stub", vec![Message::user("hi")]);
+        let mut budget = Budget::default().with_wall_time(Duration::from_secs(5));
+        let started = Instant::now();
+        let error = provider
+            .chat_stream_events(&request, &mut budget, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_BUDGET);
+        assert_eq!(provider.last_retry_count(), 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
