@@ -94,7 +94,9 @@ privilege, and honest documentation of residual risk.
   understate `prompt_tokens + completion_tokens`. The agent validates every
   provider batch again before executing any tool, and refuses a `length` or
   `content_filter` response with `AI_E_PROVIDER` instead of returning truncated
-  text or executing tools from an incomplete batch.
+  text or executing tools from an incomplete batch. Structured extraction also
+  refuses those finish reasons before parsing, so a valid-looking JSON prefix
+  cannot hide truncated fields.
 - Agent loops enforce step, tool, token, and wall-clock budgets, observe a
   cancellation flag, stop after a configurable number of identical consecutive
   tool batches with `AI_E_LOOP`, replace a tool result above 256 KiB with an

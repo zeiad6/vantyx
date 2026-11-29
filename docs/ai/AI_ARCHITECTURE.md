@@ -408,7 +408,10 @@ model text
 Implemented in `ai/extract.rs` and exposed as `vantyx ai extract`. Providers
 without `json_schema` or `json_object` are rejected; the OpenAI-compatible
 adapter currently sends `json_object`. Repair messages and invalid text are
-bounded, and every attempt consumes the shared budget. Server-native constrained
+bounded, and every attempt consumes the shared budget. A `length` or
+`content_filter` finish reason is refused before parsing, even when the visible
+prefix is valid JSON and satisfies the schema, because the provider cut the
+response short and later fields may be missing. Server-native constrained
 decoding is preferred when available but is not claimed yet; local validation
 remains mandatory because server support varies and may be disabled.
 
