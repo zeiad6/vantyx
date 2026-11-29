@@ -1578,7 +1578,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-156 — Reclaim fresh aggregate `print` and `type` arguments
 - Priority: P1 (native memory reclamation)
-- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-29; committed as `cfaf48b`; CI pending
 - Description: Native `print` freed each rendered display string but leaked a direct fresh tuple, struct, or enum argument, and `type(...)` evaluated its argument only for side effects and leaked every fresh value. T-156 extends the print cleanup to `ownership::aggregate_owned` and releases a provably fresh list, map, tuple, struct, enum, or string `type` argument after evaluation. `type` still returns a static type name, so only the discarded argument is reclaimed.
 - Acceptance: `print` frees a direct tuple literal, struct constructor, or variant constructor after `vantyx_print_end`; `type` destroys a direct fresh list/map/tuple/struct/enum/string argument after `(void)` evaluation; bindings, fields, indices, calls, match results, and nested payloads are never freed. Output, exit codes, evaluation order, and diagnostics are unchanged.
 - Dependencies: ADR-0056 Stage 2, T-121, T-151, T-153, T-154, T-155.
