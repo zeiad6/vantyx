@@ -543,32 +543,14 @@ impl HttpTransport {
         let (stderr_path, stderr_file) = unique_temp_file()?;
         let seconds = timeout.as_secs().clamp(1, 3600).to_string();
         let connect_seconds = timeout.as_secs().clamp(1, 10).to_string();
-        let mut command = Command::new("curl");
-        command
-            .arg("--silent")
-            .arg("--show-error")
-            .arg("--include")
-            .arg("--proto")
-            .arg("=https")
-            .arg("--proto-redir")
-            .arg("=https")
-            .arg("--max-redirs")
-            .arg("0")
-            .arg("--max-time")
-            .arg(&seconds)
-            .arg("--connect-timeout")
-            .arg(&connect_seconds)
-            .arg("--request")
-            .arg(method)
-            .arg("--header")
-            .arg("Expect:");
+        let mut command = base_curl_command(method, &seconds, &connect_seconds);
+        command.arg("--write-out").arg("\n%{http_code}");
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
         {
             command.arg("--header").arg("Accept: application/json");
         }
-        command.arg("--write-out").arg("\n%{http_code}");
         for (name, value) in headers {
             command.arg("--header").arg(format!("{name}: {value}"));
         }
@@ -679,26 +661,8 @@ impl HttpTransport {
         let (stderr_path, stderr_file) = unique_temp_file()?;
         let seconds = timeout.as_secs().clamp(1, 3600).to_string();
         let connect_seconds = timeout.as_secs().clamp(1, 10).to_string();
-        let mut command = Command::new("curl");
-        command
-            .arg("--silent")
-            .arg("--show-error")
-            .arg("--no-buffer")
-            .arg("--include")
-            .arg("--proto")
-            .arg("=https")
-            .arg("--proto-redir")
-            .arg("=https")
-            .arg("--max-redirs")
-            .arg("0")
-            .arg("--max-time")
-            .arg(&seconds)
-            .arg("--connect-timeout")
-            .arg(&connect_seconds)
-            .arg("--request")
-            .arg(method)
-            .arg("--header")
-            .arg("Expect:");
+        let mut command = base_curl_command(method, &seconds, &connect_seconds);
+        command.arg("--no-buffer");
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
@@ -847,6 +811,35 @@ impl Transport for HttpTransport {
     ) -> Result<(), AiError> {
         self.stream_request(method, url, headers, body, timeout, handlers)
     }
+}
+
+/// Builds the common HTTPS `curl` invocation.
+///
+/// `--disable` is deliberately the first argument. Without it, curl reads a
+/// user or environment `curlrc`, which could inject options such as a proxy,
+/// an output file, or `--insecure` into a request that carries an API key.
+fn base_curl_command(method: &str, seconds: &str, connect_seconds: &str) -> Command {
+    let mut command = Command::new("curl");
+    command
+        .arg("--disable")
+        .arg("--silent")
+        .arg("--show-error")
+        .arg("--include")
+        .arg("--proto")
+        .arg("=https")
+        .arg("--proto-redir")
+        .arg("=https")
+        .arg("--max-redirs")
+        .arg("0")
+        .arg("--max-time")
+        .arg(seconds)
+        .arg("--connect-timeout")
+        .arg(connect_seconds)
+        .arg("--request")
+        .arg(method)
+        .arg("--header")
+        .arg("Expect:");
+    command
 }
 
 fn curl_failure(host: &str, code: Option<i32>, stderr: &str) -> AiError {
@@ -1825,6 +1818,27 @@ mod tests {
             AI_E_RESPONSE_TOO_LARGE
         );
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn curl_invocations_disable_user_configuration() {
+        // `--disable` must be first so a `.curlrc` cannot inject options into a
+        // request that carries an API key.
+        let command = base_curl_command("POST", "10", "5");
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(args.first().map(String::as_str), Some("--disable"));
+        assert!(
+            args.windows(2).any(|pair| pair == ["--proto", "=https"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--proto-redir", "=https"]),
+            "{args:?}"
+        );
     }
 
     #[test]

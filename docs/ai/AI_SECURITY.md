@@ -16,7 +16,11 @@ privilege, and honest documentation of residual risk.
 ## Enforced in the AI-1 foundation
 
 - Remote network access is denied unless `--allow-network` is set; loopback HTTP
-  is local. HTTPS uses the system `curl`, never an implicit download.
+  is local. HTTPS uses the system `curl`, never an implicit download. The
+  `curl` invocation starts with `--disable`, so a user or environment
+  `curlrc` cannot inject a proxy, output file, or `--insecure` into a request
+  that carries an API key; HTTPS is pinned with `--proto =https`,
+  `--proto-redir =https`, and zero redirects.
   Plaintext HTTP is permitted only after every resolved address is confirmed
   loopback: a host string such as `localhost` is not trusted on its own, so a
   poisoned resolver cannot redirect a plaintext request to a remote address.

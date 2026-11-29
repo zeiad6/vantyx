@@ -62,7 +62,7 @@ Rust API while language-level integration remains blocked.
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
 | `ai/openai.rs` | OpenAI-compatible request/response mapping, strict non-streamed tool-call and usage validation | Log secrets or prompts by default, or silently drop malformed calls |
-| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl), per-request timeout clamp, strict shared response framing (Content-Length, chunked trailers, close-delimited), resolved-address loopback enforcement, HTTPS status/header parsing, 1xx and proxy CONNECT skipping in buffered and streamed responses | Follow arbitrary redirects or exceed limits |
+| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via `curl --disable` with HTTPS-only protocols), per-request timeout clamp, strict shared response framing (Content-Length, chunked trailers, close-delimited), resolved-address loopback enforcement, HTTPS status/header parsing, 1xx and proxy CONNECT skipping in buffered and streamed responses | Follow arbitrary redirects or exceed limits |
 | `ai/sse.rs` | Incremental server-sent-events parser with per-event and per-line size limits | Buffer without bound |
 | `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
