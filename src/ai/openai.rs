@@ -432,8 +432,17 @@ impl Provider for OpenAiProvider {
             .and_then(Json::as_u64);
         check_reported_usage(reported_prompt, reported_completion, reported_total)?;
         let prompt_tokens = reported_prompt.unwrap_or(prompt_estimate);
-        let completion_tokens =
-            reported_completion.unwrap_or_else(|| estimate_tokens(&text) as u64);
+        let completion_tokens = reported_completion.unwrap_or_else(|| {
+            // A tool call's arguments are output tokens too. The streaming
+            // path already counts them; the buffered fallback must match so a
+            // provider that omits usage cannot understate the budget.
+            let argument_tokens: usize = tool_calls
+                .iter()
+                .map(|call| estimate_tokens(&call.arguments))
+                .sum();
+            u64::try_from(estimate_tokens(&text).saturating_add(argument_tokens))
+                .unwrap_or(u64::MAX)
+        });
         let total_tokens =
             reported_total.unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
         budget.record_tokens(total_tokens)?;
@@ -1819,6 +1828,21 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, AI_E_CANCELLED);
         assert_eq!(events, vec![StreamEvent::TextDelta("first".into())]);
+    }
+
+    #[test]
+    fn chat_estimates_tool_argument_tokens_when_usage_is_omitted() {
+        let body = r#"{"model":"m","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"word_count","arguments":"{\"text\":\"one two three\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+        let provider = make_provider(200, body.to_string());
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("count")]);
+        let response = provider.chat(&request, &mut budget).unwrap();
+        assert!(response.usage.completion_tokens > 0);
+        assert_eq!(
+            response.usage.completion_tokens,
+            estimate_tokens(r#"{"text":"one two three"}"#) as u64
+        );
+        assert_eq!(budget.used_tokens(), response.usage.total_tokens);
     }
 
     #[test]

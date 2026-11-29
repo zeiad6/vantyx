@@ -454,6 +454,9 @@ validated ChatRequest
   arguments per call, 256 KiB total, and 4096 delta frames per response. The
   assembler rejects instead of truncating, and error messages never echo
   argument content.
+- When a provider omits usage, both buffered and streamed paths estimate
+  completion tokens from the response text plus any tool-call arguments, so a
+  tool-call response cannot understate the budget.
 - Retries stop before the first event of either kind, so a tool call is never
   emitted or executed twice (see the retry section below).
 - Error frames pass through secret redaction. Non-2xx bodies are bounded to
