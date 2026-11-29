@@ -348,9 +348,11 @@ impl ToolRegistry {
         })?;
         schema::validate(&spec.parameters, arguments)
             .map_err(|error| ToolError::new(AI_E_SCHEMA, error.to_string()))?;
-        let result = registered.tool.call(arguments, context)?;
+        // Count the invocation even when the tool fails: `max_calls` bounds
+        // attempts, so a repeatedly failing tool cannot bypass its policy.
+        let result = self.tools[index].tool.call(arguments, context);
         self.tools[index].calls += 1;
-        Ok(result)
+        result
     }
 
     pub fn calls(&self, name: &str) -> u32 {
@@ -546,6 +548,52 @@ mod tests {
         }
     }
 
+    struct FailingTool;
+
+    impl Tool for FailingTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "failing".into(),
+                description: "A tool that always reports an I/O failure.".into(),
+                parameters: text_schema(),
+            }
+        }
+
+        fn required_capabilities(&self) -> Vec<Capability> {
+            Vec::new()
+        }
+
+        fn call(&self, _arguments: &Json, _context: &ToolContext<'_>) -> Result<Json, ToolError> {
+            Err(ToolError::new("AI_E_IO", "simulated failure"))
+        }
+    }
+
+    #[test]
+    fn failed_tool_calls_consume_the_policy_limit() {
+        let mut registry = ToolRegistry::new();
+        assert!(
+            registry
+                .register(Box::new(FailingTool), ToolPolicy::auto(1))
+                .is_some()
+        );
+        let capabilities = CapabilitySet::new();
+        let approved = [];
+        let ctx = context(&capabilities, &approved);
+        let arguments = parse(r#"{"text":"x"}"#).unwrap();
+
+        let first = registry.call("failing", &arguments, &ctx).unwrap_err();
+        assert_eq!(first.message, "simulated failure");
+        assert_eq!(registry.calls("failing"), 1);
+
+        let second = registry.call("failing", &arguments, &ctx).unwrap_err();
+        assert!(
+            second.message.contains("call limit"),
+            "second call must be rejected by the policy, got {}",
+            second.message
+        );
+        assert_eq!(registry.calls("failing"), 1);
+    }
+
     #[test]
     fn rejects_invalid_tool_schemas_before_running() {
         let mut registry = ToolRegistry::new();
@@ -654,7 +702,7 @@ mod tests {
         registry
             .register(
                 Box::new(ReadTextFileTool::new(&root, 16)),
-                ToolPolicy::auto(3),
+                ToolPolicy::auto(4),
             )
             .unwrap();
         let mut capabilities = CapabilitySet::new();
