@@ -1378,3 +1378,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: The harness fails if any verification step fails or if formatting is not idempotent; the recorded run completed those checks.
 - Verification: 2026-11-28 — `python3 benchmarks/tooling.py --reps 7 --lines 5000` on Linux x86_64: `startup` median 7.357 ms, `fmt` 57.162 ms, `fmt --check` 69.235 ms, `check` 57.181 ms, `lint` 76.262 ms; source 164,971 bytes, 5,000 lines; large standard deviations are recorded rather than smoothed. Raw results in `benchmarks/results/2026-11-28-tooling.{json,md}`.
 - Scope limits: One Linux machine and one run; process startup is included, output goes to the null device, and the numbers are not a cross-platform or stable-throughput claim. The generator measures a warning-free chain of bindings rather than diagnostic rendering.
+
+### T-136 — Cross-agent integration review
+- Priority: P1 (integration coordination)
+- Status: VERIFIED locally on 2026-11-29; merge blocked; commit pending; CI not applicable
+- Description: The core and AI branches advanced after the tooling branch was created, and the shared integration surface was not recorded.
+- Acceptance: Inspect each branch's history and diffs, identify ownership crossings, trial-merge without changing any agent branch, record API and documentation conflicts, and state whether a merge is safe.
+- Dependencies: T-128–T-135.
+- Implementation: `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md` records both branch heads, trial-merge results, the two core/tooling conflicts, the core builtin and tuple-syntax surface, and the checklist. No branch was merged.
+- Tests: Trial merges ran in a detached temporary worktree and were aborted. AI merged cleanly at the file level; core conflicted in `src/lint.rs` and `docs/language_specification.md`. The combined tree was not built because the conflicts must be resolved first.
+- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 960-test evidence is unchanged.
+- Scope limits: This is a merge-readiness review, not a merge. No combined-tree test, sanitizer, fuzz, benchmark, macOS, or Windows run exists yet. The core branch crosses `src/lint.rs`, which is Agent 03-owned, so its lint changes need an explicit resolution rather than a blind merge.
