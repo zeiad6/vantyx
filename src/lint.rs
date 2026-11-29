@@ -11,6 +11,11 @@
 //! - `L0003`: a statement follows `return`, `break`, or `continue` in the same
 //!   block.
 //! - `L0004`: a function parameter is never read.
+//! - `L0005`: an entry-file function is never called.
+//! - `L0006`: an `if`/`elif` condition is a boolean literal, or a `while`
+//!   condition is the literal `false`.
+//! - `L0007`: a `for` loop variable is never read.
+//! - `L0008`: a `match` payload binding is never read.
 
 use crate::ast::{
     Block, Expr, ExprKind, FnDecl, Item, LetPattern, MatchArm, MatchArmBody, Pattern, PatternArg,
@@ -18,7 +23,7 @@ use crate::ast::{
 };
 use crate::diagnostic::{Diagnostic, Diagnostics};
 use crate::span::Span;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Runs every lint pass over a checked program.
 pub fn lint(program: &Program) -> Diagnostics {
@@ -34,6 +39,14 @@ pub fn lint(program: &Program) -> Diagnostics {
     linter.diagnostics
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+    Local,
+    Parameter,
+    Loop,
+    Match,
+}
+
 struct Binding {
     name: String,
     span: Span,
@@ -41,7 +54,7 @@ struct Binding {
     read: bool,
     written: bool,
     tracked: bool,
-    parameter: bool,
+    kind: BindingKind,
 }
 
 #[derive(Default)]
@@ -54,6 +67,7 @@ struct Linter {
     bindings: Vec<Binding>,
     scopes: Vec<Scope>,
     diagnostics: Diagnostics,
+    called_functions: HashSet<String>,
 }
 
 impl Linter {
@@ -62,6 +76,7 @@ impl Linter {
             bindings: Vec::new(),
             scopes: Vec::new(),
             diagnostics: Diagnostics::new(),
+            called_functions: HashSet::new(),
         }
     }
 
@@ -77,7 +92,7 @@ impl Linter {
                         name,
                         name_span,
                         ..
-                    } => self.declare(name, *name_span, *mutable, true, false),
+                    } => self.declare(name, *name_span, *mutable, true, BindingKind::Local),
                     StmtKind::LetPattern {
                         mutable, pattern, ..
                     } => self.declare_let_pattern(pattern, *mutable),
@@ -85,9 +100,18 @@ impl Linter {
                 }
             }
         }
+        let mut entry_functions: Vec<(String, Span)> = Vec::new();
         for item in &program.items {
             match item {
-                Item::Fn(function) => self.function(function),
+                Item::Fn(function) => {
+                    // Only entry-file functions are reported. A function in an
+                    // imported module may be called by its own module even when
+                    // the flattened program has no visible call.
+                    if function.span.file == 0 && function.name != "main" {
+                        entry_functions.push((function.name.clone(), function.name_span));
+                    }
+                    self.function(function);
+                }
                 Item::Stmt(stmt) => {
                     if let StmtKind::Let { init, .. } | StmtKind::LetPattern { init, .. } =
                         &stmt.kind
@@ -102,6 +126,18 @@ impl Linter {
                 Item::Struct(_) | Item::Enum(_) | Item::Import(_) => {}
             }
         }
+        for (name, span) in entry_functions {
+            if !self.called_functions.contains(&name) {
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        "L0005",
+                        format!("function `{name}` is never called"),
+                        span,
+                    )
+                    .with_help("remove it or call it"),
+                );
+            }
+        }
         self.pop_scope();
     }
 
@@ -109,7 +145,7 @@ impl Linter {
         self.scopes.push(Scope::default());
     }
 
-    fn declare(&mut self, name: &str, span: Span, mutable: bool, tracked: bool, parameter: bool) {
+    fn declare(&mut self, name: &str, span: Span, mutable: bool, tracked: bool, kind: BindingKind) {
         if name == "_" {
             return;
         }
@@ -131,7 +167,7 @@ impl Linter {
             read: false,
             written: false,
             tracked,
-            parameter,
+            kind,
         });
         scope.names.insert(name.to_string(), index);
         scope.declared.push(index);
@@ -165,25 +201,40 @@ impl Linter {
             if !binding.tracked {
                 continue;
             }
-            let (name, span, mutable, read, written, parameter) = (
+            let (name, span, mutable, read, written, kind) = (
                 binding.name.clone(),
                 binding.span,
                 binding.mutable,
                 binding.read,
                 binding.written,
-                binding.parameter,
+                binding.kind,
             );
             if !read {
-                if parameter {
-                    self.diagnostics.push(
+                match kind {
+                    BindingKind::Parameter => self.diagnostics.push(
                         Diagnostic::warning("L0004", format!("unused parameter `{name}`"), span)
                             .with_help("remove it or prefix the name with `_`"),
-                    );
-                } else {
-                    self.diagnostics.push(
+                    ),
+                    BindingKind::Loop => self.diagnostics.push(
+                        Diagnostic::warning(
+                            "L0007",
+                            format!("unused loop variable `{name}`"),
+                            span,
+                        )
+                        .with_help("replace it with `_` or use it in the loop body"),
+                    ),
+                    BindingKind::Match => self.diagnostics.push(
+                        Diagnostic::warning(
+                            "L0008",
+                            format!("unused match binding `{name}`"),
+                            span,
+                        )
+                        .with_help("replace it with `_` or use it in the arm"),
+                    ),
+                    BindingKind::Local => self.diagnostics.push(
                         Diagnostic::warning("L0001", format!("unused binding `{name}`"), span)
                             .with_help("remove it or prefix the name with `_`"),
-                    );
+                    ),
                 }
             } else if mutable && !written {
                 self.diagnostics.push(
@@ -204,7 +255,13 @@ impl Linter {
             // Parameters are reported as `L0004` when unused, distinct from
             // unused locals so callers can tell an interface gap from a dead
             // binding. A leading underscore still marks intent.
-            self.declare(&parameter.name, parameter.name_span, false, true, true);
+            self.declare(
+                &parameter.name,
+                parameter.name_span,
+                false,
+                true,
+                BindingKind::Parameter,
+            );
         }
         self.block(&function.body);
         self.pop_scope();
@@ -240,7 +297,7 @@ impl Linter {
             } => {
                 // The initializer is evaluated before the binding enters scope.
                 self.expr(init);
-                self.declare(name, *name_span, *mutable, true, false);
+                self.declare(name, *name_span, *mutable, true, BindingKind::Local);
             }
             StmtKind::LetPattern {
                 mutable,
@@ -263,9 +320,11 @@ impl Linter {
                 else_block,
             } => {
                 self.expr(cond);
+                self.check_if_condition(cond);
                 self.block(then_block);
                 for (condition, block) in elifs {
                     self.expr(condition);
+                    self.check_if_condition(condition);
                     self.block(block);
                 }
                 if let Some(block) = else_block {
@@ -274,6 +333,16 @@ impl Linter {
             }
             StmtKind::While { cond, body } => {
                 self.expr(cond);
+                if matches!(cond.kind, ExprKind::Bool(false)) {
+                    self.diagnostics.push(
+                        Diagnostic::warning(
+                            "L0006",
+                            "`while` condition is always false; the body never runs",
+                            cond.span,
+                        )
+                        .with_help("remove the loop or fix the condition"),
+                    );
+                }
                 self.block(body);
             }
             StmtKind::For {
@@ -284,8 +353,7 @@ impl Linter {
             } => {
                 self.expr(iter);
                 self.push_scope();
-                // Loop variables are intentionally not reported in this pass.
-                self.declare(name, *name_span, false, false, false);
+                self.declare(name, *name_span, false, true, BindingKind::Loop);
                 self.block(body);
                 self.pop_scope();
             }
@@ -302,6 +370,22 @@ impl Linter {
             }
             StmtKind::Break | StmtKind::Continue => {}
         }
+    }
+
+    fn check_if_condition(&mut self, cond: &Expr) {
+        let value = match cond.kind {
+            ExprKind::Bool(value) => value,
+            _ => return,
+        };
+        let label = if value { "true" } else { "false" };
+        self.diagnostics.push(
+            Diagnostic::warning(
+                "L0006",
+                format!("`if` condition is always {label}"),
+                cond.span,
+            )
+            .with_help("remove the branch or use a real condition"),
+        );
     }
 
     fn assign_target(&mut self, target: &Expr, compound: bool) {
@@ -352,6 +436,9 @@ impl Linter {
                 self.expr(rhs);
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Var(name) = &callee.kind {
+                    self.called_functions.insert(name.clone());
+                }
                 self.expr(callee);
                 for argument in args {
                     self.expr(&argument.value);
@@ -408,7 +495,7 @@ impl Linter {
     fn declare_let_pattern(&mut self, pattern: &LetPattern, mutable: bool) {
         match pattern {
             LetPattern::Name { name, name_span } => {
-                self.declare(name, *name_span, mutable, true, false);
+                self.declare(name, *name_span, mutable, true, BindingKind::Local);
             }
             LetPattern::Wildcard { .. } => {}
             LetPattern::Tuple { elements, .. } => {
@@ -422,9 +509,7 @@ impl Linter {
     fn pattern_arg(&mut self, argument: &PatternArg) {
         match argument {
             PatternArg::Bind { name, name_span } => {
-                // Unused match bindings are intentionally not reported in this
-                // first lint pass; they still participate in name resolution.
-                self.declare(name, *name_span, false, false, false);
+                self.declare(name, *name_span, false, true, BindingKind::Match);
             }
             PatternArg::Wildcard { .. } => {}
             PatternArg::Nested { pattern, .. } => self.pattern(pattern),
@@ -574,7 +659,7 @@ mod tests {
     fn shadowed_inner_binding_is_reported_but_outer_is_used() {
         assert_eq!(
             lint_codes(
-                "fn main():\n    let value = 1\n    print(value)\n    if true:\n        let value = 2\n"
+                "fn main():\n    let value = 1\n    print(value)\n    if value > 0:\n        let value = 2\n"
             ),
             vec!["L0001"]
         );
@@ -583,7 +668,7 @@ mod tests {
     #[test]
     fn initializer_reads_the_outer_binding() {
         assert!(lint_codes(
-            "fn main():\n    let value = 1\n    if true:\n        let value = value + 1\n        print(value)\n"
+            "fn main():\n    let value = 1\n    if value > 0:\n        let value = value + 1\n        print(value)\n"
         )
         .is_empty());
     }
@@ -701,9 +786,19 @@ mod tests {
     }
 
     #[test]
-    fn match_bindings_are_not_reported() {
+    fn unused_match_binding_is_reported() {
+        assert_eq!(
+            lint_codes(
+                "enum Item:\n    Value(n: Int)\n    Empty\n\nfn main():\n    let item = Value(1)\n    let text = match item:\n        Value(n): \"value\"\n        Empty(): \"empty\"\n    print(text)\n"
+            ),
+            vec!["L0008"]
+        );
+    }
+
+    #[test]
+    fn used_match_binding_is_clean() {
         assert!(lint_codes(
-            "enum Item:\n    Value(n: Int)\n    Empty\n\nfn main():\n    let item = Value(1)\n    let text = match item:\n        Value(n): \"value\"\n        Empty(): \"empty\"\n    print(text)\n"
+            "enum Item:\n    Value(n: Int)\n    Empty\n\nfn main():\n    let item = Value(1)\n    let text = match item:\n        Value(n): \"value {n}\"\n        Empty(): \"empty\"\n    print(text)\n"
         )
         .is_empty());
     }
@@ -797,9 +892,74 @@ mod tests {
     }
 
     #[test]
-    fn loop_variables_are_not_reported() {
+    fn unused_loop_variable_is_reported() {
+        assert_eq!(
+            lint_codes("fn main():\n    for i in range(3):\n        print(\"x\")\n"),
+            vec!["L0007"]
+        );
+    }
+
+    #[test]
+    fn used_loop_variable_is_clean() {
+        assert!(lint_codes("fn main():\n    for i in range(3):\n        print(i)\n").is_empty());
+    }
+
+    #[test]
+    fn wildcard_loop_variable_is_ignored() {
         assert!(
-            lint_codes("fn main():\n    for i in range(3):\n        print(\"x\")\n").is_empty()
+            lint_codes("fn main():\n    for _ in range(3):\n        print(\"x\")\n").is_empty()
+        );
+    }
+
+    #[test]
+    fn unused_function_is_reported() {
+        assert_eq!(
+            lint_codes("fn helper() -> Int:\n    return 1\n\nfn main():\n    print(\"ok\")\n"),
+            vec!["L0005"]
+        );
+    }
+
+    #[test]
+    fn called_function_is_clean() {
+        assert!(
+            lint_codes("fn helper() -> Int:\n    return 1\n\nfn main():\n    print(helper())\n")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn recursive_function_is_clean() {
+        assert!(lint_codes(
+            "fn countdown(n: Int) -> Int:\n    if n <= 0:\n        return 0\n    return countdown(n - 1)\n\nfn main():\n    print(countdown(3))\n"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn constant_if_condition_is_reported() {
+        assert_eq!(
+            lint_codes("fn main():\n    if true:\n        print(1)\n"),
+            vec!["L0006"]
+        );
+        assert_eq!(
+            lint_codes("fn main():\n    if false:\n        print(1)\n"),
+            vec!["L0006"]
+        );
+    }
+
+    #[test]
+    fn while_true_is_not_reported() {
+        assert!(lint_codes(
+            "fn main():\n    var i = 0\n    while true:\n        i += 1\n        if i == 3:\n            break\n    print(i)\n"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn while_false_is_reported() {
+        assert_eq!(
+            lint_codes("fn main():\n    while false:\n        print(1)\n    print(2)\n"),
+            vec!["L0006"]
         );
     }
 
