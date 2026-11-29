@@ -1348,7 +1348,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-133 — Independent security audit (2026-11-28)
 - Priority: P1 (security)
-- Status: VERIFIED locally on 2026-11-28; report committed in `28f11e7`; CI not applicable
+- Status: VERIFIED locally on 2026-11-28; report committed in `28f11e7`; A-018 follow-up `f56a0ca`; CI not applicable
 - Description: The prior audit predated the formatter, project scaffolding, and build-output guard. A fresh review was needed for file replacement, symlink handling, project manifests, REPL history, module loading, recursive copy, and the AI HTTPS transport.
 - Acceptance: Record severity, concrete reproduction, affected source, impact, suggested mitigation, and existing-test status for each finding. Do not claim sandboxing, memory safety, or production readiness. Report core/AI defects without patching outside ownership.
 - Dependencies: `docs/security-audit-2026-11-22.md`, T-124, T-128, T-131, T-132.
@@ -1359,7 +1359,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-134 — CI formatter gate, sanitized fuzz, and cross-platform tooling matrix
 - Priority: P2 (continuous integration)
-- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; commit `3c0422e`; CI execution pending
+- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; commits `3c0422e` and `f56a0ca`; CI execution pending
 - Description: CI did not check example formatting, and there was no build/tooling job on macOS or Windows even though the project claims cross-platform source compatibility.
 - Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library and tooling CLI tests. No platform is marked verified without an observed run.
 - Dependencies: T-128, T-110, T-119.
