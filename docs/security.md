@@ -33,9 +33,10 @@ Known limits:
 The full audit record is in
 [security-audit-2026-11-22.md](security-audit-2026-11-22.md) and
 [security-audit-2026-11-28.md](security-audit-2026-11-28.md). The 2026-11-28
-audit records the fixed `build -o` symlink issue and open core/AI findings:
-Windows destructive-root classification, recursive-copy symlink races, and
-HTTPS headers in `curl` argv. It does not claim that Vantyx is sandboxed.
+audit records the fixed `build -o` symlink issue, the pinned `actions/checkout`
+commit SHA, and open core/AI findings: Windows destructive-root classification,
+recursive-copy symlink races, and HTTPS headers in `curl` argv. It does not
+claim that Vantyx is sandboxed.
 
 ## REPL history
 

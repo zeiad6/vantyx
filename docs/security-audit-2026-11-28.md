@@ -19,7 +19,7 @@ modify source files or the compiler environment is outside the threat model.
 | A-015 | Medium | `copy_dir_all` checks a source entry's type and then opens it, and `copy_file` opens the destination with truncation; a local attacker with write access to the copied tree can race a symlink and read or overwrite another file | Open, core-owned (`src/copy_tree.rs`); report only |
 | A-016 | Medium | HTTPS request headers, including `Authorization: Bearer …`, are passed to `curl` in its argv and are visible to other local users through the process list | Open, AI-owned (`src/ai/http.rs`); report only |
 | A-017 | Low | `fmt --write` is atomic on Unix but falls back to a direct write on other platforms; a failed write can leave a partial file | Accepted, documented |
-| A-018 | Low | CI uses version tags for `actions/checkout` rather than immutable commit SHAs | Open, tooling-owned; needs the upstream SHAs |
+| A-018 | Low | CI uses version tags for `actions/checkout` rather than immutable commit SHAs | Fixed in `.github/workflows/ci.yml`; pinned to commit SHA `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7) |
 | A-019 | Low | `VANTYX_HISTORY` is appended and truncated through a symbolic link, and its permissions are forced to 0600 | Accepted, documented; the path is user-controlled |
 | A-020 | Info | Module loading canonicalizes before reading; a file swap between the check and the read is a race, but the result is only parsed source | Accepted |
 | A-021 | Info | `curl` honors proxy environment variables, and `VANTYX_CC` names a trusted compiler | Documented trust boundary |
@@ -140,14 +140,15 @@ temporary is removed afterward. The formatter refuses symlinks and
 non-regular files first. This is a documented platform limitation; a future
 change can use `ReplaceFileW` or a rename with a retry.
 
-## A-018 — CI action pinning (Low, open)
+## A-018 — CI action pinning (Low, fixed)
 
-`.github/workflows/ci.yml` uses `actions/checkout@v7`, a mutable major-version
+`.github/workflows/ci.yml` used `actions/checkout@v7`, a mutable major-version
 tag. A compromised or retargeted tag would run third-party code with the
 workflow token. The workflow already declares `permissions: contents: read`.
-**Mitigation:** pin the action to a full commit SHA and let Dependabot update
-it. The SHA is not available offline, so this audit records the gap rather
-than guessing one.
+**Fixed 2026-11-29:** all three checkout steps are pinned to the full commit
+SHA `3d3c42e5aac5ba805825da76410c181273ba90b1` (tag `v7`, resolved with
+`git ls-remote`). The version is kept as a comment for review. A future update
+should change the SHA and comment together.
 
 ## A-019 — REPL history follows links (Low, accepted)
 
@@ -196,7 +197,7 @@ contain secrets; `VANTYX_HISTORY=off` disables it.
 2. **A-015** — symlink-race-safe copy open/create (core owner).
 3. **A-016** — keep HTTPS headers out of `curl` argv (AI owner).
 4. **A-013 residual** — compile to a temporary output and rename (tooling).
-5. **A-018** — pin CI actions to commit SHAs (tooling/release).
+5. **A-018** — fixed: CI actions are pinned to a commit SHA (tooling/release).
 6. **A-017/A-019** — document or harden non-Unix replacement and history
    links.
 
