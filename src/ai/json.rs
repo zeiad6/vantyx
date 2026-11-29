@@ -271,6 +271,19 @@ impl Json {
         write_json(self, &mut output);
         output
     }
+
+    /// Serializes compactly and returns `None` when the result would exceed
+    /// `limit` bytes. The output is all-or-nothing: a partial serialization is
+    /// never returned. This lets callers enforce a size cap without first
+    /// materializing an arbitrarily large string.
+    pub fn to_compact_string_with_limit(&self, limit: usize) -> Option<String> {
+        let mut output = String::new();
+        if write_json_limited(self, &mut output, limit) {
+            Some(output)
+        } else {
+            None
+        }
+    }
 }
 
 impl fmt::Display for Json {
@@ -662,6 +675,96 @@ fn write_json(value: &Json, output: &mut String) {
     }
 }
 
+fn write_json_limited(value: &Json, output: &mut String, limit: usize) -> bool {
+    match value {
+        Json::Null => push_limited(output, "null", limit),
+        Json::Bool(true) => push_limited(output, "true", limit),
+        Json::Bool(false) => push_limited(output, "false", limit),
+        Json::Number(number) => push_limited(output, &number.to_string(), limit),
+        Json::String(text) => write_string_limited(text, output, limit),
+        Json::Array(values) => {
+            if !push_limited(output, "[", limit) {
+                return false;
+            }
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 && !push_limited(output, ",", limit) {
+                    return false;
+                }
+                if !write_json_limited(value, output, limit) {
+                    return false;
+                }
+            }
+            push_limited(output, "]", limit)
+        }
+        Json::Object(entries) => {
+            if !push_limited(output, "{", limit) {
+                return false;
+            }
+            for (index, (key, value)) in entries.iter().enumerate() {
+                if index > 0 && !push_limited(output, ",", limit) {
+                    return false;
+                }
+                if !write_string_limited(key, output, limit) {
+                    return false;
+                }
+                if !push_limited(output, ":", limit) {
+                    return false;
+                }
+                if !write_json_limited(value, output, limit) {
+                    return false;
+                }
+            }
+            push_limited(output, "}", limit)
+        }
+    }
+}
+
+fn write_string_limited(text: &str, output: &mut String, limit: usize) -> bool {
+    if !push_limited(output, "\"", limit) {
+        return false;
+    }
+    for character in text.chars() {
+        let escape = match character {
+            '"' => Some("\\\""),
+            '\\' => Some("\\\\"),
+            '\n' => Some("\\n"),
+            '\r' => Some("\\r"),
+            '\t' => Some("\\t"),
+            '\u{08}' => Some("\\b"),
+            '\u{0c}' => Some("\\f"),
+            character if character <= '\u{1f}' => None,
+            character => {
+                let mut buffer = [0u8; 4];
+                let encoded = character.encode_utf8(&mut buffer);
+                if !push_limited(output, encoded, limit) {
+                    return false;
+                }
+                continue;
+            }
+        };
+        if let Some(escape) = escape {
+            if !push_limited(output, escape, limit) {
+                return false;
+            }
+        } else {
+            // Control characters encode as exactly six ASCII bytes.
+            if output.len().saturating_add(6) > limit {
+                return false;
+            }
+            output.push_str(&format!("\\u{:04x}", character as u32));
+        }
+    }
+    push_limited(output, "\"", limit)
+}
+
+fn push_limited(output: &mut String, piece: &str, limit: usize) -> bool {
+    if output.len().saturating_add(piece.len()) > limit {
+        return false;
+    }
+    output.push_str(piece);
+    true
+}
+
 fn write_string(text: &str, output: &mut String) {
     output.push('"');
     for character in text.chars() {
@@ -756,5 +859,33 @@ mod tests {
     fn serializes_objects_in_insertion_order() {
         let value = Json::object([("z", Json::from(1_i64)), ("a", Json::from("two"))]);
         assert_eq!(value.to_compact_string(), r#"{"z":1,"a":"two"}"#);
+    }
+
+    #[test]
+    fn limited_serialization_accepts_the_exact_limit_and_rejects_one_byte_less() {
+        let value = Json::object([("z", Json::from(1_i64)), ("a", Json::from("two"))]);
+        let encoded = value.to_compact_string();
+        assert_eq!(
+            value.to_compact_string_with_limit(encoded.len()),
+            Some(encoded.clone())
+        );
+        assert_eq!(value.to_compact_string_with_limit(encoded.len() - 1), None);
+    }
+
+    #[test]
+    fn limited_serialization_counts_escaped_bytes() {
+        let value = Json::from("\u{1f}😀\"\\");
+        let encoded = value.to_compact_string();
+        assert_eq!(
+            value.to_compact_string_with_limit(encoded.len()),
+            Some(encoded.clone())
+        );
+        assert_eq!(value.to_compact_string_with_limit(encoded.len() - 1), None);
+    }
+
+    #[test]
+    fn limited_serialization_never_returns_a_partial_document() {
+        let value = Json::Array(vec![Json::from("x".repeat(100))]);
+        assert_eq!(value.to_compact_string_with_limit(4), None);
     }
 }

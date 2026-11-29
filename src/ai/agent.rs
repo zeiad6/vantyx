@@ -313,6 +313,17 @@ impl AgentState {
                 "a checkpoint must contain at least one completed step",
             ));
         }
+        if self.usage.total_tokens
+            < self
+                .usage
+                .prompt_tokens
+                .saturating_add(self.usage.completion_tokens)
+        {
+            return Err(state_error(format!(
+                "usage total_tokens {} is less than prompt_tokens {} plus completion_tokens {}",
+                self.usage.total_tokens, self.usage.prompt_tokens, self.usage.completion_tokens
+            )));
+        }
         if self.trace.is_empty() || self.trace.len() > MAX_STATE_TRACE_EVENTS {
             return Err(state_error(format!(
                 "expected 1..={MAX_STATE_TRACE_EVENTS} trace events, found {}",
@@ -1145,19 +1156,15 @@ impl Agent {
                 };
                 let result = self.tools.call(&call.name, &arguments, &context);
                 let (outcome, text) = match result {
-                    Ok(value) => {
-                        let text = value.to_compact_string();
-                        if text.len() > MAX_TOOL_RESULT_BYTES {
-                            (
-                                AgentTraceOutcome::error(AI_E_RESPONSE_TOO_LARGE),
-                                format!(
-                                    "error: tool result exceeds the {MAX_TOOL_RESULT_BYTES} byte limit"
-                                ),
-                            )
-                        } else {
-                            (AgentTraceOutcome::Ok, text)
-                        }
-                    }
+                    Ok(value) => match value.to_compact_string_with_limit(MAX_TOOL_RESULT_BYTES) {
+                        Some(text) => (AgentTraceOutcome::Ok, text),
+                        None => (
+                            AgentTraceOutcome::error(AI_E_RESPONSE_TOO_LARGE),
+                            format!(
+                                "error: tool result exceeds the {MAX_TOOL_RESULT_BYTES} byte limit"
+                            ),
+                        ),
+                    },
                     Err(error) => (
                         AgentTraceOutcome::error(&error.code),
                         format!("error: {error}"),
@@ -2314,6 +2321,13 @@ mod tests {
             },
         });
         assert!(stopped_trace.validate().is_err());
+
+        let mut inconsistent_usage = state.clone();
+        inconsistent_usage.usage.total_tokens =
+            inconsistent_usage.usage.prompt_tokens + inconsistent_usage.usage.completion_tokens - 1;
+        let error = inconsistent_usage.validate().unwrap_err();
+        assert_eq!(error.code, AI_E_INVALID_REQUEST);
+        assert!(error.message.contains("total_tokens"));
 
         let mut wrong_version = state.to_json();
         if let Json::Object(entries) = &mut wrong_version {
