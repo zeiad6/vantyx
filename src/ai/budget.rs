@@ -154,8 +154,15 @@ impl Budget {
         self.started.elapsed()
     }
 
+    /// The wall-clock deadline, or `None` when no limit is set.
+    ///
+    /// A duration that would overflow `Instant` is treated as no practical
+    /// deadline instead of panicking. Such a limit cannot be reached in a
+    /// process lifetime, and the step, tool-call, and token budgets still
+    /// apply.
     pub fn deadline(&self) -> Option<Instant> {
-        self.max_wall_time.map(|duration| self.started + duration)
+        self.max_wall_time
+            .and_then(|duration| self.started.checked_add(duration))
     }
 
     pub fn max_steps(&self) -> u32 {
@@ -212,6 +219,16 @@ mod tests {
     fn enforces_wall_time() {
         let budget = Budget::new(None, 1, 1, Some(Duration::ZERO));
         assert_eq!(budget.check_time().unwrap_err().code, AI_E_BUDGET);
+    }
+
+    #[test]
+    fn an_unrepresentable_wall_clock_does_not_panic() {
+        // `Instant + Duration::MAX` panics. A limit this large is effectively
+        // unbounded, so the budget reports no deadline and keeps the other
+        // limits in force.
+        let budget = Budget::new(None, 1, 1, Some(Duration::MAX));
+        assert!(budget.deadline().is_none());
+        assert!(budget.check_time().is_ok());
     }
 
     #[test]
