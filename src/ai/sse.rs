@@ -1,8 +1,9 @@
 //! Incremental server-sent-events parser with a hard event-size limit.
 //!
 //! The parser follows the event-stream format: `event`, `id`, `retry`, and
-//! multi-line `data` fields, comments, CRLF or LF line endings, and blank-line
-//! dispatch. It does not perform HTTP; the transport feeds it bytes.
+//! multi-line `data` fields, comments, CR, LF, or CRLF line endings, an
+//! optional leading UTF-8 BOM, and blank-line dispatch. It does not perform
+//! HTTP; the transport feeds it bytes.
 
 use std::fmt;
 
@@ -47,6 +48,8 @@ pub struct SseParser {
     retry: Option<u64>,
     data: Vec<String>,
     data_bytes: usize,
+    at_start: bool,
+    skip_lf: bool,
 }
 
 impl Default for SseParser {
@@ -66,6 +69,8 @@ impl SseParser {
             retry: None,
             data: Vec::new(),
             data_bytes: 0,
+            at_start: true,
+            skip_lf: false,
         }
     }
 
@@ -77,13 +82,16 @@ impl SseParser {
     /// valid even when their combined size exceeds the limit.
     pub fn push(&mut self, chunk: &str) -> Result<Vec<SseEvent>, SseError> {
         self.buffer.push_str(chunk);
-        let mut events = Vec::new();
-        while let Some(newline) = self.buffer.find('\n') {
-            let mut line = self.buffer[..newline].to_string();
-            self.buffer.drain(..=newline);
-            if line.ends_with('\r') {
-                line.pop();
+        if self.at_start && !self.buffer.is_empty() {
+            // The event-stream format allows one UTF-8 BOM before the first
+            // field. Treat it as transport metadata, not part of `data`.
+            if self.buffer.starts_with('\u{feff}') {
+                self.buffer.drain(..'\u{feff}'.len_utf8());
             }
+            self.at_start = false;
+        }
+        let mut events = Vec::new();
+        while let Some(line) = self.take_line() {
             if let Some(event) = self.process_line(&line)? {
                 events.push(event);
             }
@@ -97,6 +105,35 @@ impl SseParser {
             )));
         }
         Ok(events)
+    }
+
+    /// Removes and returns the next complete line. A `\r` terminates the line
+    /// immediately; a `\n` that arrives at the start of the next chunk is then
+    /// skipped as the second half of a split CRLF.
+    fn take_line(&mut self) -> Option<String> {
+        if self.skip_lf {
+            if self.buffer.starts_with('\n') {
+                self.buffer.drain(..1);
+            }
+            self.skip_lf = false;
+        }
+        for (index, byte) in self.buffer.bytes().enumerate() {
+            match byte {
+                b'\n' => {
+                    let line = self.buffer[..index].to_string();
+                    self.buffer.drain(..=index);
+                    return Some(line);
+                }
+                b'\r' => {
+                    let line = self.buffer[..index].to_string();
+                    self.buffer.drain(..=index);
+                    self.skip_lf = true;
+                    return Some(line);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Feeds raw bytes and returns every event completed by them. UTF-8
@@ -143,11 +180,14 @@ impl SseParser {
             ));
         }
         let mut events = Vec::new();
-        if !self.buffer.is_empty() {
-            let mut line = std::mem::take(&mut self.buffer);
-            if line.ends_with('\r') {
-                line.pop();
+        if self.skip_lf {
+            if self.buffer.starts_with('\n') {
+                self.buffer.drain(..1);
             }
+            self.skip_lf = false;
+        }
+        if !self.buffer.is_empty() {
+            let line = std::mem::take(&mut self.buffer);
             if let Some(event) = self.process_line(&line)? {
                 events.push(event);
             }
@@ -241,6 +281,62 @@ mod tests {
         let events = parser.push("\n\r\n").unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, "hello");
+    }
+
+    #[test]
+    fn ignores_a_leading_utf8_bom() {
+        let mut parser = SseParser::default();
+        let events = parser.push("\u{feff}data: hello\n\n").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "hello");
+    }
+
+    #[test]
+    fn ignores_a_bom_split_across_byte_chunks() {
+        let mut parser = SseParser::default();
+        let encoded = "\u{feff}data: hi\n\n".as_bytes();
+        let mut events = parser.push_bytes(&encoded[..2]).unwrap();
+        assert!(events.is_empty());
+        events.extend(parser.push_bytes(&encoded[2..]).unwrap());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "hi");
+    }
+
+    #[test]
+    fn strips_a_bom_only_at_the_start_of_the_stream() {
+        let mut parser = SseParser::default();
+        let events = parser
+            .push("data: first\n\n\u{feff}data: second\n\n")
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "first");
+    }
+
+    #[test]
+    fn parses_bare_cr_line_endings() {
+        let mut parser = SseParser::default();
+        let events = parser.push("data: one\r\rdata: two\r\r").unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].data, "one");
+        assert_eq!(events[1].data, "two");
+    }
+
+    #[test]
+    fn parses_a_bare_cr_at_the_end_of_a_chunk() {
+        let mut parser = SseParser::default();
+        assert!(parser.push("data: one\r").unwrap().is_empty());
+        let events = parser.push("\r").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "one");
+    }
+
+    #[test]
+    fn finishes_a_bare_cr_line() {
+        let mut parser = SseParser::default();
+        assert!(parser.push("data: tail\r").unwrap().is_empty());
+        let events = parser.finish().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "tail");
     }
 
     #[test]
