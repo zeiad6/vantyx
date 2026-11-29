@@ -57,7 +57,7 @@ Rust API while language-level integration remains blocked.
 
 | Module | Responsibility | Must not do |
 | --- | --- | --- |
-| `ai/json.rs` | Strict JSON value, parser, writer, schema subset | Accept trailing garbage or NaN |
+| `ai/json.rs` | Strict JSON value, parser, writer, schema subset; linear duplicate-key detection and bounded key names in errors | Accept trailing garbage or NaN |
 | `ai/provider.rs` | Typed chat and embedding requests/responses, roles, content parts, bounded request validation, usage, capabilities, errors, default `embed` | Pretend all providers support all fields |
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
@@ -74,7 +74,7 @@ Rust API while language-level integration remains blocked.
 | `ai/bm25.rs` | Deterministic lexical retrieval with one document-frequency pass per query term | Claim semantic retrieval |
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, exact-text result deduplication, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
-| `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
+| `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists, canonical-path file reads with a byte cap | Auto-grant host permissions |
 | `ai/agent.rs` | Bounded plan/act loop, cancellation, provider-batch validation, repeated-batch detection, tool-result cap, checkpoint persistence and resume | Run without step/token/time limits |
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
 | `ai/metrics.rs` | Opt-in JSONL metrics, redaction | Capture prompts by default |

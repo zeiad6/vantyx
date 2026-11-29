@@ -6,6 +6,7 @@
 //! JSON library.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 
 /// Maximum nesting depth accepted by the parser.
@@ -414,6 +415,7 @@ impl Parser<'_> {
     fn parse_object(&mut self, depth: usize) -> Result<Json, ParseError> {
         self.bump();
         let mut entries: Vec<(String, Json)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         self.skip_whitespace();
         if self.peek() == Some(b'}') {
             self.bump();
@@ -425,8 +427,13 @@ impl Parser<'_> {
                 return Err(self.error("expected a string object key"));
             }
             let key = self.parse_string()?;
-            if entries.iter().any(|(name, _)| name == &key) {
-                return Err(self.error(&format!("duplicate object key `{key}`")));
+            // A hash set keeps duplicate detection linear. Scanning the entry
+            // vector was quadratic, so one large hostile object could burn
+            // minutes of CPU before the duplicate or the end was reached.
+            if !seen.insert(key.clone()) {
+                let shown: String = key.chars().take(64).collect();
+                let suffix = if shown.len() < key.len() { "…" } else { "" };
+                return Err(self.error(&format!("duplicate object key `{shown}{suffix}`")));
             }
             self.skip_whitespace();
             if self.peek() != Some(b':') {
@@ -711,6 +718,15 @@ mod tests {
     fn rejects_duplicate_keys() {
         let error = parse(r#"{"a":1,"a":2}"#).unwrap_err();
         assert!(error.message.contains("duplicate"));
+    }
+
+    #[test]
+    fn truncates_long_keys_in_duplicate_errors() {
+        let key = "k".repeat(200);
+        let input = format!(r#"{{"{key}":1,"{key}":2}}"#);
+        let error = parse(&input).unwrap_err();
+        assert!(error.message.contains("duplicate"));
+        assert!(error.message.len() < 128, "{} bytes", error.message.len());
     }
 
     #[test]

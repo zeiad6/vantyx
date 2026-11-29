@@ -58,9 +58,12 @@ privilege, and honest documentation of residual risk.
   citation markers at 64, and checked quotes at 32. `ask` metrics omit prompts,
   sources, and answers.
 - JSON and JSON Schema validation enforce depth, size, duplicate-key, and
-  schema-shape limits; invalid model output is rejected with a path. Repair
-  prompts echo at most 8 KiB of invalid output, truncated only at a UTF-8
-  character boundary, so multibyte model output cannot panic the host.
+  schema-shape limits; duplicate detection is linear in the key count and a
+  duplicate error names at most 64 key characters, so one hostile object cannot
+  burn quadratic CPU or amplify into a huge diagnostic. Invalid model output is
+  rejected with a path. Repair prompts echo at most 8 KiB of invalid output,
+  truncated only at a UTF-8 character boundary, so multibyte model output
+  cannot panic the host.
 - Chat requests are validated before transport: message roles and tool-result
   linkage, unique tool-call ids, text-only tool results, media URL schemes
   (`https`, `http`, `data` only), media MIME types, base64 payload shape, image
@@ -180,7 +183,11 @@ Rules:
 3. **Narrow scope.** `fs.read("/data")` does not imply `fs.read("/")`;
    `net.connect("api.example.com:443")` does not imply any host.
 4. **Canonicalize paths.** Resolve `..`, symlinks, and prefixes before checking;
-   reject traversal and non-UTF-8 paths where the API requires text.
+   reject traversal and non-UTF-8 paths where the API requires text. The file
+   tool opens the canonical path it checked, resolves relative arguments
+   against its configured root, and reads through a byte cap, so a symlink swap
+   or a file that grows after a metadata check cannot escape the root or the
+   size limit.
 5. **No ambient secrets.** A model call does not automatically receive
    environment variables or API keys beyond the one needed for transport.
 6. **Approval is separate.** A capability may still require human approval for a
