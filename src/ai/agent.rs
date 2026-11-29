@@ -436,7 +436,17 @@ impl AgentState {
                 ),
             ));
         }
-        let text = fs::read_to_string(path).map_err(|error| state_io("read", path, error))?;
+        let text = super::bounded_io::read_to_string_bounded(path, MAX_AGENT_STATE_BYTES)
+            .map_err(|error| state_io("read", path, error))?
+            .ok_or_else(|| {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "agent state `{}` exceeds the {MAX_AGENT_STATE_BYTES} byte limit",
+                        path.display()
+                    ),
+                )
+            })?;
         let value = json::parse(&text).map_err(|error| {
             AiError::new(
                 AI_E_JSON,

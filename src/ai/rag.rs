@@ -509,7 +509,33 @@ fn read_document(
             ),
         ));
     }
-    let bytes = fs::read(path).map_err(|error| io_error(path, error))?;
+    // The metadata check above is only a fast path. Enforce the same limits on
+    // the bytes actually read so a file that grows after `symlink_metadata`
+    // cannot exceed the per-file or corpus cap.
+    let remaining_total = options.max_total_bytes.saturating_sub(*total_bytes);
+    let limit = options.max_file_bytes.min(remaining_total);
+    let bytes = super::bounded_io::read_bytes_bounded(path, limit)
+        .map_err(|error| io_error(path, error))?
+        .ok_or_else(|| {
+            if limit == options.max_file_bytes {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "document `{}` exceeds the {} byte per-file limit",
+                        path.display(),
+                        options.max_file_bytes
+                    ),
+                )
+            } else {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "document corpus exceeds the {} byte source limit",
+                        options.max_total_bytes
+                    ),
+                )
+            }
+        })?;
     if bytes.contains(&0) {
         return Err(AiError::new(
             AI_E_INVALID_REQUEST,
@@ -522,7 +548,7 @@ fn read_document(
             format!("document `{}` is not valid UTF-8", path.display()),
         )
     })?;
-    *total_bytes = next_total;
+    *total_bytes = total_bytes.saturating_add(text.len());
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -1731,7 +1757,17 @@ impl RagIndex {
                 ),
             ));
         }
-        let text = fs::read_to_string(path).map_err(|error| io_error(path, error))?;
+        let text = super::bounded_io::read_to_string_bounded(path, MAX_INDEX_BYTES)
+            .map_err(|error| io_error(path, error))?
+            .ok_or_else(|| {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "index `{}` exceeds the {MAX_INDEX_BYTES} byte limit",
+                        path.display()
+                    ),
+                )
+            })?;
         let value = super::json::parse(&text).map_err(|error| {
             AiError::new(
                 AI_E_JSON,
@@ -2535,6 +2571,43 @@ mod tests {
         assert_eq!(documents.len(), 2);
         assert_eq!(documents[0].source, "a.md");
         assert_eq!(documents[1].source, "sub/b.txt");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ingestion_enforces_per_file_and_corpus_byte_limits() {
+        let directory = std::env::temp_dir().join(format!(
+            "vantyx-rag-limits-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("a.txt"), "12345").unwrap();
+        fs::write(directory.join("b.txt"), "67890").unwrap();
+
+        let mut options = IngestOptions {
+            extensions: vec!["txt".into()],
+            max_file_bytes: 4,
+            ..IngestOptions::default()
+        };
+        let error = collect_documents(&directory, &options).unwrap_err();
+        assert!(
+            error.message.contains("per-file limit"),
+            "{}",
+            error.message
+        );
+
+        options.max_file_bytes = 8;
+        options.max_total_bytes = 6;
+        let error = collect_documents(&directory, &options).unwrap_err();
+        assert!(error.message.contains("source limit"), "{}", error.message);
+
+        options.max_total_bytes = 10;
+        let documents = collect_documents(&directory, &options).unwrap();
+        assert_eq!(documents.len(), 2);
         let _ = fs::remove_dir_all(&directory);
     }
 

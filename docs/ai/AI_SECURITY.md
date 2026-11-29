@@ -42,7 +42,9 @@ privilege, and honest documentation of residual risk.
   size/dimension mismatches before search state is rebuilt. Saves create a
   unique same-directory temporary file with `create_new` and mode 0600 on Unix,
   then rename it over the target, so a planted symlink at a predictable
-  temporary path cannot redirect the write. Index files contain full chunk text and vectors,
+  temporary path cannot redirect the write. Loads enforce the 64 MiB cap on
+  the bytes actually read, so a file that grows after the metadata check cannot
+  bypass the limit. Index files contain full chunk text and vectors,
   so they are sensitive local data and are **not encrypted** by this layer.
 - Search filters (included prefix, excluded prefix, and extension allowlist)
   only narrow ranked chunks after the index is loaded; they are bounded
@@ -84,7 +86,8 @@ privilege, and honest documentation of residual risk.
   extension, and install by atomic rename. Cache names are single components,
   and manifest paths are relative, bounded, and free of dot components;
   symbolic-link entries, unknown directories, and manifests outside the
-  expected shape are refused by `verify` and `remove`.
+  expected shape are refused by `verify` and `remove`. Manifests are read
+  through a 1 MiB cap on the bytes actually read, not just the metadata length.
   Model files are never executed or extracted.
 - Tool capabilities are explicit and deny by default; path tools canonicalize
   roots and reject traversal; no write, shell, or network tool ships yet.
@@ -108,7 +111,8 @@ privilege, and honest documentation of residual risk.
 - Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
   before use (including usage counters that cannot understate reported tokens),
   written atomically through a unique `create_new` temporary with mode `0600`
-  on Unix, and accepted for resume only when the provider, model, and system
+  on Unix, read through a 4 MiB bounded read that does not rely on the metadata
+  length, and accepted for resume only when the provider, model, and system
   prompt match. They contain
   the full conversation and are not encrypted; callers must store them
   privately. A completed tool batch is never replayed, but a crash during a
