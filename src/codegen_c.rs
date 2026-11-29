@@ -1758,7 +1758,22 @@ impl<'a> Emitter<'a> {
         if parts.len() == 1 {
             return match &parts[0] {
                 IrStrPart::Text(text) => c_string(text),
-                IrStrPart::Value(value) => self.display_expr(value),
+                IrStrPart::Value(value) => {
+                    // A single value part is the whole interpolation result, so
+                    // the display string itself is returned to the caller. A
+                    // direct fresh aggregate source is still a temporary and
+                    // can be destroyed after rendering.
+                    if let Some((prelude, source, kind)) = self.owned_display_source(value) {
+                        let rendered = self.fresh("interp_render");
+                        let destroy = destroy_display_source(kind, &source);
+                        format!(
+                            "({{ {prelude}vantyx_str {rendered} = {}; {destroy}{rendered}; }})",
+                            self.display_value(&source, &value.ty)
+                        )
+                    } else {
+                        self.display_expr(value)
+                    }
+                }
             };
         }
         let builder = self.fresh("sb");
@@ -1790,7 +1805,21 @@ impl<'a> Emitter<'a> {
             return body;
         }
         match &value.ty {
-            IrType::Str => format!("vantyx_sb_append_str(&{builder}, {}); ", self.expr(value)),
+            IrType::Str => {
+                let rendered = self.expr(value);
+                // A fresh string part is appended byte-for-byte, so its
+                // allocation can be released immediately. A borrowed string
+                // (literal, binding, field, index, call, or `trim` of borrowed
+                // input) must stay alive.
+                if crate::ownership::string_owned(value) {
+                    let name = self.fresh("interp_str");
+                    format!(
+                        "vantyx_str {name} = {rendered}; vantyx_sb_append_str(&{builder}, {name}); free((void*){name}); "
+                    )
+                } else {
+                    format!("vantyx_sb_append_str(&{builder}, {rendered}); ")
+                }
+            }
             IrType::Int => format!("vantyx_sb_append_int(&{builder}, {}); ", self.expr(value)),
             IrType::Float => {
                 format!("vantyx_sb_append_float(&{builder}, {}); ", self.expr(value))
@@ -1800,10 +1829,26 @@ impl<'a> Emitter<'a> {
                 let rendered = self.expr(value);
                 format!("(void)({rendered}); vantyx_sb_append_unit(&{builder}); ")
             }
-            _ => format!(
-                "vantyx_sb_append_str(&{builder}, {}); ",
-                self.display_expr(value)
-            ),
+            _ => {
+                // Every aggregate display allocates a string. Free it after
+                // appending; when the source is a direct fresh literal, free
+                // its own shallow storage too. Element, field, key, and value
+                // payloads are never freed.
+                let rendered = self.fresh("interp_render");
+                if let Some((prelude, source, kind)) = self.owned_display_source(value) {
+                    let destroy = destroy_display_source(kind, &source);
+                    format!(
+                        "{prelude}vantyx_str {rendered} = {}; vantyx_sb_append_str(&{builder}, {rendered}); vantyx_display_free({rendered}); {destroy}",
+                        self.display_value(&source, &value.ty)
+                    )
+                } else {
+                    let source = self.expr(value);
+                    format!(
+                        "vantyx_str {rendered} = {}; vantyx_sb_append_str(&{builder}, {rendered}); vantyx_display_free({rendered}); ",
+                        self.display_value(&source, &value.ty)
+                    )
+                }
+            }
         }
     }
 
@@ -1918,6 +1963,25 @@ impl<'a> Emitter<'a> {
     fn display_expr(&mut self, expr: &IrExpr) -> String {
         let value = self.expr(expr);
         self.display_value(&value, &expr.ty)
+    }
+
+    /// Evaluates a provably fresh aggregate display source once into a
+    /// temporary so the caller can destroy it after rendering. Returns the
+    /// prelude, the temporary name, and the destroy kind. Borrowed or unknown
+    /// sources return `None` without evaluating the expression.
+    fn owned_display_source(&mut self, value: &IrExpr) -> Option<(String, String, &'static str)> {
+        let kind = if crate::ownership::list_owned(value) {
+            "list"
+        } else if crate::ownership::map_owned(value) {
+            "map"
+        } else if crate::ownership::aggregate_owned(value) {
+            "aggregate"
+        } else {
+            return None;
+        };
+        let name = self.fresh("display_source");
+        let prelude = format!("{} {name} = {}; ", self.ctype(&value.ty), self.expr(value));
+        Some((prelude, name, kind))
     }
 
     /// Renders an already-evaluated C expression as its display string.
@@ -2335,7 +2399,21 @@ impl<'a> Emitter<'a> {
                     _ => unreachable!("IR rejected len on this type"),
                 }
             }
-            "str" => self.display_expr(&args[0]),
+            "str" => {
+                // `str` returns the display string, so a direct fresh
+                // aggregate argument is a temporary that can be destroyed
+                // after rendering. `str(Str)` still returns its argument.
+                if let Some((prelude, source, kind)) = self.owned_display_source(&args[0]) {
+                    let rendered = self.fresh("str_render");
+                    let destroy = destroy_display_source(kind, &source);
+                    format!(
+                        "({{ {prelude}vantyx_str {rendered} = {}; {destroy}{rendered}; }})",
+                        self.display_value(&source, &args[0].ty)
+                    )
+                } else {
+                    self.display_expr(&args[0])
+                }
+            }
             "int" => {
                 let value = self.expr(&args[0]);
                 match &args[0].ty {
@@ -3101,6 +3179,15 @@ fn display_owned(ty: &IrType) -> bool {
         IrType::Int | IrType::Float | IrType::List(_) | IrType::Map(_, _) => true,
         IrType::Tuple(_) | IrType::Struct(_) | IrType::Enum(_) => true,
         IrType::Str | IrType::Bool | IrType::Unit => false,
+    }
+}
+
+/// Shallow destroy for a display source proven fresh by `ownership`.
+fn destroy_display_source(kind: &str, name: &str) -> String {
+    match kind {
+        "list" => format!("vantyx_list_destroy({name}); "),
+        "map" => format!("vantyx_map_destroy({name}); "),
+        _ => format!("free((void*){name}); "),
     }
 }
 

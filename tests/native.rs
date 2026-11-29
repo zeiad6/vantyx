@@ -612,6 +612,116 @@ fn print_reclaims_fresh_collection_arguments_match() {
 }
 
 #[test]
+fn interpolation_reclaims_display_temporaries_in_generated_c() {
+    // Every aggregate display allocates a string that must be freed after it
+    // is appended. A direct fresh list/map/tuple/struct/enum source is also a
+    // temporary and is destroyed shallowly, while bindings stay owned by the
+    // program. A fresh string part is freed after its bytes are copied.
+    let source = r#"struct P:
+    x: Int
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let xs = [1, 2]
+    let m = {"a": 1}
+    let p = P(x=3)
+    let s = "text"
+    print("list {[1, 2]} end")
+    print("borrowed {xs} {m} {p} {s} end")
+    print("struct {P(x=1)} end")
+    print("enum {A(1)} and {End()} end")
+    print("tuple {(1, 2)} end")
+    print("fresh str {str(1)} end")
+    print(str({"k": 1}))
+    print(str([3, 4]))
+    print(str(p))
+    print("{[5, 6]}")
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // Eight rendered aggregate parts: one fresh list literal, the borrowed
+    // xs/m/p values, a fresh struct, both enum variants, and a tuple.
+    assert_eq!(
+        c.matches("vantyx_display_free(vantyx_interp_render_")
+            .count(),
+        8
+    );
+    // Three fresh list sources: the interpolation literal, `str([3, 4])`,
+    // and the single-part interpolation. One fresh map source: `str(map)`.
+    assert_eq!(
+        c.matches("vantyx_list_destroy(vantyx_display_source_")
+            .count(),
+        3
+    );
+    assert_eq!(
+        c.matches("vantyx_map_destroy(vantyx_display_source_")
+            .count(),
+        1
+    );
+    // Four fresh tuple/struct/enum sources: struct, A, End, and tuple.
+    assert_eq!(c.matches("free((void*)vantyx_display_source_").count(), 4);
+    // `str(1)` is the only fresh string part.
+    assert_eq!(c.matches("free((void*)vantyx_interp_str_").count(), 1);
+
+    // Bindings are not display sources and must never be destroyed.
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_xs"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_m"));
+    assert!(!c.contains("free((void*)vantyx_l_p"));
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+}
+
+#[test]
+fn interpolation_reclaims_display_temporaries_match() {
+    // Repeated fresh displays exercise the reclamation path; the final
+    // borrowed prints prove that escaped bindings and nested payloads remain
+    // valid after shallow source destroys.
+    assert_same(
+        "interpolation-display-reclamation",
+        r#"struct P:
+    x: Int
+    y: List[Int]
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let xs = [1, 2]
+    let m = {"a": 1, "b": 2}
+    let p = P(x=1, y=[2])
+    let s = "text"
+    for i in range(0, 1000):
+        print("fresh {[i, i + 1]} struct {P(x=i, y=[i])} tuple {(i, i + 1)}")
+        print("enum {A(i)} {End()} str {str(i)} concat {s + str(i)}")
+        print("single {[i, i + 1]}")
+    print("borrowed {xs} {m} {p} {s}")
+    print("nested {[[1], [2]]} {[1]}")
+    print("builtin {sorted([3, 1, 2])} {keys(m)} {values(m)}")
+    print(str([1, 2]))
+    print(str({"a": 1}))
+    print(str(P(x=2, y=[3])))
+    print(str((4, 5)))
+    print("{[6, 7]}")
+    print("trim {trim(s)} end")
+    let raw = "  y  "
+    print("trim borrowed {trim(raw)} end")
+"#,
+    );
+}
+
+#[test]
 fn functions_use_lexical_globals_matching() {
     // A callee resolves names against its own frame and the program's global
     // scope. Caller locals with the same name must not shadow the global.

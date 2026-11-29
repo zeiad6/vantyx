@@ -156,6 +156,18 @@ key, and value payloads valid for values that escaped into another container;
 a failed write exits before cleanup. This remains a per-expression rule, not
 a last-use analysis: `print(xs)` and `print(make_list())` are not reclaimed.
 
+T-155 is the fifth implemented slice: interpolation and string `+` chains free
+each aggregate display string after appending it, and a provably fresh string
+part is freed after its bytes are copied. The display source is bound once
+when `list_owned`, `map_owned`, or the new `aggregate_owned` (direct tuple,
+struct, and variant construction) proves it is a fresh temporary; it is then
+shallow-destroyed after rendering. Single-part interpolation and `str(...)`
+return the display string but still destroy a direct fresh source. Bindings,
+fields, indices, calls, and match results remain owned by the program, and
+element, field, key, and value payloads are never freed. The final
+interpolation/`str` result is reclaimed only by a surrounding owned `print`.
+This remains a per-expression rule, not a last-use analysis.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:

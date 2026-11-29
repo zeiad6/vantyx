@@ -197,6 +197,23 @@ pub fn map_owned(expr: &IrExpr) -> bool {
     matches!(&expr.ty, IrType::Map(_, _)) && matches!(&expr.kind, IrExprKind::Map(_))
 }
 
+/// Whether a typed tuple, struct, or enum expression provably produces a
+/// fresh heap value that no alias can observe after its display is rendered.
+///
+/// Only direct construction qualifies: a tuple literal, a struct constructor,
+/// or a variant constructor. Every constructor allocates a new value even for
+/// a fieldless variant. A binding, field, index, call, or `match` result may
+/// alias a reachable value, so it is never owned. This is a per-expression
+/// fact, not a last-use proof.
+pub fn aggregate_owned(expr: &IrExpr) -> bool {
+    match &expr.ty {
+        IrType::Tuple(_) => matches!(&expr.kind, IrExprKind::Tuple(_)),
+        IrType::Struct(_) => matches!(&expr.kind, IrExprKind::Construct { .. }),
+        IrType::Enum(_) => matches!(&expr.kind, IrExprKind::ConstructVariant { .. }),
+        _ => false,
+    }
+}
+
 /// A value rendered by `display_value`/interpolation. A `Str` value is
 /// borrowed unless it is itself a fresh allocation; other types allocate
 /// except `Bool`/`Unit`, whose renderings are static literals.
@@ -543,6 +560,66 @@ mod tests {
             map_ty.clone()
         )));
         assert!(!map_owned(&typed(IrExprKind::Map(vec![]), list_ty)));
+    }
+
+    #[test]
+    fn aggregate_owned_covers_direct_construction_only() {
+        let tuple_ty = IrType::Tuple(vec![IrType::Int, IrType::Str]);
+        let struct_ty = IrType::Struct("P".into());
+        let enum_ty = IrType::Enum("E".into());
+
+        assert!(aggregate_owned(&typed(
+            IrExprKind::Tuple(vec![expr(IrExprKind::Int(1))]),
+            tuple_ty.clone()
+        )));
+        assert!(aggregate_owned(&typed(
+            IrExprKind::Construct {
+                name: "P".into(),
+                args: vec![],
+                eval_order: vec![],
+            },
+            struct_ty.clone()
+        )));
+        assert!(aggregate_owned(&typed(
+            IrExprKind::ConstructVariant {
+                enum_name: "E".into(),
+                variant: "A".into(),
+                tag: 0,
+                args: vec![],
+            },
+            enum_ty.clone()
+        )));
+
+        // A binding, field, call, or mismatched kind may alias a reachable
+        // value or is not a direct allocation.
+        assert!(!aggregate_owned(&typed(
+            IrExprKind::Var("p".into()),
+            struct_ty.clone()
+        )));
+        assert!(!aggregate_owned(&typed(
+            IrExprKind::Call {
+                name: "make".into(),
+                args: vec![],
+            },
+            struct_ty
+        )));
+        assert!(!aggregate_owned(&typed(
+            IrExprKind::Tuple(vec![]),
+            enum_ty.clone()
+        )));
+        assert!(!aggregate_owned(&typed(
+            IrExprKind::Tuple(vec![]),
+            IrType::Int
+        )));
+        assert!(!aggregate_owned(&typed(
+            IrExprKind::ConstructVariant {
+                enum_name: "E".into(),
+                variant: "A".into(),
+                tag: 0,
+                args: vec![],
+            },
+            tuple_ty
+        )));
     }
 
     #[test]
