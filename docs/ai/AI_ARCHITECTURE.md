@@ -62,7 +62,7 @@ Rust API while language-level integration remains blocked.
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
 | `ai/openai.rs` | OpenAI-compatible request/response mapping, strict non-streamed tool-call and usage validation | Log secrets or prompts by default, or silently drop malformed calls |
-| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl), per-request timeout clamp, HTTPS status/header parsing, 1xx and proxy CONNECT skipping in buffered and streamed responses | Follow arbitrary redirects or exceed limits |
+| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl), per-request timeout clamp, strict shared response framing (Content-Length, chunked trailers, close-delimited), resolved-address loopback enforcement, HTTPS status/header parsing, 1xx and proxy CONNECT skipping in buffered and streamed responses | Follow arbitrary redirects or exceed limits |
 | `ai/sse.rs` | Incremental server-sent-events parser with per-event and per-line size limits | Buffer without bound |
 | `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
@@ -429,8 +429,8 @@ validated ChatRequest
   → provider capability check (streaming; tools when requested)
   → POST with stream: true, stream_options.include_usage,
     Accept: text/event-stream
-  → transport bytes (content-length, chunked, or close-delimited;
-    HTTPS via curl --include --no-buffer)
+  → transport bytes (content-length, chunked with trailers, or close-delimited;
+    ambiguous framing is rejected; HTTPS via curl --include --no-buffer)
   → SSE parser (raw bytes, UTF-8 carry, CR/LF/CRLF lines, optional BOM,
     bounded events)
   → StreamEvent::TextDelta / StreamEvent::ToolCallDelta callbacks
@@ -598,9 +598,12 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   final answer is returned or any tool call is executed: the visible prefix is
   not a complete result and a truncated batch must not cause side effects.
 - The agent loop enforces max steps, max tool calls, token budget, wall-clock
-  deadline, and cancellation. It also stops with `AI_E_LOOP` after
-  `AgentConfig::max_repeated_tool_batches` identical consecutive batches
-  (default 3; zero disables detection). `AgentConfig::request_timeout` bounds
+  deadline, and cancellation. It also stops with `AI_E_LOOP` when one identical
+  tool batch occurs more than `AgentConfig::max_repeated_tool_batches` times
+  inside a bounded recent-batch window (default 3; zero disables detection), so
+  alternating cycles are caught as well as consecutive repeats. Only SHA-256
+  batch fingerprints are retained, capped at 4096 entries.
+  `AgentConfig::request_timeout` bounds
   each provider request and is clamped to the remaining wall-clock budget, so a
   slow response cannot outlive the run deadline. Cancellation is cooperative: the flag is checked
   before each step and each tool, and a streaming run shares the flag with the
@@ -659,7 +662,7 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 | Budget exhausted | `AI_E_BUDGET` naming the limit; retries stop |
 | Tool denied | `AI_E_CAPABILITY` naming the missing capability |
 | Agent step limit | `AI_E_STEPS` with partial state |
-| Repeated agent tool batch | `AI_E_LOOP` after `max_repeated_tool_batches` identical consecutive batches |
+| Repeated agent tool batch | `AI_E_LOOP` when one batch exceeds `max_repeated_tool_batches` inside the recent-batch window |
 | Oversized tool result | `AI_E_RESPONSE_TOO_LARGE`; the result is replaced by an error message before entering the conversation |
 | Inconsistent provider usage | `AI_E_PROVIDER` when `total_tokens` understates reported prompt and completion tokens |
 | Checkpoint mismatch | `AI_E_INVALID_REQUEST` naming the provider, model, or prompt mismatch |

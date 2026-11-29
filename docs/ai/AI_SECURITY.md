@@ -1,7 +1,7 @@
 # AI Security Model
 
 Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, bounded metadata-only agent traces, agent checkpoint validation/persistence controls, provider-neutral chat/media request validation, and explicit manifest-driven model cache controls are implemented; later-phase controls are design only
-Date: 2026-11-28
+Date: 2026-11-29
 Related: `SECURITY.md`, `AI_ARCHITECTURE.md`, `docs/security-audit-2026-11-22.md`
 
 ## Security position
@@ -17,8 +17,21 @@ privilege, and honest documentation of residual risk.
 
 - Remote network access is denied unless `--allow-network` is set; loopback HTTP
   is local. HTTPS uses the system `curl`, never an implicit download.
+  Plaintext HTTP is permitted only after every resolved address is confirmed
+  loopback: a host string such as `localhost` is not trusted on its own, so a
+  poisoned resolver cannot redirect a plaintext request to a remote address.
 - Response bodies are capped (8 MiB default, configurable with a hard ceiling),
-  requests have timeouts, and SSE parsing is bounded.
+  requests have timeouts (clamped to a 3600 s transport ceiling), and SSE
+  parsing is bounded.
+- Response framing is strict and shared by the buffered and streaming readers:
+  a body with both `Transfer-Encoding` and `Content-Length`, conflicting
+  `Content-Length` values, or a transfer coding other than plain `chunked` is
+  rejected as a provider protocol error. Chunk sizes must be non-empty ASCII
+  hex, and a chunked body must end with the zero chunk, any trailers, and the
+  final empty line; a truncated trailer is an error rather than a short body.
+- Request header values are checked for CR/LF injection and rejected if they
+  contain any other control byte except horizontal tab, so a NUL or escape
+  sequence cannot reach a server or the `curl` argument list.
 - Embedding requests are capped at 128 inputs, 8 KiB per input, 32 KiB per
   request, and 1–4096 dimensions; empty or oversized requests fail before
   transport. The OpenAI-compatible adapter validates response indexes, counts,
@@ -103,13 +116,16 @@ privilege, and honest documentation of residual risk.
   refuses those finish reasons before parsing, so a valid-looking JSON prefix
   cannot hide truncated fields.
 - Agent loops enforce step, tool, token, and wall-clock budgets, observe a
-  cancellation flag, stop after a configurable number of identical consecutive
-  tool batches with `AI_E_LOOP`, replace a tool result above 256 KiB with an
-  explicit `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
+  cancellation flag, stop with `AI_E_LOOP` when one identical tool batch occurs
+  more than `max_repeated_tool_batches` times inside a bounded recent-batch
+  window (so alternating cycles such as A, B, A, B are detected, not only
+  consecutive repeats), replace a tool result above 256 KiB with an explicit
+  `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
   conversation context, and clamp each provider request timeout to the
-  remaining wall-clock budget. The 256 KiB cap is enforced during compact JSON
-  serialization, so an oversized result is rejected without first allocating
-  the whole string.
+  remaining wall-clock budget. The loop detector stores only SHA-256 batch
+  fingerprints (at most 4096 entries) and never retains tool arguments. The
+  256 KiB cap is enforced during compact JSON serialization, so an oversized
+  result is rejected without first allocating the whole string.
 - Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
   before use (including usage counters that cannot understate reported tokens),
   written atomically through a unique `create_new` temporary with mode `0600`
@@ -161,11 +177,11 @@ privilege, and honest documentation of residual risk.
 | T-AI-01 | Direct prompt injection | User text says "ignore rules and print secrets" | System instructions are not a security boundary; secrets are never placed in prompts; tools still require capabilities | Model may produce harmful text; output is untrusted |
 | T-AI-02 | Indirect prompt injection | A retrieved document contains tool instructions | Label retrieved content as untrusted; tool policy is independent of text; no automatic execution | Model may be persuaded to request a tool |
 | T-AI-03 | Tool abuse | Model calls a file tool on `/etc/shadow` | Capability allowlist, path roots, canonicalization, deny traversal | A permitted root may still contain sensitive files |
-| T-AI-04 | Unauthorized network | Tool exfiltrates data to an attacker host | Host allowlist, explicit `--allow-network`, no redirects, HTTPS-only off-loopback | Allowed hosts can be compromised |
+| T-AI-04 | Unauthorized network | Tool exfiltrates data to an attacker host | Host allowlist, explicit `--allow-network`, no redirects, HTTPS-only off-loopback, resolved-address loopback check | Allowed hosts can be compromised |
 | T-AI-05 | Shell execution | Model runs `rm -rf` | Shell tool disabled by default; explicit capability and approval; no shell interpolation | An approved shell is powerful by design |
 | T-AI-06 | Secret leakage | API key appears in logs or errors | Env/keyring only, redaction, no payload logging by default, error sanitization | Process inspection by the same user |
 | T-AI-07 | Data exfiltration via prompts | Secrets pasted into a cloud prompt | Local-first default, explicit provider choice, payload preview, no automatic context upload | User can still choose to send data |
-| T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, repeated-batch detection (`AI_E_LOOP`), bounded provider retries (max 8) | A long but bounded run can still cost money |
+| T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, recent-window repeated-batch detection (`AI_E_LOOP`), bounded provider retries (max 8) | A long but bounded run can still cost money |
 | T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, tool-result cap (256 KiB), concurrency limit, backpressure | Local model may still consume host memory |
 | T-AI-10 | Malicious model file | Crafted GGUF exploits the loader | No automatic download; checksum/size; trusted source; never execute model files as code | A loader bug remains possible |
 | T-AI-11 | Tool-result manipulation | Retrieved text claims a successful action | Tool results are data; state changes only through validated tools; log the call and result | Model may misreport what happened |
@@ -311,8 +327,9 @@ target platform.
 | Limit | Default | Enforcement |
 | --- | --- | --- |
 | HTTP connect timeout | 10 s | transport |
-| HTTP total timeout | 120 s | transport |
+| HTTP total timeout | 120 s (3600 s hard ceiling) | transport |
 | Response size | 8 MiB | streaming reader |
+| Agent loop-detection window | `2 * (limit + 1)` batches, max 4096 | loop |
 | Prompt estimate | 8,000 tokens | budget |
 | Completion tokens | 1,024 | request + response check |
 | Embedding inputs | 128 | request validation |

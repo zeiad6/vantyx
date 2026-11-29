@@ -262,11 +262,18 @@ been evaluated for answer quality on a licensed corpus.
 - [x] Approval policy for write, shell, and network capabilities.
 - [x] Agent loop, cancellation flag, and step/tool/token/time limits.
 - [x] Agent execution guardrails: provider tool calls are validated before any
-      tool runs, repeated identical tool batches stop with `AI_E_LOOP` after
-      `AgentConfig::max_repeated_tool_batches`, and a tool result above 256 KiB
+      tool runs, repeated identical tool batches stop with `AI_E_LOOP` when one
+      batch exceeds `AgentConfig::max_repeated_tool_batches` inside a bounded
+      recent-batch window (alternating cycles included), and a tool result
+      above 256 KiB
       is replaced by an explicit `AI_E_RESPONSE_TOO_LARGE` error instead of
       entering the conversation. `AgentConfig::request_timeout` bounds each
       provider request and is clamped to the remaining wall-clock budget.
+- [x] Strict shared response framing for buffered and streamed transport:
+      ambiguous `Transfer-Encoding`/`Content-Length`, conflicting lengths,
+      unsupported codings, malformed chunk sizes, and truncated chunk trailers
+      are rejected; plaintext HTTP connects only to resolved loopback
+      addresses; transport timeouts are capped at 3600 s.
 - [x] Optional streamed agent turns: `AgentConfig::stream` uses the
       cancellable provider event API, `Agent::run_with_events` forwards events,
       and the loop executes only fully assembled calls. Cancellation before or
@@ -293,11 +300,13 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
-Verification (2026-11-29): the full suite passed with 945 tests (554 library
-unit + 16 CLI unit + 64 AI integration + 145 end-to-end + 166 native), with
+Verification (2026-11-29): the full suite passed with 998 tests (604 library
+unit + 16 CLI unit + 67 AI integration + 145 end-to-end + 166 native), with
 `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
 clean. The guardrails, provider validation, HTTPS header parsing, BM25 change,
-file-tool boundary, chunk-size cap, on-demand MMR similarity, truncated-stream
+file-tool boundary, chunk-size cap, strict chunked framing and trailer
+rejection, resolved-address loopback enforcement, alternating tool-batch
+detection, on-demand MMR similarity, truncated-stream
 rejection, oversized `Retry-After` handling, deadline-aware retry backoff,
 streamed `tool_calls`/no-call parity, and incomplete grounded-answer rejection
 were exercised offline with scripted and loopback fixtures; no local model is
