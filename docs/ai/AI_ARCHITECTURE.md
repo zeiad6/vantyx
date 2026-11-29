@@ -490,7 +490,9 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - Chunk ids are stable FNV-1a values over source, line range, and text. Every
   hit carries `source`, `start_line`, and `end_line`.
 - Indexes are strict JSON (format version 1), validated before lexical state is
-  rebuilt, saved by atomic rename, and written with mode 0600 on Unix.
+  rebuilt, and saved through a unique same-directory temporary file created with
+  `create_new` and mode 0600 on Unix, then renamed over the target. A planted
+  symlink at a predictable temporary path cannot redirect the write.
 - Incremental updates (`vantyx ai index --incremental`, ADR-0024) reuse stored
   vectors when the stable chunk id, provider, model, and dimensions match,
   embed only new or changed chunks, and prune chunks absent from the current
@@ -591,7 +593,8 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   `AgentState` after every complete tool batch; `Agent::resume` and
   `resume_with_events` validate the provider, model, system prompt, counters,
   and message sequence before continuing. State files are strict JSON, bounded
-  at 4 MiB, and written atomically with mode `0600` on Unix. A completed batch
+  at 4 MiB, and written through a unique `create_new` temporary file with mode
+  `0600` on Unix before an atomic rename. A completed batch
   is never re-executed, and a checkpoint is skipped once the step limit is
   exhausted so the last resumable state is preserved. A crash during a batch can
   repeat that batch, so tools with side effects should be idempotent. The file

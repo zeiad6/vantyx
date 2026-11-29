@@ -26,7 +26,6 @@ use super::provider::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 
 /// Version of the persisted index schema.
@@ -1717,35 +1716,7 @@ impl RagIndex {
                 ),
             ));
         }
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "rag-index.json".to_string());
-        let temporary = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
-        let result = (|| {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options
-                .open(&temporary)
-                .map_err(|error| io_error(&temporary, error))?;
-            file.write_all(text.as_bytes())
-                .map_err(|error| io_error(&temporary, error))?;
-            file.sync_all()
-                .map_err(|error| io_error(&temporary, error))?;
-            drop(file);
-            fs::rename(&temporary, path).map_err(|error| io_error(path, error))?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        super::atomic::write_private_atomic(path, text.as_bytes())
     }
 
     pub fn load(path: &Path) -> Result<Self, AiError> {

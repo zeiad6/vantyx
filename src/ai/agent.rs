@@ -14,7 +14,6 @@ use super::stream::{
 };
 use super::tools::{CapabilitySet, ToolContext, ToolRegistry};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -410,35 +409,7 @@ impl AgentState {
                 ),
             ));
         }
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "agent-state.json".to_string());
-        let temporary = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
-        let result = (|| {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options
-                .open(&temporary)
-                .map_err(|error| state_io("write", &temporary, error))?;
-            file.write_all(text.as_bytes())
-                .map_err(|error| state_io("write", &temporary, error))?;
-            file.sync_all()
-                .map_err(|error| state_io("write", &temporary, error))?;
-            drop(file);
-            fs::rename(&temporary, path).map_err(|error| state_io("replace", path, error))?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        super::atomic::write_private_atomic(path, text.as_bytes())
     }
 
     /// Loads and validates a checkpoint without executing anything.

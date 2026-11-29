@@ -14,6 +14,7 @@
 //! - Agent loops always have step, tool, token, and optional wall-clock limits.
 
 pub mod agent;
+mod atomic;
 pub mod bm25;
 pub mod budget;
 pub mod config;

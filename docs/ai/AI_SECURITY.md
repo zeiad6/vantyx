@@ -39,8 +39,10 @@ privilege, and honest documentation of residual risk.
   network policy, timeouts, and response-size limits.
 - RAG indexes are strict JSON with a format version, validated for duplicate
   ids, malformed or mixed vectors, non-finite values, invalid line spans, and
-  size/dimension mismatches before search state is rebuilt. Saves use an atomic
-  rename and mode 0600 on Unix. Index files contain full chunk text and vectors,
+  size/dimension mismatches before search state is rebuilt. Saves create a
+  unique same-directory temporary file with `create_new` and mode 0600 on Unix,
+  then rename it over the target, so a planted symlink at a predictable
+  temporary path cannot redirect the write. Index files contain full chunk text and vectors,
   so they are sensitive local data and are **not encrypted** by this layer.
 - Search filters (included prefix, excluded prefix, and extension allowlist)
   only narrow ranked chunks after the index is loaded; they are bounded
