@@ -38,6 +38,9 @@ jobs:
       - name: Build
         run: cargo build --locked
 
+      - name: Check example formatting
+        run: ./target/debug/vantyx fmt --check examples/*.vtx
+
       - name: Run tests
         env:
           VANTYX_CC: clang
@@ -117,3 +120,29 @@ jobs:
           test -x "$VANTYX_CC"
           cargo build --locked
           python3 tools/differential_fuzz.py --iterations 20 --seed 1
+
+  cross-platform:
+    name: Build and tooling on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Show Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Library tests
+        run: cargo test --locked --lib
+
+      - name: Tooling CLI tests
+        run: cargo test --locked --test tooling

@@ -1,0 +1,99 @@
+{
+  "date": "2026-11-28T23:17:37Z",
+  "binary": "/home/kali/Downloads/vantyx-tooling-agent/target/release/vantyx",
+  "vantyx_version": "vantyx 0.1.0",
+  "platform": "Linux-7.2.15+kali-amd64-x86_64-with-glibc2.43",
+  "machine": "x86_64",
+  "python": "3.14.10",
+  "reps": 7,
+  "target_lines": 5000,
+  "source_lines": 5000,
+  "source_bytes": 164971,
+  "source_sha256": "545e3033cbeffbd4381bad82db3a4eb76d7c8150fde99f4ee830e5d767b17485",
+  "formatted_lines": 5000,
+  "formatted_bytes": 194953,
+  "formatted_sha256": "aad93ebab1db7ab1ca058d54af8f58c9041711187b6e579847c5d2dfbd9ae539",
+  "idempotent": true,
+  "type_checks": true,
+  "measurements": {
+    "startup": {
+      "times_ms": [
+        7.17,
+        7.277,
+        7.179,
+        7.578,
+        7.506,
+        8.197,
+        7.357
+      ],
+      "median_ms": 7.357,
+      "min_ms": 7.17,
+      "max_ms": 8.197,
+      "stdev_ms": 0.357
+    },
+    "fmt_stdout": {
+      "times_ms": [
+        42.377,
+        50.644,
+        86.777,
+        68.227,
+        49.702,
+        57.162,
+        108.167
+      ],
+      "median_ms": 57.162,
+      "min_ms": 42.377,
+      "max_ms": 108.167,
+      "stdev_ms": 23.637,
+      "lines_per_second": 87470.7,
+      "mib_per_second": 2.75
+    },
+    "fmt_check": {
+      "times_ms": [
+        45.672,
+        69.235,
+        117.092,
+        56.891,
+        46.538,
+        75.146,
+        69.593
+      ],
+      "median_ms": 69.235,
+      "min_ms": 45.672,
+      "max_ms": 117.092,
+      "stdev_ms": 24.308,
+      "lines_per_second": 72217.8,
+      "mib_per_second": 2.27
+    },
+    "check": {
+      "times_ms": [
+        52.708,
+        50.695,
+        57.181,
+        103.92,
+        52.206,
+        57.973,
+        120.127
+      ],
+      "median_ms": 57.181,
+      "min_ms": 50.695,
+      "max_ms": 120.127,
+      "stdev_ms": 28.744
+    },
+    "lint": {
+      "times_ms": [
+        103.125,
+        116.833,
+        57.865,
+        76.262,
+        81.542,
+        54.63,
+        55.781
+      ],
+      "median_ms": 76.262,
+      "min_ms": 54.63,
+      "max_ms": 116.833,
+      "stdev_ms": 24.495
+    }
+  }
+}
