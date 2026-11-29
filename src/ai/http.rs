@@ -12,7 +12,7 @@ use super::provider::{
 use super::redact;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,8 +20,13 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Hard ceiling for one transport timeout. The CLI config clamps to the same
+/// value; the library constructor clamps here so `Instant + timeout` cannot
+/// overflow.
+pub const MAX_HTTP_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UrlScheme {
@@ -38,6 +43,12 @@ pub struct ParsedUrl {
 }
 
 impl ParsedUrl {
+    /// A syntactic loopback check on the URL host.
+    ///
+    /// This is a pre-check, not the network boundary: a host name such as
+    /// `localhost` is trusted only because the plaintext HTTP connector
+    /// independently verifies every resolved address is loopback before it
+    /// connects. HTTPS never uses this check to permit plaintext.
     pub fn is_loopback(&self) -> bool {
         if self.host.eq_ignore_ascii_case("localhost") {
             return true;
@@ -319,7 +330,7 @@ impl HttpTransport {
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout.max(Duration::from_millis(1));
+        self.timeout = timeout.clamp(Duration::from_millis(1), MAX_HTTP_TIMEOUT);
         self
     }
 
@@ -474,7 +485,7 @@ impl HttpTransport {
         parsed: &ParsedUrl,
         deadline: Instant,
     ) -> Result<TcpStream, AiError> {
-        let addresses = (parsed.host.as_str(), parsed.port)
+        let resolved = (parsed.host.as_str(), parsed.port)
             .to_socket_addrs()
             .map_err(|error| {
                 AiError::new(
@@ -483,12 +494,17 @@ impl HttpTransport {
                 )
             })?
             .collect::<Vec<_>>();
-        if addresses.is_empty() {
+        if resolved.is_empty() {
             return Err(AiError::new(
                 AI_E_CONNECT,
                 format!("no address found for `{}`", parsed.host),
             ));
         }
+        // `is_loopback` is a host-string check. A poisoned or unusual resolver
+        // could map `localhost` to a remote address, which would send plaintext
+        // HTTP past the network policy. Only connect to addresses that are
+        // actually loopback.
+        let addresses = loopback_only_addresses(&parsed.host, resolved)?;
         let mut last_error = None;
         let mut stream = None;
         for address in addresses {
@@ -868,6 +884,18 @@ fn validate_header(name: &str, value: &str) -> Result<(), AiError> {
             format!("invalid value for header `{name}`"),
         ));
     }
+    // HTTP field values are visible ASCII, obs-text, and horizontal tab.
+    // Reject other control bytes so a NUL or escape sequence cannot reach a
+    // server or the `curl` argument list.
+    if value
+        .bytes()
+        .any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
+    {
+        return Err(AiError::new(
+            AI_E_CONFIG,
+            format!("header `{name}` contains a control character"),
+        ));
+    }
     Ok(())
 }
 
@@ -936,60 +964,112 @@ fn emit_body(
     on_chunk(bytes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyFraming {
+    Chunked,
+    Length(usize),
+    Close,
+}
+
+/// Determines response body framing from the headers.
+///
+/// Ambiguous framing is rejected instead of guessed: a response that carries
+/// both `Transfer-Encoding` and `Content-Length`, conflicting
+/// `Content-Length` values, or a transfer coding other than plain `chunked`
+/// is a protocol error. The buffered and streaming readers share this
+/// function so they cannot disagree about where a body ends.
+fn response_framing(headers: &[(String, String)], limit: usize) -> Result<BodyFraming, AiError> {
+    let mut transfer_codings: Vec<String> = Vec::new();
+    let mut content_lengths: Vec<&str> = Vec::new();
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            for coding in value.split(',') {
+                let coding = coding.trim();
+                if !coding.is_empty() {
+                    transfer_codings.push(coding.to_ascii_lowercase());
+                }
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            content_lengths.push(value.trim());
+        }
+    }
+    if !transfer_codings.is_empty() {
+        if !content_lengths.is_empty() {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                "response has both Transfer-Encoding and Content-Length; refusing ambiguous framing",
+            ));
+        }
+        if transfer_codings.len() != 1 || transfer_codings[0] != "chunked" {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!(
+                    "unsupported Transfer-Encoding `{}`; only chunked is supported",
+                    transfer_codings.join(", ")
+                ),
+            ));
+        }
+        return Ok(BodyFraming::Chunked);
+    }
+    let Some(first) = content_lengths.first().copied() else {
+        return Ok(BodyFraming::Close);
+    };
+    let length = first
+        .parse::<usize>()
+        .map_err(|_| AiError::new(AI_E_PROVIDER, "invalid Content-Length in response"))?;
+    if content_lengths.iter().any(|value| *value != first) {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            "response has conflicting Content-Length values",
+        ));
+    }
+    if length > limit {
+        return Err(AiError::new(
+            AI_E_RESPONSE_TOO_LARGE,
+            format!("response of {length} bytes exceeds the {limit} byte limit"),
+        ));
+    }
+    Ok(BodyFraming::Length(length))
+}
+
 fn read_response(
     stream: &mut TcpStream,
     deadline: Instant,
     max_response_bytes: usize,
 ) -> Result<HttpResponse, AiError> {
     let (rest, status, headers) = read_headers(stream, deadline)?;
-    let chunked = headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("transfer-encoding")
-            && value.to_ascii_lowercase().contains("chunked")
-    });
-    let content_length = headers
-        .iter()
-        .find_map(|(name, value)| name.eq_ignore_ascii_case("content-length").then_some(value))
-        .map(|value| {
-            value
-                .parse::<usize>()
-                .map_err(|_| AiError::new(AI_E_PROVIDER, "invalid Content-Length in response"))
-        })
-        .transpose()?;
-
-    let body = if chunked {
-        let mut encoded = rest;
-        read_to_end_bounded(
-            stream,
-            &mut encoded,
-            max_response_bytes + 64 * 1024,
-            deadline,
-        )?;
-        decode_chunked(&encoded, max_response_bytes)?
-    } else if let Some(length) = content_length {
-        if length > max_response_bytes {
-            return Err(AiError::new(
-                AI_E_RESPONSE_TOO_LARGE,
-                format!("response of {length} bytes exceeds the {max_response_bytes} byte limit"),
-            ));
+    let body = match response_framing(&headers, max_response_bytes)? {
+        BodyFraming::Chunked => {
+            let mut encoded = rest;
+            read_to_end_bounded(
+                stream,
+                &mut encoded,
+                max_response_bytes.saturating_add(64 * 1024),
+                deadline,
+            )?;
+            decode_chunked(&encoded, max_response_bytes)?
         }
-        let mut body = rest;
-        while body.len() < length {
-            let mut buffer = [0_u8; 8192];
-            let count = read_some(stream, &mut buffer, deadline)?;
-            if count == 0 {
-                return Err(AiError::new(
-                    AI_E_CONNECT,
-                    "connection closed before the response body was complete",
-                ));
+        BodyFraming::Length(length) => {
+            let mut body = rest;
+            while body.len() < length {
+                let mut buffer = [0_u8; 8192];
+                let count = read_some(stream, &mut buffer, deadline)?;
+                if count == 0 {
+                    return Err(AiError::new(
+                        AI_E_CONNECT,
+                        "connection closed before the response body was complete",
+                    ));
+                }
+                body.extend_from_slice(&buffer[..count]);
             }
-            body.extend_from_slice(&buffer[..count]);
+            body.truncate(length);
+            body
         }
-        body.truncate(length);
-        body
-    } else {
-        let mut body = rest;
-        read_to_end_bounded(stream, &mut body, max_response_bytes, deadline)?;
-        body
+        BodyFraming::Close => {
+            let mut body = rest;
+            read_to_end_bounded(stream, &mut body, max_response_bytes, deadline)?;
+            body
+        }
     };
     let body = String::from_utf8(body)
         .map_err(|_| AiError::new(AI_E_PROVIDER, "HTTP response body is not valid UTF-8"))?;
@@ -1155,35 +1235,11 @@ enum StreamState {
 
 impl StreamBody {
     fn from_headers(headers: &[(String, String)], limit: usize) -> Result<Self, AiError> {
-        let chunked = headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-        });
-        let content_length = headers
-            .iter()
-            .find_map(|(name, value)| name.eq_ignore_ascii_case("content-length").then_some(value))
-            .map(|value| {
-                value
-                    .parse::<usize>()
-                    .map_err(|_| AiError::new(AI_E_PROVIDER, "invalid Content-Length in response"))
-            })
-            .transpose()?;
-        let state = if chunked {
-            StreamState::ChunkSize(Vec::new())
-        } else if let Some(length) = content_length {
-            if length > limit {
-                return Err(AiError::new(
-                    AI_E_RESPONSE_TOO_LARGE,
-                    format!("response of {length} bytes exceeds the {limit} byte limit"),
-                ));
-            }
-            if length == 0 {
-                StreamState::Done
-            } else {
-                StreamState::Length(length)
-            }
-        } else {
-            StreamState::Close
+        let state = match response_framing(headers, limit)? {
+            BodyFraming::Chunked => StreamState::ChunkSize(Vec::new()),
+            BodyFraming::Length(0) => StreamState::Done,
+            BodyFraming::Length(length) => StreamState::Length(length),
+            BodyFraming::Close => StreamState::Close,
         };
         Ok(Self {
             state,
@@ -1238,7 +1294,7 @@ impl StreamBody {
                 StreamState::ChunkSize(mut line) => {
                     let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') else {
                         line.extend_from_slice(bytes);
-                        if line.len() > 1024 {
+                        if line.len() > MAX_CHUNK_LINE_BYTES {
                             return Err(AiError::new(AI_E_PROVIDER, "chunk-size line is too long"));
                         }
                         return Ok(StreamState::ChunkSize(line));
@@ -1250,6 +1306,11 @@ impl StreamBody {
                     let size_text = std::str::from_utf8(&line)
                         .map_err(|_| AiError::new(AI_E_PROVIDER, "malformed chunk size"))?;
                     let size_text = size_text.split(';').next().unwrap_or_default().trim();
+                    if size_text.is_empty()
+                        || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    {
+                        return Err(AiError::new(AI_E_PROVIDER, "malformed chunk size"));
+                    }
                     let size = usize::from_str_radix(size_text, 16)
                         .map_err(|_| AiError::new(AI_E_PROVIDER, "malformed chunk size"))?;
                     bytes = &bytes[newline + 1..];
@@ -1285,7 +1346,7 @@ impl StreamBody {
                 StreamState::ChunkTrailer(mut line) => {
                     let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') else {
                         line.extend_from_slice(bytes);
-                        if line.len() > 1024 {
+                        if line.len() > MAX_CHUNK_LINE_BYTES {
                             return Err(AiError::new(
                                 AI_E_PROVIDER,
                                 "chunk trailer line is too long",
@@ -1332,6 +1393,28 @@ impl StreamBody {
             ))
         }
     }
+}
+
+/// Keeps only loopback addresses from a DNS result. Plaintext HTTP is allowed
+/// for loopback only, and that decision must use the addresses actually
+/// connected to rather than the host string.
+fn loopback_only_addresses(
+    host: &str,
+    addresses: Vec<SocketAddr>,
+) -> Result<Vec<SocketAddr>, AiError> {
+    let loopback = addresses
+        .into_iter()
+        .filter(|address| address.ip().is_loopback())
+        .collect::<Vec<_>>();
+    if loopback.is_empty() {
+        return Err(AiError::new(
+            AI_E_NETWORK_DISABLED,
+            format!(
+                "refusing plaintext HTTP to `{host}`: it resolved only to non-loopback addresses"
+            ),
+        ));
+    }
+    Ok(loopback)
 }
 
 fn read_some(
@@ -1391,22 +1474,59 @@ fn read_to_end_bounded(
     }
 }
 
+/// Reads one chunk-size or trailer line, accepting CRLF and bare LF like the
+/// streaming decoder. Returns the line without its terminator and advances
+/// `position` past it. A missing terminator or an overlong line is an error:
+/// the caller must not guess where a truncated response ends.
+fn next_chunk_line<'a>(
+    data: &'a [u8],
+    position: &mut usize,
+    context: &str,
+) -> Result<&'a [u8], AiError> {
+    let rest = &data[*position..];
+    let Some(newline) = rest.iter().position(|byte| *byte == b'\n') else {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            format!("truncated chunked response: missing {context} line terminator"),
+        ));
+    };
+    if newline > MAX_CHUNK_LINE_BYTES {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            format!("chunked response {context} line is too long"),
+        ));
+    }
+    let mut line = &rest[..newline];
+    if line.last() == Some(&b'\r') {
+        line = &line[..line.len() - 1];
+    }
+    *position += newline + 1;
+    Ok(line)
+}
+
 fn decode_chunked(data: &[u8], max_response_bytes: usize) -> Result<Vec<u8>, AiError> {
     let mut position = 0;
     let mut output = Vec::new();
     loop {
-        let line_end = data[position..]
-            .windows(2)
-            .position(|window| window == b"\r\n")
-            .ok_or_else(|| AiError::new(AI_E_PROVIDER, "malformed chunked response"))?;
-        let line = std::str::from_utf8(&data[position..position + line_end])
+        let line = next_chunk_line(data, &mut position, "chunk-size")?;
+        let line = std::str::from_utf8(line)
             .map_err(|_| AiError::new(AI_E_PROVIDER, "malformed chunk size"))?;
         let size_text = line.split(';').next().unwrap_or_default().trim();
+        if size_text.is_empty() || !size_text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(AiError::new(AI_E_PROVIDER, "malformed chunk size"));
+        }
         let size = usize::from_str_radix(size_text, 16)
             .map_err(|_| AiError::new(AI_E_PROVIDER, "malformed chunk size"))?;
-        position += line_end + 2;
         if size == 0 {
-            break;
+            // The zero chunk is followed by optional trailers and one empty
+            // line. Stopping at `0\r\n` would accept a response truncated in
+            // the trailer, which the streaming decoder rejects.
+            loop {
+                let trailer = next_chunk_line(data, &mut position, "chunk trailer")?;
+                if trailer.is_empty() {
+                    return Ok(output);
+                }
+            }
         }
         if output.len().saturating_add(size) > max_response_bytes {
             return Err(AiError::new(
@@ -1429,7 +1549,6 @@ fn decode_chunked(data: &[u8], max_response_bytes: usize) -> Result<Vec<u8>, AiE
         }
         position = end + 2;
     }
-    Ok(output)
 }
 
 fn unique_temp_file() -> Result<(PathBuf, File), AiError> {
@@ -1601,6 +1720,97 @@ mod tests {
     }
 
     #[test]
+    fn decodes_chunked_responses_with_trailers() {
+        let (url, handle) = serve_once(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-Checksum: abc\r\n\r\n"
+                .to_vec(),
+        );
+        let transport = HttpTransport::new(NetworkPolicy::local_only());
+        let response = transport.request("GET", &url, &[], None).unwrap();
+        assert_eq!(response.body, "hello");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_a_truncated_chunked_trailer() {
+        // The zero chunk promises trailers followed by one empty line. Ending
+        // the connection there is a truncated response, not a complete one.
+        let (url, handle) =
+            serve_once(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec());
+        let transport = HttpTransport::new(NetworkPolicy::local_only());
+        let error = transport.request("GET", &url, &[], None).unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_malformed_chunk_sizes() {
+        for encoded in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n"[..],
+        ] {
+            let (url, handle) = serve_once(encoded.to_vec());
+            let transport = HttpTransport::new(NetworkPolicy::local_only());
+            let error = transport.request("GET", &url, &[], None).unwrap_err();
+            assert_eq!(
+                error.code,
+                AI_E_PROVIDER,
+                "{}",
+                String::from_utf8_lossy(encoded)
+            );
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_response_framing() {
+        let cases = [
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        ];
+        for response in cases {
+            let (url, handle) = serve_once(response.as_bytes().to_vec());
+            let transport = HttpTransport::new(NetworkPolicy::local_only());
+            let error = transport.request("GET", &url, &[], None).unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER, "{response}");
+            handle.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn stream_rejects_a_truncated_chunked_trailer() {
+        let (url, handle) =
+            serve_once(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec());
+        let transport = HttpTransport::new(NetworkPolicy::local_only());
+        let error = collect_stream(&transport, &url, &[], None).unwrap_err();
+        assert_eq!(error.code, AI_E_CONNECT);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn keeps_only_loopback_addresses() {
+        let addresses = vec![
+            "192.0.2.10:80".parse().unwrap(),
+            "127.0.0.1:80".parse().unwrap(),
+            "[::1]:80".parse().unwrap(),
+        ];
+        let kept = loopback_only_addresses("localhost", addresses).unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                "127.0.0.1:80".parse::<SocketAddr>().unwrap(),
+                "[::1]:80".parse::<SocketAddr>().unwrap()
+            ]
+        );
+        let error = loopback_only_addresses("localhost", vec!["192.0.2.10:80".parse().unwrap()])
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_NETWORK_DISABLED);
+    }
+
+    #[test]
     fn rejects_oversized_responses() {
         let body = "x".repeat(100);
         let response = format!(
@@ -1629,6 +1839,28 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, AI_E_CONFIG);
+    }
+
+    #[test]
+    fn rejects_control_characters_in_header_values() {
+        // A NUL or escape byte must not reach a server or the curl argument
+        // list. Horizontal tab is legal in an HTTP field value.
+        assert!(validate_header("X-Test", "a\tb").is_ok());
+        for value in ["a\0b", "a\x1bb", "a\x7fb"] {
+            let error = validate_header("X-Test", value).unwrap_err();
+            assert_eq!(error.code, AI_E_CONFIG, "{value:?}");
+            assert!(error.message.contains("control character"));
+        }
+    }
+
+    #[test]
+    fn clamps_transport_timeouts_to_the_hard_ceiling() {
+        let transport = HttpTransport::new(NetworkPolicy::local_only())
+            .with_timeout(Duration::from_secs(999_999));
+        assert_eq!(transport.timeout, MAX_HTTP_TIMEOUT);
+        let transport =
+            HttpTransport::new(NetworkPolicy::local_only()).with_timeout(Duration::ZERO);
+        assert_eq!(transport.timeout, Duration::from_millis(1));
     }
 
     #[test]

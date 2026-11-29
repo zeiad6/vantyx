@@ -158,6 +158,33 @@ fn serve_bytes_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
     (format!("http://{address}"), handle)
 }
 
+fn serve_raw_once(response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0_u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let _ = stream.write_all(&response);
+        let _ = stream.flush();
+    });
+    (format!("http://{address}/v1"), handle)
+}
+
 fn temp_path(name: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2430,6 +2457,62 @@ fn openai_adapter_round_trips_over_loopback() {
     assert!(captured.starts_with("POST /v1/chat/completions HTTP/1.1"));
     assert!(captured.contains("Authorization: Bearer test-key"));
     assert!(captured.contains(r#""model":"demo""#));
+}
+
+#[test]
+fn openai_chat_decodes_a_chunked_response_with_trailers() {
+    let body = r#"{"id":"chat-1","model":"demo","choices":[{"message":{"role":"assistant","content":"from a chunked server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            .to_vec();
+    // Deliberately split the JSON into awkward pieces so the decoder has to
+    // reassemble chunk boundaries rather than relying on one write.
+    for piece in body.as_bytes().chunks(7) {
+        response.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+        response.extend_from_slice(piece);
+        response.extend_from_slice(b"\r\n");
+    }
+    response.extend_from_slice(b"0\r\nX-Request-Id: abc\r\n\r\n");
+    let (endpoint, handle) = serve_raw_once(response);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let request = ChatRequest::new("demo", vec![Message::user("hello")]);
+    let mut budget = Budget::default();
+    let response = provider.chat(&request, &mut budget).unwrap();
+    assert_eq!(response.message.text_content(), "from a chunked server");
+    assert_eq!(response.usage.total_tokens, 7);
+    handle.join().unwrap();
+}
+
+#[test]
+fn openai_chat_rejects_a_truncated_chunked_response() {
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10\r\n{\"model\":"
+            .to_vec();
+    // The chunk promises 16 bytes but the connection ends early. The adapter
+    // must fail rather than parse a partial JSON document.
+    response.truncate(response.len() - 2);
+    let (endpoint, handle) = serve_raw_once(response);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let request = ChatRequest::new("demo", vec![Message::user("hello")]);
+    let mut budget = Budget::default();
+    let error = provider.chat(&request, &mut budget).unwrap_err();
+    assert_eq!(error.code, "AI_E_PROVIDER");
+    handle.join().unwrap();
+}
+
+#[test]
+fn openai_chat_rejects_ambiguous_chunked_framing() {
+    let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\n0\r\n\r\n".to_vec();
+    let (endpoint, handle) = serve_raw_once(response);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let request = ChatRequest::new("demo", vec![Message::user("hello")]);
+    let mut budget = Budget::default();
+    let error = provider.chat(&request, &mut budget).unwrap_err();
+    assert_eq!(error.code, "AI_E_PROVIDER");
+    handle.join().unwrap();
 }
 
 #[test]
