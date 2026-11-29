@@ -421,7 +421,8 @@ validated ChatRequest
     Accept: text/event-stream
   → transport bytes (content-length, chunked, or close-delimited;
     HTTPS via curl --include --no-buffer)
-  → SSE parser (raw bytes, UTF-8 carry, bounded events)
+  → SSE parser (raw bytes, UTF-8 carry, CR/LF/CRLF lines, optional BOM,
+    bounded events)
   → StreamEvent::TextDelta / StreamEvent::ToolCallDelta callbacks
   → bounded tool-call assembly (id, name, argument fragments)
   → final text/tool calls/finish reason/usage
@@ -444,9 +445,11 @@ validated ChatRequest
 - Tool-call fragments are appended by index in `ai/stream.rs` and are never
   executed there. Every call needs an id, a name, and complete JSON arguments
   before `finish()` returns it; incomplete or invalid arguments are
-  `AI_E_PROVIDER`. A `tool_calls` finish reason with no assembled calls is
-  rejected, matching the buffered parser. Tool schema validation and capability
-  checks still happen in the agent/tool layer.
+  `AI_E_PROVIDER`. An absent or whitespace-only argument string is normalized
+  to `{}`, matching the buffered parser's handling of a tool with no arguments.
+  A `tool_calls` finish reason with no assembled calls is rejected, matching
+  the buffered parser. Tool schema validation and capability checks still
+  happen in the agent/tool layer.
 - Assembly is bounded: 8 calls, 256-byte ids, 128-byte names, 64 KiB of
   arguments per call, 256 KiB total, and 4096 delta frames per response. The
   assembler rejects instead of truncating, and error messages never echo
@@ -563,9 +566,11 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   output type, and required capabilities.
 - The model receives only the tools in the current policy.
 - Tool arguments are validated before execution.
-- Tool results are untrusted text and are labelled as such. A compact result
-  above 256 KiB is replaced with an explicit `AI_E_RESPONSE_TOO_LARGE` error so
-  a single tool cannot exhaust the conversation context.
+- Tool results are untrusted text and are labelled as such. Serialization is
+  bounded at 256 KiB, and the limit is enforced while writing rather than
+  after materializing the full string. An oversized result is replaced with an
+  explicit `AI_E_RESPONSE_TOO_LARGE` error so a single tool cannot exhaust the
+  conversation context or force a large temporary allocation.
 - Every provider response is validated before any tool executes: assistant
   role, unique non-empty tool-call ids, non-empty names, bounded
   id/name/argument sizes, and finish-reason consistency. A `length` or
@@ -596,8 +601,9 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - `Agent::run_with_checkpoint` and `run_with_events_and_checkpoint` persist an
   `AgentState` after every complete tool batch; `Agent::resume` and
   `resume_with_events` validate the provider, model, system prompt, counters,
-  and message sequence before continuing. State files are strict JSON, bounded
-  at 4 MiB, and written through a unique `create_new` temporary file with mode
+  usage consistency, and message sequence before continuing. State files are
+  strict JSON, bounded at 4 MiB, and written through a unique `create_new`
+  temporary file with mode
   `0600` on Unix before an atomic rename. A completed batch
   is never re-executed, and a checkpoint is skipped once the step limit is
   exhausted so the last resumable state is preserved. A crash during a batch can

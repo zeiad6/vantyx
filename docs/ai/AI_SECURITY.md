@@ -100,10 +100,14 @@ privilege, and honest documentation of residual risk.
   tool batches with `AI_E_LOOP`, replace a tool result above 256 KiB with an
   explicit `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
   conversation context, and clamp each provider request timeout to the
-  remaining wall-clock budget.
+  remaining wall-clock budget. The 256 KiB cap is enforced during compact JSON
+  serialization, so an oversized result is rejected without first allocating
+  the whole string.
 - Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
-  before use, written atomically with mode `0600` on Unix, and accepted for
-  resume only when the provider, model, and system prompt match. They contain
+  before use (including usage counters that cannot understate reported tokens),
+  written atomically through a unique `create_new` temporary with mode `0600`
+  on Unix, and accepted for resume only when the provider, model, and system
+  prompt match. They contain
   the full conversation and are not encrypted; callers must store them
   privately. A completed tool batch is never replayed, but a crash during a
   batch can repeat that batch. See `AGENT_STATE.md`.
