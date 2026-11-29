@@ -41,6 +41,12 @@ impl std::error::Error for SseError {}
 
 pub struct SseParser {
     buffer: String,
+    /// Start of the unconsumed portion of `buffer`. Consumed bytes stay in
+    /// place until [`SseParser::compact`] drops them once per chunk, so parsing
+    /// many short lines is linear instead of re-draining the buffer per line.
+    start: usize,
+    /// First byte of `buffer` not yet scanned for a line terminator.
+    scanned: usize,
     byte_carry: Vec<u8>,
     max_event_bytes: usize,
     event: Option<String>,
@@ -62,6 +68,8 @@ impl SseParser {
     pub fn new(max_event_bytes: usize) -> Self {
         Self {
             buffer: String::new(),
+            start: 0,
+            scanned: 0,
             byte_carry: Vec::new(),
             max_event_bytes,
             event: None,
@@ -92,10 +100,16 @@ impl SseParser {
         }
         let mut events = Vec::new();
         while let Some(line) = self.take_line() {
-            if let Some(event) = self.process_line(&line)? {
-                events.push(event);
+            match self.process_line(&line) {
+                Ok(Some(event)) => events.push(event),
+                Ok(None) => {}
+                Err(error) => {
+                    self.compact();
+                    return Err(error);
+                }
             }
         }
+        self.compact();
         // Only the incomplete trailing line remains. Complete lines were
         // checked individually by `process_line`.
         if self.buffer.len() > self.max_event_bytes {
@@ -107,33 +121,43 @@ impl SseParser {
         Ok(events)
     }
 
+    /// Drops the consumed prefix of the buffer and rebases the cursor. Called
+    /// once per `push`, so the total byte movement is linear in the chunk.
+    fn compact(&mut self) {
+        if self.start == 0 {
+            return;
+        }
+        self.buffer.drain(..self.start);
+        self.scanned = self.scanned.saturating_sub(self.start);
+        self.start = 0;
+    }
+
     /// Removes and returns the next complete line. A `\r` terminates the line
     /// immediately; a `\n` that arrives at the start of the next chunk is then
     /// skipped as the second half of a split CRLF.
     fn take_line(&mut self) -> Option<String> {
         if self.skip_lf {
-            if self.buffer.starts_with('\n') {
-                self.buffer.drain(..1);
+            if self.buffer.as_bytes().get(self.start) == Some(&b'\n') {
+                self.start += 1;
             }
             self.skip_lf = false;
+            self.scanned = self.scanned.max(self.start);
         }
-        for (index, byte) in self.buffer.bytes().enumerate() {
-            match byte {
-                b'\n' => {
-                    let line = self.buffer[..index].to_string();
-                    self.buffer.drain(..=index);
-                    return Some(line);
-                }
-                b'\r' => {
-                    let line = self.buffer[..index].to_string();
-                    self.buffer.drain(..=index);
-                    self.skip_lf = true;
-                    return Some(line);
-                }
-                _ => {}
-            }
+        if self.scanned < self.start {
+            self.scanned = self.start;
         }
-        None
+        let relative = self.buffer.as_bytes()[self.scanned..]
+            .iter()
+            .position(|byte| *byte == b'\n' || *byte == b'\r')?;
+        let index = self.scanned + relative;
+        let line = self.buffer[self.start..index].to_string();
+        let terminator = self.buffer.as_bytes()[index];
+        self.start = index + 1;
+        self.scanned = self.start;
+        if terminator == b'\r' {
+            self.skip_lf = true;
+        }
+        Some(line)
     }
 
     /// Feeds raw bytes and returns every event completed by them. UTF-8
@@ -181,13 +205,15 @@ impl SseParser {
         }
         let mut events = Vec::new();
         if self.skip_lf {
-            if self.buffer.starts_with('\n') {
-                self.buffer.drain(..1);
+            if self.buffer.as_bytes().get(self.start) == Some(&b'\n') {
+                self.start += 1;
             }
             self.skip_lf = false;
         }
+        self.compact();
         if !self.buffer.is_empty() {
             let line = std::mem::take(&mut self.buffer);
+            self.scanned = 0;
             if let Some(event) = self.process_line(&line)? {
                 events.push(event);
             }
@@ -370,6 +396,24 @@ mod tests {
     fn enforces_the_event_limit() {
         let mut parser = SseParser::new(8);
         assert!(parser.push("data: 123456789\n\n").is_err());
+    }
+
+    #[test]
+    fn parses_many_complete_lines_in_one_chunk() {
+        let mut parser = SseParser::new(64);
+        let chunk = "data: x\n\n".repeat(10_000);
+        let events = parser.push(&chunk).unwrap();
+        assert_eq!(events.len(), 10_000);
+        assert!(events.iter().all(|event| event.data == "x"));
+    }
+
+    #[test]
+    fn rejects_a_trailing_line_over_the_limit_after_many_complete_events() {
+        let mut parser = SseParser::new(16);
+        let error = parser
+            .push("data: a\n\ndata: b\n\ndata: 12345678901234567890")
+            .unwrap_err();
+        assert!(error.message.contains("byte limit"));
     }
 
     #[test]
