@@ -562,7 +562,10 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   a single tool cannot exhaust the conversation context.
 - Every provider response is validated before any tool executes: assistant
   role, unique non-empty tool-call ids, non-empty names, bounded
-  id/name/argument sizes, and finish-reason consistency.
+  id/name/argument sizes, and finish-reason consistency. A `length` or
+  `content_filter` finish reason is refused with `AI_E_PROVIDER` before the
+  final answer is returned or any tool call is executed: the visible prefix is
+  not a complete result and a truncated batch must not cause side effects.
 - The agent loop enforces max steps, max tool calls, token budget, wall-clock
   deadline, and cancellation. It also stops with `AI_E_LOOP` after
   `AgentConfig::max_repeated_tool_batches` identical consecutive batches

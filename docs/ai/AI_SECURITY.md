@@ -90,7 +90,9 @@ privilege, and honest documentation of residual risk.
   unique non-empty ids and names, bounded sizes, and valid JSON arguments, and
   a `tool_calls` finish reason without calls is an error; reported usage may not
   understate `prompt_tokens + completion_tokens`. The agent validates every
-  provider batch again before executing any tool.
+  provider batch again before executing any tool, and refuses a `length` or
+  `content_filter` response with `AI_E_PROVIDER` instead of returning truncated
+  text or executing tools from an incomplete batch.
 - Agent loops enforce step, tool, token, and wall-clock budgets, observe a
   cancellation flag, stop after a configurable number of identical consecutive
   tool batches with `AI_E_LOOP`, replace a tool result above 256 KiB with an

@@ -1260,6 +1260,22 @@ fn request_timeout_ms(configured: Option<Duration>, budget: &Budget) -> Option<u
 /// validation would catch these shapes on the next step, but the agent must not
 /// execute a malformed batch first.
 fn validate_provider_response(response: &ChatResponse) -> Result<(), AiError> {
+    // A length or content_filter stop means the provider cut the response
+    // short. Returning the visible text as a final answer would hide the
+    // missing ending, and executing tool calls from that response could act on
+    // a batch the model did not finish. Refuse before either path.
+    if matches!(
+        response.finish_reason,
+        FinishReason::Length | FinishReason::ContentFilter
+    ) {
+        return Err(AiError::new(
+            AI_E_PROVIDER,
+            format!(
+                "provider stopped with finish_reason `{}`; the response is incomplete",
+                response.finish_reason.as_str()
+            ),
+        ));
+    }
     if response.message.role != Role::Assistant {
         return Err(AiError::new(
             AI_E_PROVIDER,
@@ -1494,6 +1510,40 @@ mod tests {
         assert_eq!(result.steps, 2);
         assert_eq!(result.tool_calls, 1);
         assert_eq!(agent.tools().calls("word_count"), 1);
+    }
+
+    #[test]
+    fn refuses_incomplete_answers_and_truncated_tool_batches() {
+        for reason in [FinishReason::Length, FinishReason::ContentFilter] {
+            let provider = MockProvider::new(
+                "mock",
+                vec![Ok(ChatResponse {
+                    finish_reason: reason.clone(),
+                    ..ChatResponse::text("mock", "visible prefix")
+                })],
+            );
+            let mut tools = ToolRegistry::new();
+            tools
+                .register(Box::new(WordCountTool), ToolPolicy::auto(2))
+                .unwrap();
+            let mut agent = Agent::new(Box::new(provider), tools, config());
+            let error = agent.run("question").unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER);
+            assert!(error.message.contains(reason.as_str()));
+        }
+
+        // A tool batch from a truncated response must not execute.
+        let mut truncated = tool_call_response("mock", "1", "word_count", r#"{"text":"a b"}"#);
+        truncated.finish_reason = FinishReason::Length;
+        let provider = MockProvider::new("mock", vec![Ok(truncated)]);
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(Box::new(WordCountTool), ToolPolicy::auto(2))
+            .unwrap();
+        let mut agent = Agent::new(Box::new(provider), tools, config());
+        let error = agent.run("count the words").unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert_eq!(agent.tools().calls("word_count"), 0);
     }
 
     fn response_with_calls(calls: Vec<ToolCall>) -> ChatResponse {
