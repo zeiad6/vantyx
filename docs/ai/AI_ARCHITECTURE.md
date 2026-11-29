@@ -203,6 +203,13 @@ capability check. `AI_E_INVALID_REQUEST` reports a malformed request;
 `AI_E_UNSUPPORTED` reports a capability mismatch. See
 [MULTIMODAL_REQUESTS.md](MULTIMODAL_REQUESTS.md).
 
+Budget and declared-context guards use `estimate_request_tokens`, which counts
+message text, message names, tool-call ids/names/arguments, tool
+names/descriptions/serialized parameter schemas, the response-format schema,
+and stop sequences. Non-ASCII characters count as two tokens each because CJK
+and emoji text tokenizes far less efficiently than ASCII. The result is
+deliberately an upper bound for resource guards, not a model tokenizer.
+
 ## Local inference path
 
 1. The user installs and starts Ollama or llama.cpp separately.
