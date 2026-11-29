@@ -553,6 +553,65 @@ fn print_reclaims_fresh_string_temporaries_match() {
 }
 
 #[test]
+fn print_reclaims_fresh_collection_arguments_in_generated_c() {
+    // A direct fresh list or map print argument is a temporary that no other
+    // argument can reach. Its own storage is freed after writing, while
+    // bindings and calls stay owned by the program. `keys` and `values`
+    // return always-fresh lists and are reclaimed too.
+    let source = r#"fn main():
+    print([1, 2, 3])
+    print({"a": 1})
+    let xs = [4]
+    print(xs)
+    let m = {"b": 2}
+    print(m)
+    print(keys(m))
+    print(values(m))
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // Three calls: the list literal, `keys(m)`, and `values(m)`. The binding
+    // `xs` is borrowed and must not be destroyed.
+    assert_eq!(
+        c.matches("vantyx_list_destroy(vantyx_print_arg_").count(),
+        3
+    );
+    // One call for the fresh map literal. The binding `m` is borrowed.
+    assert_eq!(c.matches("vantyx_map_destroy(vantyx_print_arg_").count(), 1);
+}
+
+#[test]
+fn print_reclaims_fresh_collection_arguments_match() {
+    assert_same(
+        "print-fresh-collections",
+        r#"fn main():
+    for i in range(0, 1000):
+        print([i, i + 1])
+    print({"a": 1, "b": 2})
+    let m = {"c": 3}
+    print(keys(m))
+    print(values(m))
+    print([[1, 2], [3]])
+    print({"k": [1, 2]})
+    print({[1]: 2})
+    let xs = [4, 5]
+    print(xs)
+    print(split("x,y", ","))
+    print([1, 2][0])
+"#,
+    );
+}
+
+#[test]
 fn functions_use_lexical_globals_matching() {
     // A callee resolves names against its own frame and the program's global
     // scope. Caller locals with the same name must not shadow the global.

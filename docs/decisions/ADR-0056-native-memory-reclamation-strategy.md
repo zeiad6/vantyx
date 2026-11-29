@@ -135,16 +135,26 @@ iterable temporary after the loop finishes. `ownership::list_owned` accepts a
 list literal and the builtins that always allocate a new list (`range`,
 `sorted`, `reverse`, `enumerate`, `slice`, `split`, `split_whitespace`,
 `lines`, `keys`, `values`, `list_dir`, `glob`); `map_owned` accepts a map
-literal; and
-`string_owned` (from T-151) accepts a provably fresh string. Map iteration
-always frees the key snapshot created by `vantyx_map_keys`, even when the map
-itself is borrowed. The new `vantyx_list_destroy` and `vantyx_map_destroy`
-helpers free only the container header and its own buffers, never element,
-key, or value payloads: a fresh literal's elements may have escaped into a
-binding or another container, and deep-freeing them would create a dangling
-alias. An early `return` from the loop body still skips the cleanup and
-leaks; `break` and `continue` reach it. This is a loop-scoped temporary rule,
-not a last-use or escape analysis.
+literal; and `string_owned` (from T-151) accepts a provably fresh string. Map
+iteration always frees the key snapshot created by `vantyx_map_keys`, even
+when the map itself is borrowed. The new `vantyx_list_destroy` and
+`vantyx_map_destroy` helpers free only the container header and its own
+buffers, never element, key, or value payloads: a fresh literal's elements
+may have escaped into a binding or another container, and deep-freeing them
+would create a dangling alias. An early `return` from the loop body still
+skips the cleanup and leaks; `break` and `continue` reach it. This is a
+loop-scoped temporary rule, not a last-use or escape analysis.
+
+T-154 is the fourth implemented slice: a top-level `print` destroys a direct
+fresh list or map argument after the line is written. It reuses the
+`list_owned`/`map_owned` contracts from T-153, so a list/map literal and the
+always-fresh list builtins qualify, while bindings, calls, fields, indices,
+and match results do not. Print evaluates every argument before rendering,
+and no other argument can reach a fresh literal, so the temporary cannot be
+observed after its own rendering. The shallow destroy helpers keep element,
+key, and value payloads valid for values that escaped into another container;
+a failed write exits before cleanup. This remains a per-expression rule, not
+a last-use analysis: `print(xs)` and `print(make_list())` are not reclaimed.
 
 ### Stage 3 — Non-escaping locals and arenas
 

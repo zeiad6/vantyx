@@ -2278,6 +2278,7 @@ impl<'a> Emitter<'a> {
                 // arguments can mutate them.
                 let mut init = Vec::new();
                 let mut calls = Vec::new();
+                let mut cleanup = Vec::new();
                 for (index, arg) in args.iter().enumerate() {
                     let value = self.expr(arg);
                     let name = self.fresh("print_arg");
@@ -2300,10 +2301,30 @@ impl<'a> Emitter<'a> {
                         "vantyx_print_text"
                     };
                     calls.push(format!("{printer}({rendered})"));
+                    // A direct fresh list or map argument is a temporary that
+                    // no other argument can reach, and display has already
+                    // copied what it needs. Free only its own storage after
+                    // the write; element, key, and value payloads may have
+                    // escaped and are never freed. Bindings, calls, and
+                    // `match` results stay owned by the program.
+                    if crate::ownership::list_owned(arg) {
+                        cleanup.push(format!("vantyx_list_destroy({name});"));
+                    } else if crate::ownership::map_owned(arg) {
+                        cleanup.push(format!("vantyx_map_destroy({name});"));
+                    }
                 }
                 calls.push(format!("vantyx_print_end({line}, {column})"));
-                calls.push("(vantyx_unit)0".to_string());
-                format!("({{ {} {}; }})", init.join(" "), calls.join(", "))
+                let cleanup = if cleanup.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} ", cleanup.join(" "))
+                };
+                format!(
+                    "({{ {} {}; {}(vantyx_unit)0; }})",
+                    init.join(" "),
+                    calls.join(", "),
+                    cleanup
+                )
             }
             "len" => {
                 let value = self.expr(&args[0]);
