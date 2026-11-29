@@ -1707,6 +1707,27 @@ mod tests {
     }
 
     #[test]
+    fn streamed_tool_calls_with_no_argument_fragments_use_an_empty_object() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"no_args","arguments":""}}]},"finish_reason":null}]}"#,
+                ),
+                sse(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+                sse("[DONE]"),
+            ],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let response = provider
+            .chat_stream_events(&request, &mut budget, &mut |_| {})
+            .unwrap();
+        assert_eq!(response.message.tool_calls.len(), 1);
+        assert_eq!(response.message.tool_calls[0].arguments, "{}");
+    }
+
+    #[test]
     fn chat_stream_forwards_only_text_deltas_for_tool_calls() {
         let (provider, _) = stream_provider(
             200,

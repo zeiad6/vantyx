@@ -170,6 +170,11 @@ impl ToolCallAssembler {
 
     /// Finishes assembly. Every call must have an id, a name, and complete
     /// JSON arguments; ids must be unique. Calls are returned by index.
+    ///
+    /// An absent or whitespace-only argument string is normalized to `{}`,
+    /// matching non-streamed tool-call parsing. A provider that sends no
+    /// argument fragments is describing a tool with no arguments, not a
+    /// truncated JSON object.
     pub fn finish(self) -> Result<Vec<ToolCall>, AiError> {
         let mut calls = Vec::new();
         let mut ids: Vec<String> = Vec::new();
@@ -193,7 +198,12 @@ impl ToolCallAssembler {
                 )));
             }
             ids.push(call.id.clone());
-            if json::parse(&call.arguments).is_err() {
+            let arguments = if call.arguments.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                call.arguments
+            };
+            if json::parse(&arguments).is_err() {
                 return Err(protocol_error(format!(
                     "streamed tool call {index} has incomplete or invalid JSON arguments"
                 )));
@@ -201,7 +211,7 @@ impl ToolCallAssembler {
             calls.push(ToolCall {
                 id: call.id,
                 name: call.name,
-                arguments: call.arguments,
+                arguments,
             });
         }
         Ok(calls)
@@ -404,7 +414,7 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_or_invalid_arguments_at_finish() {
-        for arguments in ["", "{\"q\":", "not json"] {
+        for arguments in ["{\"q\":", "not json"] {
             let mut assembler = ToolCallAssembler::new();
             assembler
                 .push(delta(0, Some("call-1"), Some("tool"), arguments))
@@ -412,6 +422,18 @@ mod tests {
             let error = assembler.finish().unwrap_err();
             assert_eq!(error.code, AI_E_PROVIDER);
             assert!(error.message.contains("invalid JSON"));
+        }
+    }
+
+    #[test]
+    fn normalizes_absent_or_whitespace_arguments_to_an_empty_object() {
+        for arguments in ["", "   ", "\n\t"] {
+            let mut assembler = ToolCallAssembler::new();
+            assembler
+                .push(delta(0, Some("call-1"), Some("tool"), arguments))
+                .unwrap();
+            let calls = assembler.finish().unwrap();
+            assert_eq!(calls[0].arguments, "{}");
         }
     }
 
