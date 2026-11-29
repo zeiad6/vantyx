@@ -609,6 +609,12 @@ impl Provider for OpenAiProvider {
                 "provider event stream ended before a finish reason or `[DONE]`",
             ));
         }
+        if state.finish_reason == FinishReason::ToolCalls && state.tool_calls.call_count() == 0 {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                "provider finished with `tool_calls` but returned no tool calls",
+            ));
+        }
         let tool_calls = state.tool_calls.finish()?;
         let text = state.text;
         let prompt_tokens = state
@@ -1603,6 +1609,24 @@ mod tests {
             .unwrap();
         assert_eq!(response.message.text_content(), "complete");
         assert_eq!(response.finish_reason, FinishReason::Stop);
+    }
+
+    #[test]
+    fn stream_rejects_a_tool_calls_finish_without_calls() {
+        let (provider, _) = stream_provider(
+            200,
+            vec![
+                sse(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+                sse("[DONE]"),
+            ],
+        );
+        let mut budget = Budget::default();
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        let error = provider
+            .chat_stream(&request, &mut budget, &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, AI_E_PROVIDER);
+        assert!(error.message.contains("tool_calls"), "{}", error.message);
     }
 
     #[test]
