@@ -7603,6 +7603,97 @@ fn top_level_tuple_unit_binding_is_rejected_with_e0401() {
 }
 
 #[test]
+fn for_loops_reclaim_fresh_iterables_in_generated_c() {
+    let source = "fn main():\n\
+         \x20   for x in [1, 2, 3]:\n\
+         \x20       print(x)\n\
+         \x20   let xs = [1, 2, 3]\n\
+         \x20   for x in xs:\n\
+         \x20       print(x)\n\
+         \x20   for part in split(\"a,b\", \",\"):\n\
+         \x20       print(part)\n\
+         \x20   for name in list_dir(\".\"):\n\
+         \x20       print(name)\n\
+         \x20   for c in \"a\" + \"b\":\n\
+         \x20       print(c)\n\
+         \x20   for c in \"ab\":\n\
+         \x20       print(c)\n\
+         \x20   let m = {\"a\": 1}\n\
+         \x20   for k in m:\n\
+         \x20       print(k)\n\
+         \x20   for k in {\"b\": 2}:\n\
+         \x20       print(k)\n";
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // One definition plus five calls: the list literal, the `split` result,
+    // the `list_dir` result, and the two map key snapshots. The binding `xs`
+    // is borrowed.
+    assert_eq!(c.matches("vantyx_list_destroy(").count(), 6);
+    // One definition plus the fresh map literal. The binding `m` is borrowed;
+    // only its compiler-owned key snapshot is destroyed.
+    assert_eq!(c.matches("vantyx_map_destroy(").count(), 2);
+    // Only the concatenation is provably fresh; the `"ab"` literal is borrowed.
+    assert_eq!(c.matches("free((void*)vantyx_text_").count(), 1);
+}
+
+#[test]
+fn for_loops_with_fresh_iterables_match() {
+    assert_same(
+        "for-fresh-iterables",
+        "fn early() -> Int:\n\
+         \x20   for x in [7, 8]:\n\
+         \x20       return x\n\
+         \x20   return 0\n\
+         \n\
+         fn main():\n\
+         \x20   var total = 0\n\
+         \x20   for x in [1, 2, 3]:\n\
+         \x20       total = total + x\n\
+         \x20   for c in \"a\" + \"b\":\n\
+         \x20       total = total + ord(c)\n\
+         \x20   for part in split(\"a,b,c\", \",\"):\n\
+         \x20       total = total + len(part)\n\
+         \x20   let m = {\"a\": 1, \"b\": 2}\n\
+         \x20   for k in m:\n\
+         \x20       total = total + m[k]\n\
+         \x20   for k in keys(m):\n\
+         \x20       total = total + 1\n\
+         \x20   for k in {\"c\": 3, \"d\": 4}:\n\
+         \x20       total = total + 1\n\
+         \x20   print(total)\n\
+         \x20   print(early())\n\
+         \x20   for x in [1, 2, 3]:\n\
+         \x20       if x == 2:\n\
+         \x20           continue\n\
+         \x20       if x == 3:\n\
+         \x20           break\n\
+         \x20       print(x)\n\
+         \x20   let counts = {\"a\": 1, \"b\": 2, \"c\": 3}\n\
+         \x20   for k in counts:\n\
+         \x20       if k == \"a\":\n\
+         \x20           remove(counts, \"b\")\n\
+         \x20       print(k)\n\
+         \x20   let kept: List[Str] = []\n\
+         \x20   for k in {\"x\" + \"y\": 1}:\n\
+         \x20       push(kept, k)\n\
+         \x20   print(kept)\n\
+         \x20   let kept_list: List[Str] = []\n\
+         \x20   for s in [\"a\" + \"b\"]:\n\
+         \x20       push(kept_list, s)\n\
+         \x20   print(kept_list)\n",
+    );
+}
+
+#[test]
 fn for_loop_tuple_destructuring_matches() {
     assert_same(
         "for-tuples",

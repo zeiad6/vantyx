@@ -150,6 +150,53 @@ pub fn string_owned(expr: &IrExpr) -> bool {
     }
 }
 
+/// Whether a typed list expression provably produces a fresh list header and
+/// item buffer that no alias can observe after the consuming `for` loop ends.
+///
+/// Only a list literal and builtins whose runtime contract always allocates a
+/// new list qualify. A binding, field, index, call result, or `match` result
+/// may alias a list the program can still reach, so it is never owned. This is
+/// a per-expression fact, not a last-use proof.
+pub fn list_owned(expr: &IrExpr) -> bool {
+    if !matches!(&expr.ty, IrType::List(_)) {
+        return false;
+    }
+    match &expr.kind {
+        IrExprKind::List(_) => true,
+        IrExprKind::Builtin { name, .. } => fresh_list_builtin(name),
+        _ => false,
+    }
+}
+
+/// Builtins that always return a newly allocated list, never an argument or a
+/// borrowed view. `sort` is excluded because it mutates its argument and
+/// returns `Unit`; `extend`, `insert`, and `remove_at` also mutate existing
+/// lists instead of returning a fresh one.
+fn fresh_list_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "range"
+            | "sorted"
+            | "reverse"
+            | "enumerate"
+            | "slice"
+            | "split"
+            | "split_whitespace"
+            | "lines"
+            | "keys"
+            | "values"
+            | "list_dir"
+            | "glob"
+    )
+}
+
+/// Whether a typed map expression provably produces a fresh map that no alias
+/// can observe after the consuming `for` loop ends. Only a map literal
+/// qualifies, for the same reasons as [`list_owned`].
+pub fn map_owned(expr: &IrExpr) -> bool {
+    matches!(&expr.ty, IrType::Map(_, _)) && matches!(&expr.kind, IrExprKind::Map(_))
+}
+
 /// A value rendered by `display_value`/interpolation. A `Str` value is
 /// borrowed unless it is itself a fresh allocation; other types allocate
 /// except `Bool`/`Unit`, whose renderings are static literals.
@@ -214,6 +261,16 @@ mod tests {
                 args,
             },
             IrType::Str,
+        )
+    }
+
+    fn typed_builtin(name: &str, ty: IrType) -> IrExpr {
+        typed(
+            IrExprKind::Builtin {
+                name: name.into(),
+                args: vec![],
+            },
+            ty,
         )
     }
 
@@ -426,6 +483,66 @@ mod tests {
             vec![concat(text("a"), text("b")), expr(IrExprKind::Int(1))]
         )));
         assert!(!string_owned(&builtin("unknown", vec![])));
+    }
+
+    #[test]
+    fn list_and_map_owned_follow_construction_and_runtime_contracts() {
+        let list_ty = IrType::List(Box::new(IrType::Int));
+        let map_ty = IrType::Map(Box::new(IrType::Str), Box::new(IrType::Int));
+
+        assert!(list_owned(&typed(
+            IrExprKind::List(vec![]),
+            list_ty.clone()
+        )));
+        for name in [
+            "range",
+            "sorted",
+            "reverse",
+            "enumerate",
+            "slice",
+            "split",
+            "split_whitespace",
+            "lines",
+            "keys",
+            "values",
+            "list_dir",
+            "glob",
+        ] {
+            assert!(
+                list_owned(&typed_builtin(name, list_ty.clone())),
+                "{name} always allocates a fresh list"
+            );
+        }
+
+        // `sort` mutates its argument and returns `Unit`; a binding, call, or
+        // expression of another static type may alias a reachable list.
+        assert!(!list_owned(&typed_builtin("sort", list_ty.clone())));
+        assert!(!list_owned(&typed(
+            IrExprKind::Var("xs".into()),
+            list_ty.clone()
+        )));
+        assert!(!list_owned(&typed(
+            IrExprKind::Call {
+                name: "make".into(),
+                args: vec![]
+            },
+            list_ty.clone()
+        )));
+        assert!(!list_owned(&typed(IrExprKind::List(vec![]), IrType::Int)));
+
+        assert!(map_owned(&typed(IrExprKind::Map(vec![]), map_ty.clone())));
+        assert!(!map_owned(&typed(
+            IrExprKind::Var("m".into()),
+            map_ty.clone()
+        )));
+        assert!(!map_owned(&typed(
+            IrExprKind::Call {
+                name: "make".into(),
+                args: vec![]
+            },
+            map_ty.clone()
+        )));
+        assert!(!map_owned(&typed(IrExprKind::Map(vec![]), list_ty)));
     }
 
     #[test]

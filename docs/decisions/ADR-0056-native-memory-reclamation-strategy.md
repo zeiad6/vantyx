@@ -130,6 +130,22 @@ per-expression ownership fact, not a last-use or escape analysis: a fresh
 string bound to a local, stored in a container, returned from a call, or
 passed to another builtin is not reclaimed.
 
+T-153 is the third implemented slice: a `for` loop frees a compiler-owned
+iterable temporary after the loop finishes. `ownership::list_owned` accepts a
+list literal and the builtins that always allocate a new list (`range`,
+`sorted`, `reverse`, `enumerate`, `slice`, `split`, `split_whitespace`,
+`lines`, `keys`, `values`, `list_dir`, `glob`); `map_owned` accepts a map
+literal; and
+`string_owned` (from T-151) accepts a provably fresh string. Map iteration
+always frees the key snapshot created by `vantyx_map_keys`, even when the map
+itself is borrowed. The new `vantyx_list_destroy` and `vantyx_map_destroy`
+helpers free only the container header and its own buffers, never element,
+key, or value payloads: a fresh literal's elements may have escaped into a
+binding or another container, and deep-freeing them would create a dangling
+alias. An early `return` from the loop body still skips the cleanup and
+leaks; `break` and `continue` reach it. This is a loop-scoped temporary rule,
+not a last-use or escape analysis.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:

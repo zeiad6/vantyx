@@ -1505,6 +1505,9 @@ impl<'a> Emitter<'a> {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                if crate::ownership::list_owned(list) {
+                    self.line(&format!("vantyx_list_destroy({list_name});"));
+                }
             }
             IrStmtKind::ForStr { name, text, body } => {
                 let local_name = self.local(name);
@@ -1533,6 +1536,9 @@ impl<'a> Emitter<'a> {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                if crate::ownership::string_owned(text) {
+                    self.line(&format!("free((void*){text_name});"));
+                }
             }
             IrStmtKind::ForMap { name, map, body } => {
                 let IrType::Map(key, _) = &map.ty else {
@@ -1571,6 +1577,12 @@ impl<'a> Emitter<'a> {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                // The key snapshot is always compiler-owned, even when the map
+                // itself is borrowed and must not be freed.
+                self.line(&format!("vantyx_list_destroy({keys_name});"));
+                if crate::ownership::map_owned(map) {
+                    self.line(&format!("vantyx_map_destroy({map_name});"));
+                }
             }
             IrStmtKind::Match { scrutinee, arms } => {
                 let (line, column) = self.position(stmt.span);
@@ -4188,6 +4200,16 @@ static VantyxList* vantyx_list_new(int64_t elem_size, const VantyxTypeDesc* elem
     return list;
 }
 
+/* Releases a list header and its item buffer only. Elements are shallow
+   copies: a `Str` element points to a string that may be static, borrowed, or
+   owned by another container, and a struct, tuple, enum, or nested list
+   element points to a separately allocated value. Deep-freeing would
+   invalidate aliases that escaped the list, so only its own storage is freed. */
+static void vantyx_list_destroy(VantyxList* list) {
+    free(list->items);
+    free(list);
+}
+
 static void vantyx_list_reserve(VantyxList* list, int64_t needed, int line, int column) {
     if (needed <= list->cap) return;
     int64_t cap = list->cap < 4 ? 4 : list->cap;
@@ -6432,6 +6454,16 @@ static VantyxMap* vantyx_map_new(int64_t key_size, int64_t value_size,
     map->index_cap = 0;
     map->index = NULL;
     return map;
+}
+
+/* Releases a map header and its key/value/index buffers only. Keys and values
+   are shallow copies for the same reason as list elements: they may point to
+   static, borrowed, or separately owned storage. */
+static void vantyx_map_destroy(VantyxMap* map) {
+    free(map->keys);
+    free(map->values);
+    free(map->index);
+    free(map);
 }
 
 static void vantyx_map_reserve(VantyxMap* map, int64_t needed, int line, int column) {
