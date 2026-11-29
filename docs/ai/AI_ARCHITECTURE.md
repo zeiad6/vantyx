@@ -549,9 +549,13 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   grounding.
 - `vantyx ai ask` adds grounded generation on top of retrieval. Sources are
   numbered and JSON-escaped; verification resolves `[n]` markers, checks exact
-  quoted spans against cited sources, and flags long sentences without a
-  citation. Status names (`cited`, `partial`, `uncited`, `not_found`) describe
-  citation bookkeeping, not semantic entailment. See `GROUNDED_GENERATION.md`.
+  quoted spans against the visible text of cited sources, and flags long
+  sentences without a citation. When the prompt truncated a source, text beyond
+  the cap cannot satisfy a quote. Citation-shaped markers that overflow the
+  index type or exceed the marker length bound are rejected as `AI_E_PROVIDER`
+  rather than ignored. Status names (`cited`, `partial`, `uncited`, `not_found`)
+  describe citation bookkeeping, not semantic entailment. See
+  `GROUNDED_GENERATION.md`.
 
 ## Tools and agents
 

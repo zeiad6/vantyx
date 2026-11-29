@@ -1569,7 +1569,7 @@ fn rag_ask(args: &[String]) -> i32 {
             return report_error(&error);
         }
     };
-    let verified = match ai::verify_grounded_answer(&response.message.text_content(), &hits) {
+    let verified = match prompt.verify(&response.message.text_content(), &hits) {
         Ok(verified) => verified,
         Err(error) => {
             let event = MetricEvent::new(provider.id(), &model, "ask")

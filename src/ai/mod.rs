@@ -68,7 +68,7 @@ pub use grounded::{
     MAX_GROUNDING_CITATIONS, MAX_GROUNDING_PROMPT_BYTES, MAX_GROUNDING_QUOTE_BYTES,
     MAX_GROUNDING_QUOTES, MAX_GROUNDING_SOURCES, MAX_UNCITED_SEGMENTS, MIN_GROUNDING_QUOTE_BYTES,
     MIN_UNCITED_WORDS, NOT_FOUND_ANSWER, QuoteCheck, answer_is_complete, build_grounding_messages,
-    verify_grounded_answer,
+    verify_grounded_answer, verify_grounded_answer_with_cap,
 };
 pub use http::{
     ChunkCallback, HttpResponse, HttpTransport, NetworkPolicy, StartCallback, StreamHandlers,
