@@ -311,7 +311,7 @@ impl Provider for RetryingProvider {
                     return Ok(response);
                 }
                 Err(error) => {
-                    let next_retry = retries + 1;
+                    let next_retry = retries.saturating_add(1);
                     if emitted || !self.policy.should_retry(next_retry, &error) {
                         self.last_retries.set(retries);
                         return Err(error);
@@ -381,7 +381,7 @@ impl Provider for RetryingProvider {
                     return Ok(response);
                 }
                 Err(error) => {
-                    let next_retry = retries + 1;
+                    let next_retry = retries.saturating_add(1);
                     if emitted
                         || cancel.is_cancelled()
                         || !self.policy.should_retry(next_retry, &error)
