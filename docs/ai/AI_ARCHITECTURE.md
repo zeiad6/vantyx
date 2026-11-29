@@ -71,7 +71,7 @@ Rust API while language-level integration remains blocked.
 | `ai/dataset.rs` | Bounded JSONL validation, optional schema validation, top-level field/type summaries, numbered invalid lines, streaming SHA-256, deterministic train/held-out splits, label-stratified splits, exact duplicate-record removal, deterministic seeded shuffling | Tokenize, canonicalize, or modify datasets |
 | `ai/extract.rs` | Strict JSON extraction, schema validation, bounded repair with UTF-8-safe context truncation, usage accounting | Return unvalidated model output or exceed the repair limit |
 | `ai/embedding.rs` | Vector math with `f64`-accumulated cosine/normalization, zero/non-finite rejection, in-memory index | Hide O(n) search cost or admit NaN scores |
-| `ai/bm25.rs` | Deterministic lexical retrieval with one document-frequency pass per query term | Claim semantic retrieval |
+| `ai/bm25.rs` | Deterministic lexical retrieval with one document-frequency pass per query term and an id-to-position map for linear-time index construction | Claim semantic retrieval |
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, exact-text result deduplication, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
 | `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists, canonical-path file reads with a byte cap | Auto-grant host permissions |
@@ -535,6 +535,10 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   both lists and outrank every truncated result. Both sub-searches already
   score the whole index, so this adds no ranking work; a chunk-id map keeps the
   fusion pass linear, and MMR still reranks only a bounded candidate pool.
+  Index construction keeps its own id-to-position map, so inserting, replacing,
+  and removing a chunk no longer scan the whole document vector. A 10,000-chunk
+  build fell from a 4,720 ms median to 115 ms with an identical ranking
+  checksum (`benchmarks/ai/results/bm25-build-2026-11-29.txt`).
 - Search scans vectors linearly. This is honest for local corpora and is not a
   production vector database.
 - `--diverse` (ADR-0025) applies deterministic MMR reranking over a bounded

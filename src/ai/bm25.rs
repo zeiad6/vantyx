@@ -41,6 +41,10 @@ pub struct Bm25Hit {
 #[derive(Clone, Debug, Default)]
 pub struct Bm25Index {
     documents: Vec<Document>,
+    /// Id-to-position lookup. Without it, replacing or looking up a document
+    /// scans the whole vector, which made building a 10,000-chunk index
+    /// quadratic in the number of chunks.
+    positions: HashMap<String, usize>,
 }
 
 impl Bm25Index {
@@ -69,31 +73,34 @@ impl Bm25Index {
             term_frequencies,
             length: tokens.len(),
         };
-        if let Some(index) = self
-            .documents
-            .iter()
-            .position(|existing| existing.id == document.id)
-        {
+        if let Some(&index) = self.positions.get(&document.id) {
             let previous = std::mem::replace(&mut self.documents[index], document);
             return Some(previous.id);
         }
+        self.positions
+            .insert(document.id.clone(), self.documents.len());
         self.documents.push(document);
         None
     }
 
     pub fn remove(&mut self, id: &str) -> bool {
-        let Some(index) = self.documents.iter().position(|document| document.id == id) else {
+        let Some(index) = self.positions.remove(id) else {
             return false;
         };
-        self.documents.remove(index);
+        self.documents.swap_remove(index);
+        // `swap_remove` moved the last document into `index`; keep its lookup
+        // position current. Search sorts by score and id, so vector order is
+        // not observable.
+        if let Some(moved) = self.documents.get(index) {
+            self.positions.insert(moved.id.clone(), index);
+        }
         true
     }
 
     pub fn text(&self, id: &str) -> Option<&str> {
-        self.documents
-            .iter()
-            .find(|document| document.id == id)
-            .map(|document| document.text.as_str())
+        self.positions
+            .get(id)
+            .map(|index| self.documents[*index].text.as_str())
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<Bm25Hit> {
@@ -203,6 +210,56 @@ mod tests {
         assert!(index.remove("a"));
         assert!(!index.remove("a"));
         assert!(index.is_empty());
+    }
+
+    #[test]
+    fn removal_keeps_later_documents_addressable() {
+        let mut index = Bm25Index::new();
+        index.insert("a", "alpha");
+        index.insert("b", "beta");
+        index.insert("c", "gamma");
+        index.insert("d", "delta");
+        assert!(index.remove("b"));
+        // The last document moved into the removed slot; every remaining id
+        // must still resolve and be removable exactly once.
+        assert_eq!(index.text("d"), Some("delta"));
+        assert_eq!(index.text("a"), Some("alpha"));
+        assert_eq!(index.text("c"), Some("gamma"));
+        assert_eq!(index.len(), 3);
+        assert!(index.remove("d"));
+        assert!(index.remove("c"));
+        assert!(index.remove("a"));
+        assert!(index.is_empty());
+        assert!(!index.remove("b"));
+    }
+
+    #[test]
+    fn search_order_does_not_depend_on_removal_order() {
+        let mut first = Bm25Index::new();
+        let mut second = Bm25Index::new();
+        for (id, text) in [
+            ("a", "shared alpha"),
+            ("b", "shared beta"),
+            ("c", "shared gamma"),
+        ] {
+            first.insert(id, text);
+            second.insert(id, text);
+        }
+        first.remove("a");
+        second.remove("c");
+        let query = "shared";
+        let first_hits: Vec<String> = first
+            .search(query, 10)
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
+        let second_hits: Vec<String> = second
+            .search(query, 10)
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
+        assert_eq!(first_hits, vec!["b", "c"]);
+        assert_eq!(second_hits, vec!["a", "b"]);
     }
 
     #[test]
