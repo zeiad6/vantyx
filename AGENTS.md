@@ -74,6 +74,7 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 | `src/lint.rs` | Read-only static lints over the checked AST (`L0001`–`L0008`, ADR-0037) |
 | `src/fmt.rs` | Token-aware, line-preserving formatter (ADR-0061) |
 | `src/project.rs` | Strict local project manifest and scaffolding (ADR-0062) |
+| `src/lsp.rs` | Dependency-free stdio language server (ADR-0063) |
 | `src/copy_tree.rs` | Recursive directory copy, source containment, entry/depth caps (ADR-0034) |
 | `src/glob.rs` | Lexical glob parser, matcher, and bounded walk (ADR-0033) |
 | `src/ir.rs` | Typed, backend-neutral IR; `E0401` boundary |
@@ -145,14 +146,14 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   Cargo's target temp root, verified with an unwritable process temp directory;
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
-  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-136
+  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-137
   (formatter, lint rules `L0005`–`L0008`, REPL continuation, local projects,
-  build-output guard, security audit, CI matrix, tooling benchmark, and
-  cross-agent integration review) with 960 tests locally; those commits are not
-  on `main` until the branch is merged.
-- `cargo test`: 960 passed (549 library unit + 18 CLI unit + 63 AI integration +
-  145 e2e + 166 native + 19 tooling); the full native suite also passes with
-  `VANTYX_CC=gcc`.
+  build-output guard, security audit, CI matrix, tooling benchmark, cross-agent
+  integration review, and single-buffer LSP) with 979 tests locally; those
+  commits are not on `main` until the branch is merged.
+- `cargo test`: 979 passed (565 library unit + 18 CLI unit + 63 AI integration +
+  145 e2e + 3 LSP integration + 166 native + 19 tooling); the full native suite
+  also passes with `VANTYX_CC=gcc`.
   The e2e and native test helpers use Cargo's `CARGO_TARGET_TMPDIR` (override
   with `VANTYX_TEST_TMPDIR`) and set `TMPDIR`/`TMP`/`TEMP` on spawned `vantyx`
   commands, so a cleanup of the process temp directory cannot break the suite.
@@ -209,8 +210,10 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   still exiting `1` and lint-only findings exiting `0` (T-073, T-085, T-118,
   T-129, ADR-0037). `vantyx init`/`new` scaffold a strict local
   `vantyx.toml` project and `run`/`check`/`lint`/`build` accept a project
-  directory (T-131, ADR-0062). The REPL continues unmatched brackets and
-  block headers automatically (T-130). The checker no longer reports a false
+  directory (T-131, ADR-0062). `vantyx lsp` provides single-buffer diagnostics,
+  formatting, document symbols, completion, hover, and definition over stdio
+  (T-137, ADR-0063). The REPL continues unmatched brackets and block headers
+  automatically (T-130). The checker no longer reports a false
   `E0309` for dead code after a reachable `return` (T-074, ADR-0037).
 - Native support: scalars, strings, `List[T]`, `Map[K,V]` with a scalar-key
   hash index and `remove(map, key)` with insertion-order-preserving
@@ -288,7 +291,9 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   arena, refcount, or GC stage is implemented, and ADR-0054 frees nested
   display temporaries), O(n) structural-key native maps, a fixed hash
   seed for scalar keys, and O(n) scalar-key map-removal index rebuilds, no
-  generics/closures/async/FFI, no LSP or package manager,
+  generics/closures/async/FFI, no package manager; the LSP is single-buffer
+  without references, rename, semantic tokens, incremental sync, workspace
+  folders, or cross-file navigation,
   the linter has eight conservative rules with no suppression or fixes,
   the formatter does not wrap or reorder, and local projects have no
   dependencies or lockfile,

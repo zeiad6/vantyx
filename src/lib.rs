@@ -22,6 +22,7 @@ pub mod interp;
 pub mod ir;
 pub mod lexer;
 pub mod lint;
+pub mod lsp;
 pub mod module;
 pub mod ownership;
 pub mod parser;

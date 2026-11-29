@@ -314,7 +314,7 @@ so `.bashrc` has no extension. See
 | REPL | Persistent declarations, line editing, single-line history, top-level Tab completion, expression echo, and automatic continuation for unmatched brackets and blocks |
 | AI host | Offline providers, streamed text chat, structured extraction, embeddings, BM25/semantic/hybrid retrieval, incremental vector reuse, MMR diversity reranking, citations, retrieval evaluation, tools, bounded agents; live cloud verification on 2026-11-24 and a 21/21 re-verification at 20:59Z (local model still missing; cloud access not guaranteed) |
 | Memory | Interpreter is reference-counted; native allocations are leaked by design, except nested display temporaries (ADR-0054) and top-level `print` renderings for statically owned types (T-121); no cycle collector; ADR-0056 stages native reclamation; Stage 1 is implemented by T-122 (conservative ownership facts, no codegen change) and Stage 2 is partially implemented by T-121; no escape-analysis/arena/refcount/GC stage is implemented |
-| Tooling | `vantyx fmt` (deterministic, idempotent, comment/string/Unicode preserving, `--check`/`--write`), `vantyx lint` (eight conservative rules), local `vantyx init`/`new` project scaffolding, fuzz smoke, differential fuzzer, benchmarks, docs; no LSP, package manager, or debug info |
+| Tooling | `vantyx fmt` (deterministic, idempotent, comment/string/Unicode preserving, `--check`/`--write`), `vantyx lint` (eight conservative rules), local `vantyx init`/`new` project scaffolding, `vantyx lsp` (diagnostics, formatting, symbols, completion, hover, definition), fuzz smoke, differential fuzzer, benchmarks, docs; no package manager or debug info |
 | Production readiness | No stable ABI, no LTS, not recommended for production |
 
 ## Quick start
@@ -339,6 +339,7 @@ cargo build --release
 /tmp/enums
 
 ./target/release/vantyx repl
+./target/release/vantyx lsp   # stdio language server for an editor
 ./target/release/vantyx ai providers
 ./target/release/vantyx ai chat --provider mock "hello"
 ```
@@ -552,6 +553,9 @@ or CI result without checking the recorded evidence there and in
 | [Formatting](docs/formatting.md) | `vantyx fmt` behavior, guarantees, and limits |
 | [Projects](docs/projects.md) | `vantyx init`/`new`, manifests, and local-only scope |
 | [Linting](docs/linting.md) | Lint rules, spans, and conservative limits |
+| [Language server](docs/lsp.md) | `vantyx lsp` capabilities, editor setup, and limits |
+| [Standard library](docs/stdlib.md) | Proposed modular layout, builtin mapping, and core interface requests |
+| [Package security](docs/package-security.md) | Threat model and preconditions before any registry or download work |
 | [Memory model](docs/memory_model.md) | Interpreter and native allocation behavior |
 | [Roadmap](ROADMAP.md) | Track A/Track B priorities |
 | [Project status](PROJECT_STATUS.md) | Verified baseline, limits, blockers |
@@ -579,11 +583,13 @@ or CI result without checking the recorded evidence there and in
 | `src/fmt.rs` | Token-aware, line-preserving formatter |
 | `src/lint.rs` | Read-only static lints over the checked AST |
 | `src/project.rs` | Strict local manifest parser and project scaffolding |
+| `src/lsp.rs` | Dependency-free stdio language server |
 | `src/repl.rs` | Zero-dependency REPL editor, history, completion |
 | `src/ai/` | JSON, providers, schema, extraction, embeddings, BM25/vector retrieval, RAG with incremental indexing, tools, agents, HTTP |
 | `src/ai_cli.rs` | `vantyx ai` commands |
 | `tests/e2e.rs`, `tests/native.rs`, `tests/ai.rs` | Language, differential native, and AI integration tests |
 | `tests/tooling.rs` | Formatter, linter, project, and build-output CLI tests |
+| `tests/lsp.rs` | End-to-end language-server protocol test |
 | `examples/` | Runnable Vantyx programs and AI fixtures |
 | `benchmarks/` | Equivalent workloads and measurement runners |
 | `docs/` | Specification, architecture, ADRs, research, launch kit |
@@ -635,8 +641,9 @@ or CI result without checking the recorded evidence there and in
 - The linter has eight conservative rules, no suppression or configuration, and
   no automatic fixes. The formatter is line-preserving and does not wrap or
   reorder code. Local projects use a strict manifest with no dependency or
-  network features. There is no LSP, package manager, debug information, or
-  stable ABI.
+  network features. The LSP is single-buffer and has no references, rename,
+  semantic tokens, incremental sync, workspace folders, or cross-file
+  navigation. There is no package manager, debug information, or stable ABI.
 - The AI host has no live local-model evidence; a cloud OpenAI-compatible run
   was verified on 2026-11-24 and re-verified at 20:59Z with 21/21 checks, but
   access is not guaranteed. There is no

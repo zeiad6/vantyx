@@ -95,8 +95,9 @@ Language identity, syntax, gradual type model, memory strategy, compiler pipelin
 - [x] Formatter (`vantyx fmt` with `--check`/`--write`) and linter rules `L0001`–`L0008` (T-128/T-129)
 - [ ] Test runner, lint suppression/configuration, and formatter line wrapping
 - [x] Local project manifest and scaffolding (`vantyx init`/`new`, T-131); no downloads
-- [ ] Package manager and registry with a threat model and integrity design
-- [ ] LSP and editor support
+- [ ] Package manager and registry implementation; the threat model and preconditions are recorded in `docs/package-security.md` (T-138), but no registry, download, or lockfile exists
+- [x] Single-buffer stdio LSP (`vantyx lsp`) with diagnostics, formatting, symbols, completion, hover, and definition (T-137)
+- [ ] Advanced LSP features: references, rename, semantic tokens, incremental sync, workspace folders, cross-file navigation
 
 ## Phase AI — AI-native toolchain
 

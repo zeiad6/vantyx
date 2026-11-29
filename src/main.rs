@@ -30,6 +30,7 @@ Usage:
   vantyx build <file.vtx>    Compile to a native executable with a C compiler
   vantyx build <file> -o <out> Choose the executable path
   vantyx repl                  Start an interactive session
+  vantyx lsp                   Start the stdio language server
   vantyx ai <command>          AI host tools (see `vantyx ai --help`)
   vantyx version               Print the version
   vantyx help                  Show this help
@@ -66,6 +67,17 @@ project name, version, and entry file; it has no dependencies or network
 access. `run`, `check`, `lint`, and `build` accept a project directory.
 ";
 
+const LSP_USAGE: &str = "\
+Usage:
+  vantyx lsp    Start a Language Server Protocol server over stdin/stdout
+
+The server implements diagnostics, formatting, document symbols, completion,
+hover, and go-to-definition for one open document. It does not implement
+references, rename, semantic tokens, incremental sync, or workspace folders.
+It writes protocol messages to stdout and diagnostics for its own failures to
+stderr.
+";
+
 fn main() {
     std::process::exit(run_cli());
 }
@@ -96,6 +108,11 @@ fn run_cli() -> i32 {
             build_file(file, Some(output))
         }
         [command] if command == "repl" => start_repl(),
+        [command] if command == "lsp" => vantyx::lsp::run_stdio(),
+        [command, flag] if command == "lsp" && (flag == "--help" || flag == "-h") => {
+            print!("{LSP_USAGE}");
+            0
+        }
         [command, rest @ ..] if command == "ai" => ai_cli::run(rest),
         _ => {
             eprintln!("error: unknown command or wrong number of arguments");
