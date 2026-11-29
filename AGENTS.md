@@ -146,7 +146,7 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   Cargo's target temp root, verified with an unwritable process temp directory;
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
-  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-137
+  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-138
   (formatter, lint rules `L0005`–`L0008`, REPL continuation, local projects,
   build-output guard, security audit, CI matrix, tooling benchmark, cross-agent
   integration review, and single-buffer LSP) with 979 tests locally; those

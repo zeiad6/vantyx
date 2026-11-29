@@ -1392,7 +1392,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-137 — Dependency-free stdio language server
 - Priority: P2 (editor integration)
-- Status: VERIFIED locally on 2026-11-29; implementation, docs, and tests uncommitted at the time of writing; CI pending
+- Status: VERIFIED locally on 2026-11-29; commit `c46709e`; CI pending
 - Description: Vantyx had no editor integration. The audit rejected both an empty capability scaffold and a third-party LSP framework: the first misleads editors, and the second needs an ADR plus a supply-chain review under the zero-dependency policy. The lexer, parser, checker, formatter, linter, and strict JSON implementation already supplied the pieces for a useful single-buffer server.
 - Acceptance: `vantyx lsp` speaks JSON-RPC 2.0 over stdio with `Content-Length` framing and UTF-16 positions. It implements `initialize`/`initialized`/`shutdown`/`exit`, full-document `didOpen`/`didChange`/`didClose`, compiler and lint diagnostics, formatter-backed formatting, document symbols, completion, hover, and go-to-definition for top-level declarations. It adds no third-party crate and no network access. Every advertised capability returns real data; unsupported methods return JSON-RPC `-32601`.
 - Dependencies: ADR-0061, ADR-0037, ADR-0015, T-128, T-129.
@@ -1403,7 +1403,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-138 — Standard-library and package-security design records
 - Priority: P3 (design)
-- Status: DESIGN RECORD on 2026-11-29; no runtime or package-manager behavior changed; CI not applicable
+- Status: DESIGN RECORD on 2026-11-29; commit `c46709e`; no runtime or package-manager behavior changed; CI not applicable
 - Description: The ecosystem had no documented standard-library layout and no package-manager threat model, so future work could have added downloads or implicit library lookup without a security boundary.
 - Acceptance: Record a modular layout that maps to existing builtins, names the core interface requests, and states what is not implemented. Record package assets, adversaries, threats, severities, required controls, and non-negotiable preconditions before any registry, download, lockfile, cache, or workspace work.
 - Dependencies: ADR-0015, T-131, T-133.
