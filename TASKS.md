@@ -1556,7 +1556,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-154 — Reclaim fresh collection `print` arguments
 - Priority: P1 (native memory reclamation)
-- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-29; committed as `d4cb4fd`; CI pending
 - Description: Native top-level `print` freed rendered strings but leaked every direct fresh list or map argument, so `print([1, 2, 3])` in a loop retained one list header and item buffer per iteration. T-154 reuses `ownership::list_owned`/`map_owned` and emits a shallow `vantyx_list_destroy`/`vantyx_map_destroy` after the line is written. It does not free bindings, calls, fields, indices, match results, or element/key/value payloads.
 - Acceptance: `print` destroys a direct list literal, map literal, or always-fresh list-builtin argument (`range`, `sorted`, `reverse`, `enumerate`, `slice`, `split`, `split_whitespace`, `lines`, `keys`, `values`, `list_dir`, `glob`) after `vantyx_print_end`; a list/map binding, call result, field, index, or match result is not destroyed. Output, exit codes, evaluation order, and diagnostics are unchanged. Because destroy is shallow, element, key, and value payloads that escaped into another container remain valid; a failed write exits before cleanup.
 - Dependencies: ADR-0056 Stage 2, T-121, T-151, T-153.
