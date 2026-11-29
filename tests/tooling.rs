@@ -43,9 +43,14 @@ fn write_source(directory: &Path, name: &str, source: &str) -> PathBuf {
 }
 
 fn vantyx(args: &[&str], stdin: Option<&str>) -> Run {
+    vantyx_in(Path::new("."), args, stdin)
+}
+
+fn vantyx_in(directory: &Path, args: &[&str], stdin: Option<&str>) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vantyx"));
     command
         .args(args)
+        .current_dir(directory)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -552,4 +557,281 @@ fn build_refuses_a_directory_output_path() {
     );
     assert_eq!(run.code, 64, "stderr: {}", run.stderr);
     assert!(run.stderr.contains("is a directory"), "{}", run.stderr);
+}
+
+fn write_project(directory: &Path) {
+    fs::write(
+        directory.join("vantyx.toml"),
+        "[project]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/main.vtx\"\n",
+    )
+    .expect("manifest");
+    let source = directory.join("src");
+    fs::create_dir_all(&source).expect("src directory");
+    fs::write(source.join("main.vtx"), "fn main():\n    print(\"demo\")\n").expect("entry");
+}
+
+fn write_test(directory: &Path, name: &str, source: &str) -> PathBuf {
+    let tests = directory.join("tests");
+    fs::create_dir_all(&tests).expect("tests directory");
+    let path = tests.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("test parent");
+    }
+    fs::write(&path, source).expect("test source");
+    path
+}
+
+#[test]
+fn test_command_isolates_tests_and_reports_failures() {
+    let directory = workspace("test-run");
+    write_project(&directory);
+    write_test(
+        &directory,
+        "pass.vtx",
+        "fn main():\n    print(\"passing output is captured\")\n    assert(1 + 1 == 2)\n",
+    );
+    write_test(
+        &directory,
+        "fail.vtx",
+        "fn main():\n    print(\"before failure\")\n    assert(false)\n",
+    );
+
+    let run = vantyx(&["test", directory.to_str().expect("path")], None);
+    assert_eq!(
+        run.code, 1,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert!(
+        run.stdout.contains("test pass.vtx ... ok"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("test fail.vtx ... FAILED (exit 2)"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("passing output is captured"),
+        "passing test output leaked: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("--- fail.vtx stdout ---"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("before failure"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("test result: FAILED. 1 passed; 1 failed; 2 total"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn test_command_runs_in_sorted_order_and_passes() {
+    let directory = workspace("test-sorted");
+    write_project(&directory);
+    write_test(&directory, "b.vtx", "fn main():\n    assert(true)\n");
+    write_test(&directory, "a.vtx", "fn main():\n    assert(true)\n");
+
+    let run = vantyx(&["test", directory.to_str().expect("path")], None);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let a = run.stdout.find("test a.vtx ... ok").expect("a result");
+    let b = run.stdout.find("test b.vtx ... ok").expect("b result");
+    assert!(a < b, "tests ran out of order: {}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("test result: ok. 2 passed; 0 failed; 2 total"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn test_command_lists_filters_and_accepts_a_file() {
+    let directory = workspace("test-list-filter");
+    write_project(&directory);
+    write_test(&directory, "pass.vtx", "fn main():\n    assert(true)\n");
+    write_test(&directory, "fail.vtx", "fn main():\n    assert(false)\n");
+    write_test(&directory, "other.vtx", "fn main():\n    assert(true)\n");
+    let project = directory.to_str().expect("project");
+
+    let list = vantyx(&["test", project, "--list"], None);
+    assert_eq!(list.code, 0, "stderr: {}", list.stderr);
+    assert!(list.stdout.contains("pass.vtx"), "{}", list.stdout);
+    assert!(list.stdout.contains("fail.vtx"), "{}", list.stdout);
+    assert!(list.stdout.contains("other.vtx"), "{}", list.stdout);
+    assert!(
+        !list.stdout.contains("FAILED") && !list.stdout.contains("test result"),
+        "--list executed tests: {}",
+        list.stdout
+    );
+
+    let filtered = vantyx(&["test", project, "--filter", "pass"], None);
+    assert_eq!(filtered.code, 0, "stderr: {}", filtered.stderr);
+    assert!(
+        filtered
+            .stdout
+            .contains("test result: ok. 1 passed; 0 failed; 1 total"),
+        "{}",
+        filtered.stdout
+    );
+    assert!(!filtered.stdout.contains("fail.vtx"), "{}", filtered.stdout);
+
+    let none = vantyx(&["test", project, "--filter", "missing"], None);
+    assert_eq!(none.code, 0, "stderr: {}", none.stderr);
+    assert!(none.stdout.contains("no tests found in"), "{}", none.stdout);
+
+    let failing = write_test(&directory, "direct.vtx", "fn main():\n    assert(false)\n");
+    let direct = vantyx(&["test", failing.to_str().expect("file")], None);
+    assert_eq!(direct.code, 1);
+    assert!(
+        direct
+            .stdout
+            .contains("test direct.vtx ... FAILED (exit 2)"),
+        "{}",
+        direct.stdout
+    );
+}
+
+#[test]
+fn test_command_handles_missing_tests_and_missing_manifests() {
+    let directory = workspace("test-empty");
+    write_project(&directory);
+    fs::create_dir_all(directory.join("tests")).expect("tests directory");
+    let run = vantyx(&["test", directory.to_str().expect("path")], None);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(run.stdout.contains("no tests found in"), "{}", run.stdout);
+
+    let no_directory = workspace("test-no-tests");
+    write_project(&no_directory);
+    let run = vantyx(&["test", no_directory.to_str().expect("path")], None);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(run.stdout.contains("does not exist"), "{}", run.stdout);
+
+    let bare = workspace("test-no-manifest");
+    let run = vantyx_in(&bare, &["test"], None);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("vantyx.toml"), "{}", run.stderr);
+
+    let missing = bare.join("nope");
+    let run = vantyx(&["test", missing.to_str().expect("path")], None);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("cannot read"), "{}", run.stderr);
+}
+
+#[test]
+fn test_command_usage_errors_exit_64() {
+    let directory = workspace("test-usage");
+    write_project(&directory);
+    let project = directory.to_str().expect("path");
+
+    assert_eq!(
+        vantyx(&["test", project, "--timeout", "nope"], None).code,
+        64
+    );
+    assert_eq!(vantyx(&["test", project, "--timeout"], None).code, 64);
+    assert_eq!(vantyx(&["test", project, "--filter"], None).code, 64);
+    assert_eq!(vantyx(&["test", project, project], None).code, 64);
+    assert_eq!(vantyx(&["test", project, "--unknown"], None).code, 64);
+    assert_eq!(vantyx(&["clean", project, project], None).code, 64);
+    assert_eq!(vantyx(&["clean", "--unknown"], None).code, 64);
+
+    let help = vantyx(&["test", "--help"], None);
+    assert_eq!(help.code, 0);
+    assert!(help.stdout.contains("vantyx test"), "{}", help.stdout);
+    let help = vantyx(&["clean", "--help"], None);
+    assert_eq!(help.code, 0);
+    assert!(help.stdout.contains("vantyx clean"), "{}", help.stdout);
+}
+
+#[test]
+fn test_command_timeout_kills_a_hanging_test() {
+    let directory = workspace("test-timeout");
+    write_project(&directory);
+    write_test(
+        &directory,
+        "hang.vtx",
+        "fn main():\n    var count = 0\n    while true:\n        count = count + 1\n",
+    );
+
+    let run = vantyx(
+        &["test", directory.to_str().expect("path"), "--timeout", "1"],
+        None,
+    );
+    assert_eq!(
+        run.code, 1,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert!(
+        run.stdout.contains("test hang.vtx ... TIMED OUT after 1s"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn clean_removes_only_the_project_target_directory() {
+    let directory = workspace("clean");
+    write_project(&directory);
+    fs::create_dir_all(directory.join("target/nested")).expect("target");
+    fs::write(directory.join("target/demo"), "binary").expect("artifact");
+    fs::write(directory.join("target/nested/data"), "data").expect("nested artifact");
+    let project = directory.to_str().expect("path");
+
+    let run = vantyx(&["clean", project], None);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(run.stdout.contains("removed"), "{}", run.stdout);
+    assert!(!directory.join("target").exists());
+    assert!(directory.join("src/main.vtx").is_file());
+    assert!(directory.join("vantyx.toml").is_file());
+
+    let again = vantyx(&["clean", project], None);
+    assert_eq!(again.code, 0, "stderr: {}", again.stderr);
+    assert!(
+        again.stdout.contains("nothing to clean"),
+        "{}",
+        again.stdout
+    );
+}
+
+#[test]
+fn clean_requires_a_manifest_and_refuses_a_target_file() {
+    let directory = workspace("clean-refusals");
+    let run = vantyx(&["clean", directory.to_str().expect("path")], None);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("vantyx.toml"), "{}", run.stderr);
+
+    write_project(&directory);
+    fs::write(directory.join("target"), "not a directory").expect("target file");
+    let run = vantyx(&["clean", directory.to_str().expect("path")], None);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("not a directory"), "{}", run.stderr);
+    assert!(directory.join("target").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_refuses_a_symlinked_target() {
+    use std::os::unix::fs::symlink;
+
+    let directory = workspace("clean-symlink");
+    write_project(&directory);
+    let outside = workspace("clean-symlink-outside");
+    fs::write(outside.join("keep.txt"), "keep").expect("sentinel");
+    symlink(&outside, directory.join("target")).expect("target link");
+
+    let run = vantyx(&["clean", directory.to_str().expect("path")], None);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("symbolic link"), "{}", run.stderr);
+    assert!(fs::symlink_metadata(directory.join("target")).is_ok());
+    assert_eq!(
+        fs::read_to_string(outside.join("keep.txt")).expect("sentinel"),
+        "keep"
+    );
 }

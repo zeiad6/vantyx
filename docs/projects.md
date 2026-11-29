@@ -12,12 +12,15 @@ vantyx init demo --name demo
 vantyx run hello          # run hello/src/main.vtx
 vantyx check hello        # type-check the project entry
 vantyx lint hello         # lint the project entry
+vantyx test hello         # run hello/tests/*.vtx in separate processes
 vantyx build hello        # write hello/target/<project-name>
+vantyx clean hello        # remove hello/target
 ```
 
 `run`, `check`, `lint`, and `build` accept either a `.vtx` file or a directory
 containing `vantyx.toml`. A directory without a manifest is an error, not an
-empty program.
+empty program. `test` also accepts a tests directory or a single file; `clean`
+accepts only a manifest directory.
 
 ## Manifest
 
@@ -59,12 +62,36 @@ another name. `build -o` still selects an explicit path; both forms refuse an
 existing symbolic-link output and a directory output. The generated C
 temporary file is removed on success.
 
+`vantyx clean [dir]` removes the project's whole `target/` directory. It
+requires `vantyx.toml` and refuses a `target` that is a symbolic link or a
+regular file. It has no dry-run, confirmation, or selective artifact removal.
+
+## Tests
+
+`vantyx test` runs `.vtx` files under `tests/` as independent programs. A test
+passes when it exits `0`; use `assert` for checks. Files run in byte-sorted
+order, each in a separate process, with the project directory as the working
+directory. A passing test's output is captured and discarded; failing output is
+shown with a 64 KiB per-stream cap. The default timeout is 60 seconds per test
+(`--timeout 0` disables it). `--filter <text>` selects by relative path, and
+`--list` prints the selection without running it. See [Testing](testing.md) and
+[ADR-0064](decisions/ADR-0064-file-based-test-runner.md).
+
+```text
+hello/
+  vantyx.toml
+  src/main.vtx
+  tests/math.vtx
+```
+
 ## Limits and non-goals
 
 - No registry, dependency graph, lockfile, version solver, signatures, or
   integrity metadata.
-- No workspaces, build scripts, test command, documentation generator, or
-  package publishing.
+- No workspaces, build scripts, documentation generator, or package
+  publishing. The test runner is file-based and has no test attributes,
+  expected-failure syntax, per-function discovery, fixtures convention,
+  coverage, watch mode, or parallel scheduling.
 - No global cache and no network access.
 - The manifest is not TOML-complete: arrays, tables, inline tables, multiline
   strings, escapes, and comments inside strings are not supported.

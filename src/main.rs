@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use vantyx::ast::Program;
 use vantyx::checker::SemanticModel;
 use vantyx::diagnostic::Severity;
@@ -29,6 +30,8 @@ Usage:
   vantyx new <dir>           Create a new project directory
   vantyx build <file.vtx>    Compile to a native executable with a C compiler
   vantyx build <file> -o <out> Choose the executable path
+  vantyx test [path]         Run `.vtx` tests in separate processes
+  vantyx clean [dir]         Remove a project's `target/` build directory
   vantyx repl                  Start an interactive session
   vantyx lsp                   Start the stdio language server
   vantyx ai <command>          AI host tools (see `vantyx ai --help`)
@@ -36,9 +39,10 @@ Usage:
   vantyx help                  Show this help
 
 Use `-` as the file name to read from standard input. `run`, `check`, `lint`,
-and `build` also accept a project directory containing `vantyx.toml`.
-Exit codes: 0 success, 1 compile/format/project error or unformatted --check,
-2 runtime error, 64 usage error.
+`build`, `test`, and `clean` also accept a project directory containing
+`vantyx.toml`.
+Exit codes: 0 success, 1 compile/format/project error, failed test, or
+unformatted --check, 2 runtime error, 64 usage error.
 ";
 
 const FMT_USAGE: &str = "\
@@ -78,6 +82,25 @@ It writes protocol messages to stdout and diagnostics for its own failures to
 stderr.
 ";
 
+const TEST_USAGE: &str = "\
+Usage:
+  vantyx test [path] [--filter <text>] [--list] [--timeout <seconds>]
+
+Runs `.vtx` files under `tests/` (or the given directory or file) as separate
+programs. A test passes when it exits 0; use `assert` for checks. Tests run in
+byte-sorted path order with the project directory as the working directory.
+`--timeout` defaults to 60 seconds per test; 0 disables it. `--list` prints the
+selected tests without running them.
+";
+
+const CLEAN_USAGE: &str = "\
+Usage:
+  vantyx clean [dir]    Remove the project's `target/` build directory
+
+The directory must contain `vantyx.toml`. `clean` refuses a `target` path that
+is a symbolic link or a regular file; it removes only a real directory.
+";
+
 fn main() {
     std::process::exit(run_cli());
 }
@@ -103,6 +126,8 @@ fn run_cli() -> i32 {
         [command, rest @ ..] if command == "fmt" => fmt_files(rest),
         [command, rest @ ..] if command == "init" => init_project_command(rest),
         [command, rest @ ..] if command == "new" => new_project_command(rest),
+        [command, rest @ ..] if command == "test" => test_command(rest),
+        [command, rest @ ..] if command == "clean" => clean_command(rest),
         [command, file] if command == "build" => build_file(file, None),
         [command, file, flag, output] if command == "build" && flag == "-o" => {
             build_file(file, Some(output))
@@ -263,6 +288,289 @@ fn lint_file(path: &str) -> i32 {
         eprint!("{}", diagnostics.render_all(&compiled.sources));
     }
     0
+}
+
+fn test_command(args: &[String]) -> i32 {
+    let mut path: Option<&str> = None;
+    let mut filter: Option<&str> = None;
+    let mut list = false;
+    let mut timeout_seconds = vantyx::test_runner::DEFAULT_TIMEOUT_SECONDS;
+    let mut options = true;
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index].as_str();
+        if options {
+            match argument {
+                "--" => {
+                    options = false;
+                    index += 1;
+                    continue;
+                }
+                "-h" | "--help" => {
+                    print!("{TEST_USAGE}");
+                    return 0;
+                }
+                "--list" => {
+                    list = true;
+                    index += 1;
+                    continue;
+                }
+                "--filter" => {
+                    index += 1;
+                    let Some(value) = args.get(index) else {
+                        eprintln!("error: `--filter` requires a value");
+                        return 64;
+                    };
+                    filter = Some(value);
+                    index += 1;
+                    continue;
+                }
+                "--timeout" => {
+                    index += 1;
+                    let Some(value) = args.get(index) else {
+                        eprintln!("error: `--timeout` requires a value");
+                        return 64;
+                    };
+                    match value.parse::<u64>() {
+                        Ok(seconds) => timeout_seconds = seconds,
+                        Err(_) => {
+                            eprintln!(
+                                "error: `--timeout` requires a non-negative integer number of seconds"
+                            );
+                            return 64;
+                        }
+                    }
+                    index += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if argument.starts_with('-') {
+                eprintln!("error: unknown test option `{argument}`");
+                eprintln!();
+                eprint!("{TEST_USAGE}");
+                return 64;
+            }
+        }
+        if path.replace(argument).is_some() {
+            eprintln!("error: `test` accepts at most one path");
+            return 64;
+        }
+        index += 1;
+    }
+
+    let current = match env::current_dir() {
+        Ok(current) => current,
+        Err(error) => {
+            eprintln!("error: cannot read the current directory: {error}");
+            return 1;
+        }
+    };
+    let (root, working_directory, project_tests) = match path {
+        None => {
+            if !current.join(vantyx::project::MANIFEST_NAME).is_file() {
+                eprintln!(
+                    "error: no `{}` in `{}`",
+                    vantyx::project::MANIFEST_NAME,
+                    current.display()
+                );
+                eprintln!(
+                    "help: pass a project directory, a tests directory, or a `.vtx` test file"
+                );
+                return 1;
+            }
+            (
+                current.join(vantyx::test_runner::TESTS_DIRECTORY),
+                current.clone(),
+                true,
+            )
+        }
+        Some(path) => {
+            let candidate = PathBuf::from(path);
+            let metadata = match fs::metadata(&candidate) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    eprintln!("error: cannot read `{}`: {error}", candidate.display());
+                    return 1;
+                }
+            };
+            if metadata.is_dir() {
+                if candidate.join(vantyx::project::MANIFEST_NAME).is_file() {
+                    (
+                        candidate.join(vantyx::test_runner::TESTS_DIRECTORY),
+                        candidate,
+                        true,
+                    )
+                } else {
+                    (candidate.clone(), candidate, false)
+                }
+            } else if metadata.is_file() {
+                let working = candidate
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                (candidate, working, false)
+            } else {
+                eprintln!(
+                    "error: `{}` is not a file or directory",
+                    candidate.display()
+                );
+                return 1;
+            }
+        }
+    };
+
+    if !root.exists() {
+        if project_tests {
+            println!("no tests found: `{}` does not exist", root.display());
+            return 0;
+        }
+        eprintln!("error: `{}` does not exist", root.display());
+        return 1;
+    }
+    let discovery = match vantyx::test_runner::discover(&root) {
+        Ok(discovery) => discovery,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return 1;
+        }
+    };
+    if discovery.skipped_links > 0 {
+        println!(
+            "skipped {} symbolic link(s) under `{}`",
+            discovery.skipped_links,
+            root.display()
+        );
+    }
+    let mut tests = discovery.tests;
+    if let Some(filter) = filter {
+        tests.retain(|test| test.display.contains(filter));
+    }
+    if list {
+        for test in &tests {
+            println!("{}", test.display);
+        }
+        return 0;
+    }
+    if tests.is_empty() {
+        println!("no tests found in `{}`", root.display());
+        return 0;
+    }
+    let executable = match env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("error: cannot locate the running `vantyx` executable: {error}");
+            return 1;
+        }
+    };
+    let timeout = if timeout_seconds == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(timeout_seconds))
+    };
+
+    let total = tests.len();
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    for test in &tests {
+        match vantyx::test_runner::run_one(&executable, test, &working_directory, timeout) {
+            Ok(outcome) => match outcome.status {
+                vantyx::test_runner::TestStatus::Passed => {
+                    println!("test {} ... ok", test.display);
+                    passed += 1;
+                }
+                vantyx::test_runner::TestStatus::Failed { code } => {
+                    failed += 1;
+                    match code {
+                        Some(code) => {
+                            println!("test {} ... FAILED (exit {code})", test.display)
+                        }
+                        None => println!("test {} ... FAILED (no exit status)", test.display),
+                    }
+                    print_captured_output(&test.display, &outcome.stdout, &outcome.stderr);
+                }
+                vantyx::test_runner::TestStatus::TimedOut { seconds } => {
+                    failed += 1;
+                    println!("test {} ... TIMED OUT after {seconds}s", test.display);
+                    print_captured_output(&test.display, &outcome.stdout, &outcome.stderr);
+                }
+            },
+            Err(message) => {
+                eprintln!("error: {message}");
+                return 1;
+            }
+        }
+    }
+    println!();
+    if failed == 0 {
+        println!("test result: ok. {passed} passed; 0 failed; {total} total");
+        0
+    } else {
+        println!("test result: FAILED. {passed} passed; {failed} failed; {total} total");
+        1
+    }
+}
+
+fn print_captured_output(name: &str, stdout: &str, stderr: &str) {
+    if !stdout.is_empty() {
+        println!("--- {name} stdout ---");
+        print!("{stdout}");
+        if !stdout.ends_with('\n') {
+            println!();
+        }
+    }
+    if !stderr.is_empty() {
+        println!("--- {name} stderr ---");
+        print!("{stderr}");
+        if !stderr.ends_with('\n') {
+            println!();
+        }
+    }
+}
+
+fn clean_command(args: &[String]) -> i32 {
+    let mut directory: Option<&str> = None;
+    let mut options = true;
+    for argument in args {
+        if options {
+            match argument.as_str() {
+                "--" => {
+                    options = false;
+                    continue;
+                }
+                "-h" | "--help" => {
+                    print!("{CLEAN_USAGE}");
+                    return 0;
+                }
+                _ => {}
+            }
+            if argument.starts_with('-') {
+                eprintln!("error: unknown clean option `{argument}`");
+                eprintln!();
+                eprint!("{CLEAN_USAGE}");
+                return 64;
+            }
+        }
+        if directory.replace(argument.as_str()).is_some() {
+            eprintln!("error: `clean` accepts at most one directory");
+            return 64;
+        }
+    }
+    let directory = directory.unwrap_or(".");
+    match vantyx::test_runner::clean_target(Path::new(directory)) {
+        Ok(vantyx::test_runner::CleanOutcome::Removed { target }) => {
+            println!("removed {}", target.display());
+            0
+        }
+        Ok(vantyx::test_runner::CleanOutcome::Missing { target }) => {
+            println!("nothing to clean: `{}` does not exist", target.display());
+            0
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            1
+        }
+    }
 }
 
 fn fmt_files(args: &[String]) -> i32 {
