@@ -1412,3 +1412,25 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: Not applicable; both files are design records with no executable behavior. The documentation link checker covers their relative links.
 - Verification: 2026-11-29 — reviewed against `src/checker.rs::BUILTINS`, `src/module.rs` limits and import rules, `docs/projects.md`, and `docs/security.md`; link checker passed.
 - Scope limits: No standard-library file, registry, resolver, lockfile, cache, signature, download command, workspace, or package command exists. The proposals require core-owner coordination and an accepted ADR before implementation.
+
+### T-139 — File-based test runner
+- Priority: P1 (developer experience)
+- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Description: Vantyx had no `vantyx test` command and no project-level way to run Vantyx programs as tests. A test framework or test attributes would require core language changes, and running tests in-process would leak globals and output and could not kill a hang.
+- Acceptance: `vantyx test [path]` discovers `.vtx` files under a project's `tests/` directory, an explicit tests directory, or one explicit file. Tests run in byte-sorted order in separate `vantyx run` processes with the project directory as the working directory. A test passes when it exits `0`. Passing output is captured and discarded; failing output is printed with a 64 KiB per-stream cap. `--filter <text>` selects by relative path, `--list` prints without running, and `--timeout <seconds>` bounds each test with `0` disabling the limit. Hidden entries and symbolic links are skipped; the walk is capped at 10,000 files and depth 64. No dependency or network access.
+- Dependencies: ADR-0062, ADR-0064, T-131.
+- Implementation: `src/test_runner.rs` adds discovery, bounded stream capture, child execution with a timeout, and a 12-test unit module. `src/main.rs` adds the `test` command, option parsing, path resolution, failure rendering, and summary output; `src/lib.rs` exports the module. `docs/testing.md` and ADR-0064 document the convention and limits; `docs/projects.md`, README, and ROADMAP link it.
+- Tests: `cargo test --lib test_runner::` = 12 passed. `cargo test --test tooling` = 28 passed, including 9 new tests for pass/fail reporting, output isolation, sorted order, filtering, listing, explicit files, missing tests and manifests, usage errors, and timeout killing.
+- Verification: 2026-11-29 — full `VANTYX_CC=clang cargo test` with a short `VANTYX_TEST_TMPDIR` = 1000 passed (577 library unit + 18 CLI unit + 63 AI integration + 145 end-to-end + 3 LSP integration + 166 native + 28 tooling); clippy and rustfmt clean. A manual project run reported `1 passed; 1 failed; 2 total` and exit `1`; `--list` and `--filter` behaved as documented.
+- Scope limits: A test is a whole program that exits `0`; there are no test attributes, expected-failure syntax, per-function discovery, setup/teardown hooks, fixtures convention, snapshots, coverage, watch mode, retries, caching, parallel scheduling, argument passing, or per-test environment control. `--filter` is a case-sensitive substring match. Tests are not sandboxed and run with the user's privileges. The runner captures output instead of streaming it.
+
+### T-140 — Safe project build cleaning
+- Priority: P2 (developer experience)
+- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Description: Project builds write `target/<name>`, but there was no command to remove that output, and deleting a path named `target` without checks would be unsafe around symbolic links and regular files.
+- Acceptance: `vantyx clean [dir]` removes `target/` only from a directory containing `vantyx.toml`. It refuses a `target` that is a symbolic link or a regular file, leaves it untouched, and exits `1`. A missing `target` is reported and exits `0`. It has no dry-run, confirmation, trash, or selective artifact removal.
+- Dependencies: ADR-0062, ADR-0064, T-131.
+- Implementation: `src/test_runner.rs::clean_target` canonicalizes the project directory, validates the manifest, uses `symlink_metadata` to reject links and non-directories, and removes only a real directory. `src/main.rs` adds the `clean` command and help; `docs/testing.md` and `docs/projects.md` document the behavior.
+- Tests: `src/test_runner.rs` covers removal, a missing target, a missing manifest, a regular-file target, and a symbolic-link target. `tests/tooling.rs` covers end-to-end removal, a repeated clean, a missing manifest, a regular-file target, and a symlinked target preserving the outside directory.
+- Verification: 2026-11-29 — `cargo test --lib test_runner::` = 12 passed; `cargo test --test tooling` = 28 passed; the full 1000-test gate, clippy, and rustfmt passed. Manual `vantyx clean` removed a target and then reported `nothing to clean`.
+- Scope limits: Removes the whole `target/` directory only; no dry-run, confirmation, rollback, trash, or artifact selection. A project directory is resolved through `fs::canonicalize`, so the reported path is canonical.

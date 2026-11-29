@@ -74,6 +74,7 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 | `src/lint.rs` | Read-only static lints over the checked AST (`L0001`–`L0008`, ADR-0037) |
 | `src/fmt.rs` | Token-aware, line-preserving formatter (ADR-0061) |
 | `src/project.rs` | Strict local project manifest and scaffolding (ADR-0062) |
+| `src/test_runner.rs` | File-based test discovery, process-isolated execution, and safe `target/` cleaning (ADR-0064) |
 | `src/lsp.rs` | Dependency-free stdio language server (ADR-0063) |
 | `src/copy_tree.rs` | Recursive directory copy, source containment, entry/depth caps (ADR-0034) |
 | `src/glob.rs` | Lexical glob parser, matcher, and bounded walk (ADR-0033) |
@@ -146,13 +147,14 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   Cargo's target temp root, verified with an unwritable process temp directory;
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
-  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-138
+  and moved the `v0.1.0` tag. The `vantyx-tooling-agent` branch adds T-128–T-140
   (formatter, lint rules `L0005`–`L0008`, REPL continuation, local projects,
   build-output guard, security audit, CI matrix, tooling benchmark, cross-agent
-  integration review, and single-buffer LSP) with 979 tests locally; those
-  commits are not on `main` until the branch is merged.
-- `cargo test`: 979 passed (565 library unit + 18 CLI unit + 63 AI integration +
-  145 e2e + 3 LSP integration + 166 native + 19 tooling); the full native suite
+  integration review, single-buffer LSP, file-based test runner, and safe
+  project cleaning) with 1000 tests locally; those commits are not on `main`
+  until the branch is merged.
+- `cargo test`: 1000 passed (577 library unit + 18 CLI unit + 63 AI integration +
+  145 e2e + 3 LSP integration + 166 native + 28 tooling); the full native suite
   also passes with `VANTYX_CC=gcc`.
   The e2e and native test helpers use Cargo's `CARGO_TARGET_TMPDIR` (override
   with `VANTYX_TEST_TMPDIR`) and set `TMPDIR`/`TMP`/`TEMP` on spawned `vantyx`
