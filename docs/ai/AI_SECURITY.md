@@ -69,6 +69,11 @@ privilege, and honest documentation of residual risk.
 - Search filters (included prefix, excluded prefix, and extension allowlist)
   only narrow ranked chunks after the index is loaded; they are bounded
   metadata selectors, not a filesystem or authorization boundary.
+- Dataset inspection, splitting, deduplication, and shuffling enforce their
+  byte caps against the bytes actually read, not only the initial metadata
+  length. A file that grows during a scan stops at the cap: inspection returns
+  a partial summary with a warning, while operations that produce output fail
+  and keep no output.
 - Every retrieval hit carries a source path and line range. Retrieved text is
   untrusted input.
 - Grounded generation (`vantyx ai ask`) sends retrieved text to the selected

@@ -130,6 +130,11 @@ dataset into memory. The digest covers every byte read, including blank lines,
 line endings, and the BOM. The schema file is read into memory because schemas
 are small and bounded.
 
+The 256 MiB cap is enforced on the bytes actually read, not only the initial
+metadata length. If the file grows past the cap while it is being inspected,
+the inspector stops, returns a partial summary, and adds a warning that the
+SHA-256 covers only the bytes read.
+
 ## What it does not do
 
 - It does not tokenize, shuffle, or normalize records. Use `vantyx ai split`

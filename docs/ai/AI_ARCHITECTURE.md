@@ -282,7 +282,7 @@ evaluation, and future training without loading the file into memory:
 path
   → regular-file check and 256 MiB cap
   → optional schema read, 16 MiB cap, parse, and supported-keyword preflight
-  → line-by-line read with a 16 MiB line cap
+  → line-by-line read with a 16 MiB line cap and a running total-byte cap
   → strip first-line BOM and CR/LF; ignore blank lines
   → parse one JSON object per non-blank line
   → validate each object against the schema when supplied
@@ -293,7 +293,11 @@ path
 
 Invalid content or an I/O failure exits `1`; usage errors exit `64`. The
 command never executes dataset content, contacts a provider, or modifies the
-file. It does not tokenize or implement full JSON Schema; use
+file. The total cap is enforced on the bytes actually read, so a file that
+grows after the initial metadata check cannot exceed it; inspection stops and
+reports a partial summary with a warning. Splitting, deduplication, and
+shuffling fail without keeping output when the input grows past the cap. It
+does not tokenize or implement full JSON Schema; use
 `vantyx ai dedup` to remove exact duplicate records and `vantyx ai shuffle` to
 reorder them. Schema validation covers the supported subset used by
 `vantyx ai extract`. See [DATASET_INSPECTION.md](DATASET_INSPECTION.md) and
