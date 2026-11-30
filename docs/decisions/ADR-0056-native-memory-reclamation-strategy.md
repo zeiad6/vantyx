@@ -180,6 +180,25 @@ object exists and the temporary is never bound; no other argument can reach it.
 Both sites remain shallow: field and payload values are never freed, and this
 is still a per-expression rule rather than a last-use analysis.
 
+T-157 is the seventh implemented slice: read-only builtins release a provably
+fresh argument after the call. `len`, `contains`, `index_of`,
+`starts_with`/`ends_with`, `sorted`, `reverse`, `enumerate`, `slice`,
+`keys`/`values`, `join`, `split`, `split_whitespace`, `lines`, `replace`,
+`ord`, `int`/`float` with a `Str` argument, map `remove`/`get_or` (the lookup
+key only), and the lexical `path_*` helpers bind each argument once in source
+order and apply `destroy_borrowed_argument`. That helper reuses
+`list_owned`/`map_owned`/`aggregate_owned`/`string_owned`, so only a fresh
+literal, interpolation, concatenation, conversion, or always-fresh builtin
+result is destroyed; bindings, fields, indices, calls, and match results stay
+owned by the program. `trim*` and `repeat` are excluded because their results
+may alias their input, and mutating or retaining builtins (`push`, `insert`,
+`extend`, `pop`, `remove_at`, `sort`, `swap`) are excluded. `remove` and
+`get_or` do not destroy the map (it is mutated or may be copied into the
+result), and `get_or` does not destroy the default, which may be shallow-copied
+into the result. Every destroy runs after the builtin returns and is shallow,
+so element, key, value, field, and payload pointers that escaped into the
+result remain valid.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:

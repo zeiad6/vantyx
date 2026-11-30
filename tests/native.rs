@@ -825,6 +825,298 @@ fn main():
 }
 
 #[test]
+fn read_only_builtins_reclaim_fresh_arguments_in_generated_c() {
+    // Every builtin below only reads its arguments: `len`, `contains`,
+    // `index_of`, affix tests, `sorted`, `reverse`, `enumerate`, `slice`,
+    // `keys`/`values`, `join`, `split*`, `lines`, `replace`, `ord`,
+    // `int`/`float` (Str), map `remove`/`get_or` (key only), and the lexical
+    // `path_*` helpers. A provably fresh literal/interpolation/conversion
+    // argument is a temporary after the call and must be destroyed shallowly.
+    // Bindings stay owned by the program. `trim*` and `repeat` are excluded
+    // because their results may alias their inputs, and mutating builtins are
+    // excluded because they retain or return their arguments.
+    let source = r#"struct P:
+    x: Int
+
+fn main():
+    let xs = [3, 1, 2]
+    let m = {"a": 1, "b": 2}
+    let s = "seed"
+    let parts = ["a", "b"]
+
+    let a1 = len([1, 2, 3])
+    let a2 = len(m)
+    let a3 = len({"k": 1})
+    let a4 = len("{1}")
+    let a5 = len(xs)
+    let a6 = len(s)
+    let a7 = len(str(s))
+    let a8 = len(str(true))
+    let a9 = len(trim(s))
+    let a10 = len(repeat("ab", 3))
+    let a11 = len(repeat("ab", 1))
+    let a12 = len(trim("x" + s))
+
+    let b1 = contains([1, 2, 3], 2)
+    let b2 = contains(m, "a")
+    let b3 = contains({"a": 1}, "a" + s)
+    let b4 = contains("a" + s, "b" + s)
+    let b5 = contains(s, "e")
+    let b6 = contains(["a" + s], "b" + s)
+    let b7 = contains([P(x=1), P(x=2)], P(x=2))
+    let b8 = contains({[1]: 2}, [1])
+
+    let c1 = index_of([1, 2, 3], 2)
+    let c2 = index_of(xs, 3)
+    let c3 = index_of("a" + s, "b")
+    let c4 = index_of("abc", "b")
+    let c5 = index_of(["a" + s], "b" + s)
+
+    let d1 = starts_with("abc", "a")
+    let d2 = starts_with("a" + s, "b" + s)
+    let d3 = ends_with("abc", "c")
+    let d4 = ends_with("a" + s, "b" + s)
+
+    let e1 = sorted([3, 1, 2])
+    let e2 = sorted(xs)
+    let e3 = reverse([1, 2, 3])
+    let e4 = reverse(xs)
+    let e5 = enumerate([1, 2])
+    let e6 = enumerate(xs)
+    let e7 = slice([1, 2, 3], 0, 2)
+    let e8 = slice(xs, 0, 2)
+    let e9 = slice("a" + s, 0, 1)
+    let e10 = slice(s, 0, 1)
+
+    let f1 = keys({"a": 1})
+    let f2 = keys(m)
+    let f3 = values({"a": 1})
+    let f4 = values(m)
+
+    let g1 = join(["a", "b"], "-")
+    let g2 = join(parts, s)
+    let g3 = join(["a" + s], "-" + s)
+
+    let h1 = split("a" + s, "," + s)
+    let h2 = split(s, ",")
+    let h3 = split_whitespace("a" + s)
+    let h4 = split_whitespace(s)
+    let h5 = lines("a" + s)
+    let h6 = lines(s)
+
+    let i1 = replace("a" + s, "b" + s, "c" + s)
+    let i2 = replace(s, "b", "c")
+    let j1 = ord("A" + "")
+    let j2 = ord("A")
+    let k1 = int("4" + "2")
+    let k2 = int("42")
+    let k3 = float("2." + "5")
+    let k4 = float("2.5")
+
+    let l1 = remove({"a": 1}, "a" + s)
+    let l2 = remove(m, "a")
+    let l3 = get_or({"a": 1}, "a" + s, 0)
+    let l4 = get_or(m, "a", 0)
+    let l5 = remove({[1]: 2}, [1])
+
+    let n1 = path_join("a" + s, "b" + s)
+    let n2 = path_join("a", "b")
+    let n3 = path_parent("a" + s)
+    let n4 = path_name("a" + s)
+    let n5 = path_stem("a" + s)
+    let n6 = path_extension("a" + s)
+    let n7 = path_is_absolute("/" + s)
+    let n8 = path_parent("a/b")
+    let n9 = path_name("a/b")
+    let n10 = path_stem("a/b.txt")
+    let n11 = path_extension("a/b.txt")
+    let n12 = path_is_absolute("/a")
+
+    print(xs, m, s, parts)
+    print(a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12)
+    print(b1, b2, b3, b4, b5, b6, b7, b8)
+    print(c1 + c2 + c3 + c4 + c5)
+    print(d1, d2, d3, d4)
+    print(e1, e2, e3, e4, e5, e6, e7, e8, e9, e10)
+    print(f1, f2, f3, f4)
+    print(g1, g2, g3)
+    print(h1, h2, h3, h4, h5, h6)
+    print(i1, i2, j1, j2, k1, k2, k3, k4)
+    print(l1, l2, l3, l4, l5)
+    print(n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // `len`: one fresh list literal, one fresh map literal, and two fresh
+    // strings (`{1}` and `trim("x" + s)`). `str(Str)`, `str(Bool)`,
+    // `trim(borrowed)`, and `repeat(...)` must stay borrowed because their
+    // results may alias an input or be a static literal.
+    assert_eq!(count("vantyx_list_destroy(vantyx_len_arg_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_len_arg_"), 1);
+    assert_eq!(count("free((void*)vantyx_len_arg_"), 2);
+
+    // `contains`: three fresh list literals, two fresh maps (Str and List
+    // key), one fresh haystack, three fresh needles (two Str and one struct),
+    // and one fresh map key.
+    assert_eq!(count("vantyx_list_destroy(vantyx_contains_list_"), 3);
+    assert_eq!(count("vantyx_map_destroy(vantyx_contains_map_"), 2);
+    assert_eq!(count("free((void*)vantyx_contains_haystack_"), 1);
+    assert_eq!(count("free((void*)vantyx_contains_needle_"), 3);
+    assert_eq!(count("free((void*)vantyx_contains_key_"), 1);
+
+    // `index_of`: two fresh lists, one fresh text, one fresh list needle.
+    assert_eq!(count("vantyx_list_destroy(vantyx_index_list_"), 2);
+    assert_eq!(count("free((void*)vantyx_index_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_index_needle_"), 1);
+
+    // Affix tests free both fresh operands.
+    assert_eq!(count("free((void*)vantyx_affix_text_"), 2);
+    assert_eq!(count("free((void*)vantyx_affix_needle_"), 2);
+
+    // Fresh list-copying and list-producing builtins.
+    assert_eq!(count("vantyx_list_destroy(vantyx_sorted_arg_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_reverse_arg_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_enumerate_arg_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_slice_target_"), 1);
+    assert_eq!(count("free((void*)vantyx_slice_target_"), 1);
+
+    // `keys`/`values` copy out of a fresh map, then release it.
+    assert_eq!(count("vantyx_map_destroy(vantyx_keys_map_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_values_map_"), 1);
+
+    // `join` frees a fresh list and separator but not the borrowed pair.
+    assert_eq!(count("vantyx_list_destroy(vantyx_join_list_"), 2);
+    assert_eq!(count("free((void*)vantyx_join_separator_"), 1);
+
+    // Splitting and line iteration copy every part, so fresh inputs go.
+    assert_eq!(count("free((void*)vantyx_split_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_split_separator_"), 1);
+    assert_eq!(count("free((void*)vantyx_split_ws_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_lines_text_"), 1);
+
+    // `replace` frees all three fresh operands.
+    assert_eq!(count("free((void*)vantyx_replace_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_replace_pattern_"), 1);
+    assert_eq!(count("free((void*)vantyx_replace_replacement_"), 1);
+
+    // Conversions and scalar text helpers.
+    assert_eq!(count("free((void*)vantyx_ord_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_int_arg_"), 1);
+    assert_eq!(count("free((void*)vantyx_float_arg_"), 1);
+
+    // The map is retained by the program or mutated, so only a fresh lookup
+    // key is released; a fresh structural key uses the shallow list destroy.
+    assert_eq!(count("free((void*)vantyx_remove_key_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_remove_key_"), 1);
+    assert_eq!(count("free((void*)vantyx_get_or_key_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_remove_map_"), 0);
+    assert_eq!(count("vantyx_map_destroy(vantyx_get_or_map_"), 0);
+
+    // Path helpers always allocate their results.
+    assert_eq!(count("free((void*)vantyx_path_base_"), 1);
+    assert_eq!(count("free((void*)vantyx_path_child_"), 1);
+    assert_eq!(count("free((void*)vantyx_path_source_"), 5);
+
+    // Escaped bindings and their storage must never be destroyed.
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_xs"));
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_parts"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_m"));
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+}
+
+#[test]
+fn read_only_builtins_reclaim_fresh_arguments_match() {
+    // Repeated fresh arguments to every read-only builtin exercise the
+    // reclamation sites; the final borrowed prints and structural-key lookups
+    // prove that escaped bindings and shallow-copied nested values remain
+    // valid after the temporary containers are released.
+    assert_same(
+        "read-only-builtin-reclamation",
+        r#"struct P:
+    x: Int
+
+fn main():
+    let xs = [3, 1, 2]
+    let m = {"a": 1, "b": 2}
+    let s = "  seed  "
+    let parts = ["a", "b"]
+    let sk = {[1]: 10}
+    var total = 0
+    for i in range(0, 1000):
+        total = total + len([i, i + 1])
+        total = total + len({"k": i})
+        total = total + len("{i}")
+        total = total + len(str(s))
+        total = total + len(str(true))
+        total = total + len(trim(s))
+        total = total + len(repeat("ab", 3))
+        total = total + len(repeat("ab", 1))
+        total = total + len(trim("x" + s))
+        if contains([i, i + 1], i):
+            total = total + 1
+        if contains({"k": i}, "k"):
+            total = total + 1
+        if contains("a" + s + str(i), "seed"):
+            total = total + 1
+        if contains([P(x=i), P(x=i + 1)], P(x=i + 1)):
+            total = total + 1
+        if contains({[i]: i}, [i]):
+            total = total + 1
+        if index_of([i, i + 1], i + 1) == 1:
+            total = total + 1
+        if index_of("a" + s + str(i), "seed") >= 0:
+            total = total + 1
+        if starts_with("a" + s, "  seed") or ends_with("a" + s, "seed  "):
+            total = total + 1
+        total = total + len(sorted([i + 2, i, i + 1]))
+        total = total + len(reverse([i, i + 1]))
+        total = total + len(enumerate([i, i + 1]))
+        total = total + len(slice([i, i + 1, i + 2], 1, 3))
+        total = total + len(slice("abcd" + str(i), 1, 3))
+        total = total + len(keys({"k": i}))
+        total = total + len(values({"k": i}))
+        total = total + len(join(["a" + str(i), "b"], "-"))
+        total = total + len(split("a" + str(i) + ",b", ","))
+        total = total + len(split_whitespace("a " + str(i)))
+        total = total + len(lines("a" + str(i) + "\nb"))
+        total = total + len(replace("abc" + str(i), "b", "X"))
+        total = total + ord("A" + "")
+        total = total + int("4" + "2")
+        total = total + len(str(float("2." + "5")))
+        if remove({"k": i}, "k" + ""):
+            total = total + 1
+        total = total + get_or({"k": i}, "k" + "", 0)
+        total = total + len(path_join("a" + str(i), "b"))
+        total = total + len(path_parent("a" + str(i) + "/b"))
+        total = total + len(path_name("a" + str(i) + "/b"))
+        total = total + len(path_stem("a" + str(i) + "/b.txt"))
+        total = total + len(path_extension("a" + str(i) + "/b.txt"))
+        if path_is_absolute("/" + str(i)):
+            total = total + 1
+    print(total)
+    print(xs, m, s, parts, sk)
+    print(sorted(xs), reverse(xs), keys(m), values(m))
+    print(split(s, " "))
+    print(join(parts, "-"))
+    print(contains(sk, [1]), get_or(sk, [1], 0))
+    print(remove({[2]: 20}, [2]))
+    print(xs, m, s)
+"#,
+    );
+}
+
+#[test]
 fn functions_use_lexical_globals_matching() {
     // A callee resolves names against its own frame and the program's global
     // scope. Caller locals with the same name must not shadow the global.
