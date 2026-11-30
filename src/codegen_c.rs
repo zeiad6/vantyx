@@ -2113,12 +2113,20 @@ impl<'a> Emitter<'a> {
             return built;
         }
 
+        // String concatenation copies both operands into a new buffer, so a
+        // provably fresh operand is a temporary after the copy. An effect-free
+        // fresh operand (for example `"{1}"`) is bound only so it can be
+        // released; binding it cannot reorder observable behavior.
+        let concat_cleanup = op == BinOp::Add
+            && matches!(result_ty, IrType::Str)
+            && (crate::ownership::string_owned(lhs) || crate::ownership::string_owned(rhs));
+
         // Bind both operands whenever either one has effects. Semantically
         // both are always evaluated left to right, and some lowerings (Unit
         // equality) render a constant result and would otherwise drop an
         // effectful operand entirely. Hoisting both also guarantees the
         // source order regardless of the C compiler's argument order.
-        if has_effects(lhs) || has_effects(rhs) {
+        if has_effects(lhs) || has_effects(rhs) || concat_cleanup {
             let left_name = self.fresh("lhs");
             let right_name = self.fresh("rhs");
             let left_value = self.expr(lhs);
@@ -2132,16 +2140,39 @@ impl<'a> Emitter<'a> {
                 result_ty,
                 span,
             );
-            format!(
-                "({{ {} {} = {}; {} {} = {}; {}; }})",
-                self.ctype(&lhs.ty),
-                left_name,
-                left_value,
-                self.ctype(&rhs.ty),
-                right_name,
-                right_value,
-                body
-            )
+            let mut cleanup = String::new();
+            if crate::ownership::string_owned(lhs) {
+                cleanup.push_str(&format!("free((void*){left_name}); "));
+            }
+            if crate::ownership::string_owned(rhs) {
+                cleanup.push_str(&format!("free((void*){right_name}); "));
+            }
+            if cleanup.is_empty() {
+                format!(
+                    "({{ {} {} = {}; {} {} = {}; {}; }})",
+                    self.ctype(&lhs.ty),
+                    left_name,
+                    left_value,
+                    self.ctype(&rhs.ty),
+                    right_name,
+                    right_value,
+                    body
+                )
+            } else {
+                let result_name = self.fresh("concat_result");
+                format!(
+                    "({{ {} {} = {}; {} {} = {}; {} {} = {}; {cleanup}{result_name}; }})",
+                    self.ctype(&lhs.ty),
+                    left_name,
+                    left_value,
+                    self.ctype(&rhs.ty),
+                    right_name,
+                    right_value,
+                    self.ctype(result_ty),
+                    result_name,
+                    body
+                )
+            }
         } else {
             let left_value = self.expr(lhs);
             let right_value = self.expr(rhs);

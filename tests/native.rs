@@ -1036,6 +1036,87 @@ fn main():
 }
 
 #[test]
+fn two_operand_string_concat_reclaims_fresh_operands_in_generated_c() {
+    // `vantyx_str_concat` copies both operands into a new buffer. A provably
+    // fresh operand is therefore a temporary after the copy, including an
+    // effect-free single-value interpolation such as `"{1}"`. Borrowed
+    // strings (`str(Str)`, `trim` of borrowed input, `repeat` with count 1)
+    // must never be freed, and a 3+ operand chain keeps its builder path.
+    let source = r#"fn main():
+    let s = "seed"
+    let c1 = "value=" + str(1)
+    let c2 = "{1}" + "{2}"
+    let c3 = str(1) + str(2)
+    let c4 = "x" + s
+    let c5 = str(s) + "y"
+    let c6 = trim(" x " + s) + "z"
+    let c7 = trim(s) + "z"
+    let c8 = repeat("ab", 1) + "!"
+    let c9 = "a" + str(1) + "b"
+    print(c1, c2, c3, c4, c5, c6, c7, c8, c9)
+    print(s)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // c1 frees `str(1)`; c2 frees both single-value interpolations; c3 frees
+    // both conversions; c6 frees `trim` of a fresh concatenation. c4, c5, c7,
+    // and c8 have no owned operand. c9 uses the builder path, which frees its
+    // fresh operand through `vantyx_interp_str_`, not the concat cleanup.
+    assert_eq!(count("free((void*)vantyx_lhs_"), 3);
+    assert_eq!(count("free((void*)vantyx_rhs_"), 3);
+    assert_eq!(count("free((void*)vantyx_interp_str_"), 1);
+
+    // The escaped binding is never released.
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+}
+
+#[test]
+fn two_operand_string_concat_reclaims_fresh_operands_match() {
+    // Fresh operands on either side, both sides, and nested in a longer chain
+    // exercise the two-operand cleanup while the final prints prove that
+    // escaped bindings and copied results stay valid. `str(Str)`, `trim` of
+    // borrowed input, and `repeat` stay borrowed and must not be freed.
+    assert_same(
+        "two-operand-string-concat-reclamation",
+        r#"fn main():
+    let s = "seed"
+    let fresh = "a" + str(1)
+    var total = 0
+    for i in range(0, 1000):
+        total = total + len("value=" + str(i))
+        total = total + len(str(i) + "value=")
+        total = total + len(str(i) + str(i + 1))
+        total = total + len("{i}" + "{i + 1}")
+        total = total + len(trim(" x " + str(i)) + "z")
+        total = total + len(str(s) + "y")
+        total = total + len(trim(s) + "z")
+        total = total + len(repeat("ab", 1) + "!")
+        total = total + len("a" + str(i) + "b")
+        total = total + len(("a" + str(i)) + ("b" + str(i)))
+        if "value=" + str(i) == "value=" + str(i):
+            total = total + 1
+    print(total)
+    print(s)
+    print(fresh)
+    print("value=" + str(7), str(8) + "tail", "{9}" + "{10}")
+    print(trim("  x  ") + "!", repeat("ab", 1) + "!")
+    print(str(s) + "/", "prefix/" + s)
+"#,
+    );
+}
+
+#[test]
 fn read_only_builtins_reclaim_fresh_arguments_match() {
     // Repeated fresh arguments to every read-only builtin exercise the
     // reclamation sites; the final borrowed prints and structural-key lookups

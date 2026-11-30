@@ -199,6 +199,20 @@ into the result. Every destroy runs after the builtin returns and is shallow,
 so element, key, value, field, and payload pointers that escaped into the
 result remain valid.
 
+T-158 is the eighth implemented slice: a two-operand string `+` releases each
+operand that `string_owned` proves fresh after `vantyx_str_concat` copies both
+operands into the result. The lowering binds both operands in source order and
+then evaluates the concatenation into a temporary, frees the owned operand or
+operands, and yields the temporary. An effect-free fresh operand, such as a
+single-value interpolation `"{1}"`, is bound only for this cleanup; because it
+has no effects, binding cannot reorder observable behavior. Chains of three or
+more operands keep the builder path, which already frees fresh string parts
+after appending them (T-155). Borrowed operands (`str(Str)`, `trim` of borrowed
+input, `repeat`, bindings, fields, indices, calls, and match results) are never
+freed, and the result is always a fresh allocation, so the cleanup cannot
+alias it. This remains a per-expression, shallow rule: nested element, key,
+value, field, and payload storage is not reclaimed.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:
