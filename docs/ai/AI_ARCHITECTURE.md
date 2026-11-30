@@ -237,11 +237,14 @@ path
   → tensor-range, block-size, dtype, and overlap validation
   → for an index: bounded weight-map parse, lexical and canonical path checks,
     per-shard validation, and index/header tensor-name cross-checks
-  → streaming SHA-256 over the whole file (and every shard)
+  → streaming SHA-256 over the whole file (and every shard), bounded by the
+    size observed at open
   → text or --json summary
 ```
 
 It never loads tensor payloads, executes model code, or accesses the network.
+A file that grows during hashing is detected with a one-byte probe; the digest
+covers the size observed at open and the summary carries a warning.
 GGUF versions 2 and 3, Safetensors, and Safetensors shard indexes are supported.
 The digest is suitable for recording next to prompts, evaluation fixtures, and
 RAG indexes; an index summary includes each shard digest. Model

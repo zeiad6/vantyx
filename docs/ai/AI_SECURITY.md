@@ -74,6 +74,9 @@ privilege, and honest documentation of residual risk.
   length. A file that grows during a scan stops at the cap: inspection returns
   a partial summary with a warning, while operations that produce output fail
   and keep no output.
+- Model inspection captures the file size at open and bounds the SHA-256 pass
+  to that size, probing one extra byte for growth. A file that grows during
+  inspection cannot make the hash pass read without bound.
 - Every retrieval hit carries a source path and line range. Retrieved text is
   untrusted input.
 - Grounded generation (`vantyx ai ask`) sends retrieved text to the selected
