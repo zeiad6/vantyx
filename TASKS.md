@@ -1600,7 +1600,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-158 — Reclaim fresh operands of two-operand string concatenation
 - Priority: P1 (native memory reclamation)
-- Status: VERIFIED locally on 2026-11-30; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-30; committed as `ff8a278`; CI pending
 - Description: A two-operand native string `+` lowered to `vantyx_str_concat`, which copies both operands into a new buffer, but a provably fresh operand such as `str(i)`, `"{i}"`, `trim(fresh)`, `replace(...)`, or `join(...)` was retained after the copy. T-158 binds both operands in source order, evaluates the concatenation into a temporary, frees each operand that `string_owned` proves fresh, and yields the temporary. An effect-free fresh operand such as `"{1}"` is bound only for cleanup, so binding cannot reorder observable behavior. Chains of three or more operands keep the existing builder path, which already frees fresh string parts after appending them (T-155). Borrowed operands (`str(Str)`, `trim` of borrowed input, `repeat`, bindings, fields, indices, calls, and match results) are never freed, and the concatenation result is always a fresh allocation, so cleanup cannot alias it.
 - Acceptance: a fresh left operand, right operand, or both are freed after the concatenation; an effect-free fresh interpolation is freed; `str(Str)`, `trim(borrowed)`, and `repeat` operands are not freed; 3+ operand chains keep their existing cleanup; output, exit codes, evaluation order, and diagnostics are unchanged; every destroy is shallow, so nested element, key, value, field, and payload storage that escaped into the result remains valid.
 - Dependencies: ADR-0056 Stage 2, T-121, T-122, T-151, T-155, T-157.
