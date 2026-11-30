@@ -91,13 +91,13 @@ no feature is claimed without implementation, tests, and observed evidence.
    text, and recoverable `Result`-based errors, after the prerequisite
    error-handling and module design.
 6. **Tooling:** multiline history search, field completion, advanced LSP
-   features (references, rename, semantic tokens, incremental sync, cross-file
-   navigation), lint suppression/configuration, formatter line wrapping, and a
+   features (semantic tokens, incremental sync, cross-file navigation), lint
+   suppression/configuration, formatter line wrapping, and a
    package manager after the recorded threat model and preconditions
    (T-019/T-020/T-034/T-138). The formatter, expanded linter, multiline input,
    local project manifest, file-based test runner, safe build cleaning, and
-   single-buffer LSP are implemented; no package downloads or advanced LSP
-   features exist yet.
+   single-buffer LSP with references and conservative rename are implemented;
+   no package downloads or remaining advanced LSP features exist yet.
 7. **Generics, traits, closures, iterators, `Result`/`?`, and FFI** in
    evidence-driven order.
 8. **Debug information, optimization, cross-platform CI, and an independent

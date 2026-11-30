@@ -99,7 +99,8 @@ Language identity, syntax, gradual type model, memory strategy, compiler pipelin
 - [x] Local project manifest and scaffolding (`vantyx init`/`new`, T-131); no downloads
 - [ ] Package manager and registry implementation; the threat model and preconditions are recorded in `docs/package-security.md` (T-138), but no registry, download, or lockfile exists
 - [x] Single-buffer stdio LSP (`vantyx lsp`) with diagnostics, formatting, symbols, completion, hover, and definition (T-137)
-- [ ] Advanced LSP features: references, rename, semantic tokens, incremental sync, workspace folders, cross-file navigation
+- [x] Single-buffer references, prepare-rename, and conservative rename (T-141)
+- [ ] Advanced LSP features: semantic tokens, incremental sync, workspace folders, cross-file navigation
 
 ## Phase AI — AI-native toolchain
 

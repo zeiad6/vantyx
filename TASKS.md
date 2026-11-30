@@ -1415,7 +1415,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-139 — File-based test runner
 - Priority: P1 (developer experience)
-- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-29; commit `a7f0263`; CI pending
 - Description: Vantyx had no `vantyx test` command and no project-level way to run Vantyx programs as tests. A test framework or test attributes would require core language changes, and running tests in-process would leak globals and output and could not kill a hang.
 - Acceptance: `vantyx test [path]` discovers `.vtx` files under a project's `tests/` directory, an explicit tests directory, or one explicit file. Tests run in byte-sorted order in separate `vantyx run` processes with the project directory as the working directory. A test passes when it exits `0`. Passing output is captured and discarded; failing output is printed with a 64 KiB per-stream cap. `--filter <text>` selects by relative path, `--list` prints without running, and `--timeout <seconds>` bounds each test with `0` disabling the limit. Hidden entries and symbolic links are skipped; the walk is capped at 10,000 files and depth 64. No dependency or network access.
 - Dependencies: ADR-0062, ADR-0064, T-131.
@@ -1426,7 +1426,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-140 — Safe project build cleaning
 - Priority: P2 (developer experience)
-- Status: VERIFIED locally on 2026-11-29; commit pending; CI pending
+- Status: VERIFIED locally on 2026-11-29; commit `a7f0263`; CI pending
 - Description: Project builds write `target/<name>`, but there was no command to remove that output, and deleting a path named `target` without checks would be unsafe around symbolic links and regular files.
 - Acceptance: `vantyx clean [dir]` removes `target/` only from a directory containing `vantyx.toml`. It refuses a `target` that is a symbolic link or a regular file, leaves it untouched, and exits `1`. A missing `target` is reported and exits `0`. It has no dry-run, confirmation, trash, or selective artifact removal.
 - Dependencies: ADR-0062, ADR-0064, T-131.
@@ -1434,3 +1434,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: `src/test_runner.rs` covers removal, a missing target, a missing manifest, a regular-file target, and a symbolic-link target. `tests/tooling.rs` covers end-to-end removal, a repeated clean, a missing manifest, a regular-file target, and a symlinked target preserving the outside directory.
 - Verification: 2026-11-29 — `cargo test --lib test_runner::` = 12 passed; `cargo test --test tooling` = 28 passed; the full 1000-test gate, clippy, and rustfmt passed. Manual `vantyx clean` removed a target and then reported `nothing to clean`.
 - Scope limits: Removes the whole `target/` directory only; no dry-run, confirmation, rollback, trash, or artifact selection. A project directory is resolved through `fs::canonicalize`, so the reported path is canonical.
+
+### T-141 — Lexically resolved LSP references and rename
+- Priority: P2 (editor integration)
+- Status: VERIFIED locally on 2026-11-29; commit `e51c2a5`; CI pending
+- Description: The single-buffer language server (T-137) had no references or rename. A text-only implementation would rewrite shadowed bindings, fields, and strings, so the feature needed lexical binding resolution rather than identifier search.
+- Acceptance: `textDocument/references` returns the declaration and uses of a resolved binding and honors `includeDeclaration`; `textDocument/prepareRename` returns the identifier range and placeholder or `null`; `textDocument/rename` returns one `WorkspaceEdit` with position-sorted edits. Resolution covers functions, structs, enums, variants, parameters, `let`/`var` bindings, `for` variables, and pattern bindings; shadowed bindings stay separate. Rename refuses keywords, builtin functions, reserved type names, invalid identifiers, and any name used by another binding or unresolved identifier in the file, so it cannot shadow an import. Go-to-definition uses the same resolver so locals and shadowed names navigate correctly. No dependency or network access.
+- Dependencies: T-137, ADR-0063, ADR-0037, ADR-0061.
+- Implementation: `src/lsp_resolve.rs` walks the parsed AST with a scope stack and records bindings and occurrences, resolving type positions only against top-level struct/enum declarations and pattern variants globally. `src/lsp.rs` adds the three request handlers, capabilities (`referencesProvider`, `renameProvider.prepareProvider`), position-sorted `WorkspaceEdit` construction, and resolver-backed `definition`. `docs/lsp.md` and ADR-0065 document the scope and conservative rename rule; README, AGENTS, PROJECT_STATUS, and the roadmaps link them.
+- Tests: `src/lsp_resolve.rs` has 10 unit tests for functions, parameters, locals, shadowing, `for`/`match` bindings, struct annotations and constructors, enum variants, declaration exclusion, cursor lookup, and identifier validation. `src/lsp.rs` has 25 unit tests, including references, prepare-rename, rename with shadowing, refusal of keywords/builtins/reserved types/collisions/invalid names, and refusal to shadow an imported name, struct-type rename, server dispatch, and resolver-backed definition. `tests/lsp.rs` has 4 tests, including one that drives references, prepare-rename, successful rename, and refused rename over the real stdio server.
+- Verification: 2026-11-29 — `cargo test --lib lsp` = 35 passed (25 server and 10 resolver); `cargo test --test lsp` = 4 passed; full `VANTYX_CC=clang cargo test` = 1020 passed (596 library + 18 CLI + 63 AI + 145 e2e + 4 LSP + 166 native + 28 tooling); clippy `-D warnings` and `cargo fmt --check --all` clean.
+- Scope limits: Single-buffer only. Cross-file references and rename, imported names, struct fields, named argument labels, semantic tokens, incremental sync, workspace folders, and editor extensions remain unsupported. Rename refuses some names that would be safe in a disjoint scope, and unresolved names return `null` rather than a guess. The resolver is a tooling approximation, not the semantic oracle.
