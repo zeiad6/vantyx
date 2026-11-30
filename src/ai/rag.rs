@@ -1314,15 +1314,18 @@ impl RagIndex {
         // truncating. Hybrid fusion must also see the complete per-mode
         // rankings: reciprocal-rank fusion is not top-k decomposable, and a
         // document just past a per-list cutoff can appear in both lists and
-        // outrank every truncated result. Both sub-searches already score the
-        // whole index, so retaining their full rankings adds no ranking work.
-        // Diversity reranking and deduplication need a wider pool than the final
-        // top-k so duplicates cannot starve the result; hybrid results are
-        // capped to that pool after fusion.
-        let candidate_limit = if filter.is_active() || mode == SearchMode::Hybrid {
+        // outrank every truncated result. Deduplication and diversity also
+        // need the full ranking: a fixed candidate pool can be entirely
+        // duplicate text, leaving fewer than `limit` unique results even when
+        // the index contains enough of them. Both sub-searches already score
+        // the whole index, so retaining their full rankings adds no ranking
+        // work. Diversity still caps its MMR pool after deduplication.
+        let candidate_limit = if filter.is_active()
+            || mode == SearchMode::Hybrid
+            || deduplicate
+            || diversity.is_some()
+        {
             self.chunks.len()
-        } else if diversity.is_some() || deduplicate {
-            diversity_candidates(limit)
         } else {
             limit
         };
@@ -1455,14 +1458,14 @@ impl RagIndex {
             }
         };
 
-        let mut hits = if deduplicate {
+        let mut hits = if deduplicate || diversity.is_some() {
             deduplicate_hits(hits)
         } else {
             hits
         };
         if let Some(lambda) = diversity {
-            // Hybrid fusion needs the full rankings, but MMR similarity work is
-            // bounded by the same candidate pool used for single-mode search.
+            // Deduplication already ran, so duplicates cannot consume the MMR
+            // pool. The pool bounds similarity work, not ranking.
             let pool = diversity_candidates(limit);
             if hits.len() > pool {
                 hits.truncate(pool);
@@ -1474,7 +1477,7 @@ impl RagIndex {
         }
     }
 
-    /// Applies exact-text deduplication and deterministic MMR selection.
+    /// Applies deterministic MMR selection to already-deduplicated hits.
     ///
     /// Similarity uses stored vectors when every candidate has one; otherwise
     /// it uses token Jaccard similarity over the chunk text, so lexical-only
@@ -1485,7 +1488,6 @@ impl RagIndex {
         lambda: f32,
         limit: usize,
     ) -> Result<Vec<RetrievalHit>, AiError> {
-        let hits = deduplicate_hits(hits);
         if hits.len() <= 1 {
             return Ok(hits);
         }
@@ -2718,6 +2720,69 @@ mod tests {
             .unwrap();
         assert_eq!(single.len(), 1);
         assert_eq!(single[0], baseline[0]);
+    }
+
+    #[test]
+    fn duplicate_heavy_pool_cannot_starve_dedup_or_diversity() {
+        // More duplicate copies than the old 20-hit candidate pool. The
+        // unique chunks rank below them, so a fixed pool would suppress the
+        // duplicates and return fewer than the requested limit.
+        let mut chunks = Vec::new();
+        let mut vectors = Vec::new();
+        let unit = |cosine: f32| {
+            let sine = (1.0 - cosine * cosine).sqrt();
+            Vector::new(vec![cosine, sine]).unwrap()
+        };
+        for index in 0..30 {
+            let id = format!("dup{index:02}");
+            chunks.push(Chunk {
+                id: format!("{id}.md#L1-L1#{id}"),
+                source: format!("{id}.md"),
+                start_line: 1,
+                end_line: 1,
+                text: "duplicate retrieval text".to_string(),
+            });
+            vectors.push(unit(1.0));
+        }
+        for (index, cosine) in [0.9, 0.8, 0.7].into_iter().enumerate() {
+            let id = format!("unique{index}");
+            chunks.push(Chunk {
+                id: format!("{id}.md#L1-L1#{id}"),
+                source: format!("{id}.md"),
+                start_line: 1,
+                end_line: 1,
+                text: format!("unique retrieval text {index}"),
+            });
+            vectors.push(unit(cosine));
+        }
+        let index = RagIndex::new("test", "test-embedding", 2, chunks, vectors).unwrap();
+        let query = Vector::new(vec![1.0, 0.0]).unwrap();
+
+        let deduped = index
+            .search_dedup("retrieval", Some(&query), SearchMode::Semantic, 3)
+            .unwrap();
+        assert_eq!(deduped.len(), 3);
+        let texts: HashSet<&str> = deduped.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), 3);
+        assert!(
+            deduped
+                .iter()
+                .any(|hit| hit.text == "duplicate retrieval text")
+        );
+
+        let diverse = index
+            .search_with_source_diverse(
+                "retrieval",
+                Some(&query),
+                SearchMode::Semantic,
+                3,
+                None,
+                0.7,
+            )
+            .unwrap();
+        assert_eq!(diverse.len(), 3);
+        let texts: HashSet<&str> = diverse.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), 3);
     }
 
     #[test]

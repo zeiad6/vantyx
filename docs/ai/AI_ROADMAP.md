@@ -220,10 +220,11 @@ CLI cancellation keybinding and local-model evidence remain open.
       deletion pruning, and an explicit empty-index representation (ADR-0024).
 - [x] Deterministic MMR diversity reranking with exact-duplicate suppression
       and cosine/Jaccard similarity (`--diverse`, ADR-0025).
-- [x] Opt-in exact-text deduplication across the ranked candidate pool
-      (`--dedup` for `search` and `ask`): keeps the highest-ranked copy, widens
-      the pool so top-k can still fill, and reports the flag in JSON. Near
-      duplicates, paraphrases, and semantic redundancy are not detected.
+- [x] Opt-in exact-text deduplication over the whole ranked index
+      (`--dedup` for `search` and `ask`): keeps the highest-ranked copy so top-k
+      can still fill even when duplicates dominate the top, and reports the flag
+      in JSON. Near duplicates, paraphrases, and semantic redundancy are not
+      detected.
 - [ ] Arbitrary key/value metadata fields and measured reranking quality.
 - [ ] Licensed multi-document corpus; latency and memory measurements.
 - [x] Grounded answers with numbered sources: citation-marker resolution,

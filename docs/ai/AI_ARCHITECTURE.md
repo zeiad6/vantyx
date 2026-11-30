@@ -558,19 +558,20 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   checksum (`benchmarks/ai/results/bm25-build-2026-11-29.txt`).
 - Search scans vectors linearly. This is honest for local corpora and is not a
   production vector database.
-- `--diverse` (ADR-0025) applies deterministic MMR reranking over a bounded
-  wider candidate pool, suppresses identical trimmed chunk text, uses cosine
-  similarity when every candidate has a vector and BM25-token Jaccard
-  otherwise, and normalizes relevance by the best candidate score. Similarity
+- `--diverse` (ADR-0025) ranks the whole index, suppresses identical trimmed
+  chunk text, and applies deterministic MMR reranking over a bounded candidate
+  pool. It uses cosine similarity when every candidate has a vector and
+  BM25-token Jaccard otherwise, and normalizes relevance by the best candidate
+  score. Similarity
   is computed lazily only for pairs involving a selected hit, so a filtered
   search that ranks the whole index keeps O(n) memory instead of allocating an
   n-by-n matrix. Chunk overlap never pushes a chunk past `--chunk-chars`. It is
   a context-efficiency control; measured retrieval-quality improvement is not
   claimed.
 - `--dedup` suppresses chunks whose trimmed text is identical before truncation,
-  keeping the highest-ranked copy. It widens the candidate pool so duplicates
-  cannot starve `--top-k`, and `ask` accepts it for the sources it sends to the
-  provider. It is exact-text matching only: near-duplicates, paraphrases, and
+  keeping the highest-ranked copy. It ranks the whole index so a duplicate-heavy
+  top cannot starve `--top-k`, and `ask` accepts it for the sources it sends to
+  the provider. It is exact-text matching only: near-duplicates, paraphrases, and
   semantic redundancy are not detected. MMR already performs this suppression.
 - Evaluation reports recall@k, precision@k, MRR, binary NDCG@k, and per-query
   retrievals over exact chunk-id or source-path labels. Each label is credited
