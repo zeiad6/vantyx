@@ -67,8 +67,11 @@ The tooling branch's T-128–T-141 labels collide with core. Apply these canonic
 | T-187 | Tooling output confinement, explicit no-shell contract, and portable capability fixtures |
 | T-188 | Explicit `E0401` rejection for non-Unix native builds with platform-specific tests and documentation |
 | T-189 | Restrict benchmark executables to trusted in-tree Vantyx build outputs with path-policy tests |
+| T-190 | NVIDIA NIM configuration, independent connect timeout, and offline verification |
+| T-191 | Behavior-preserving `lower_stmt` decomposition and IR documentation correction |
+| T-192 | Preserve output-path guard ordering and make early-exit stdin tests race-tolerant |
 
-New work after T-189 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
+New work after T-192 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
 
 ## ADR number allocation
 

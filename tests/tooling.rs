@@ -61,7 +61,17 @@ fn vantyx_in(directory: &Path, args: &[&str], stdin: Option<&str>) -> Run {
     {
         let mut input = child.stdin.take().expect("child stdin");
         if let Some(text) = stdin {
-            input.write_all(text.as_bytes()).expect("write stdin");
+            if let Err(error) = input.write_all(text.as_bytes()) {
+                // A command that rejects its arguments may exit before the
+                // parent finishes writing. Its exit code and stderr remain
+                // the assertions; only this expected closed-pipe race is
+                // tolerated, never another stdin failure.
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe,
+                    "write stdin: {error}"
+                );
+            }
         }
     }
     let output = child.wait_with_output().expect("wait for vantyx");

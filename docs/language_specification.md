@@ -958,7 +958,7 @@ Interpreter guarantees:
   with `E0401`.
 
 Native backend guarantees (supported subset):
-- non-Unix native builds are rejected before IR lowering with `E0401` and a help message explaining that generated C currently requires POSIX headers and APIs; the interpreter and non-native tooling remain available (T-188);
+- non-Unix native builds are rejected before C emission with `E0401` and a help message explaining that generated C currently requires POSIX headers and APIs; the interpreter and non-native tooling remain available (T-188);
 - checked integer arithmetic, division, and range operations;
 - no uninitialized global reads (`R0009`);
 - allocation failure terminates with a runtime error rather than continuing;

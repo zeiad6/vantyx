@@ -1911,7 +1911,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Priority: P1 (platform honesty and no silent miscompilation)
 - Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; Windows CI pending
 - Description: `project_build_uses_the_target_directory` reached the C compiler on Windows and failed because generated C includes POSIX `dirent.h`. That is a platform boundary, not a fixture path issue.
-- Acceptance: Non-Unix native builds stop before IR lowering with `E0401` and a concrete help message; no executable is produced. Unix native builds and interpreter/tooling behavior remain unchanged, and tests cover both outcomes rather than skipping the Windows case.
+- Acceptance: Non-Unix native builds stop before C emission with `E0401` and a concrete help message; no executable is produced. Unix native builds and interpreter/tooling behavior remain unchanged, and tests cover both outcomes rather than skipping the Windows case.
 - Dependencies: T-187, native POSIX backend and cross-platform matrix.
 - Implementation: `src/main.rs::build_file` adds a non-Unix early rejection; `tests/tooling.rs` keeps the Unix success test and adds a non-Unix rejection test; the language specification and security notes document the boundary.
 - Tests: Linux tooling suite and Clippy pass. GitHub Actions Windows build/library/tooling/LSP results are required before the task is marked verified on Windows.
@@ -1928,3 +1928,25 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: Default release/debug paths are accepted; `/tmp/vantyx` and `target/release/not-vantyx` are rejected. Existing four no-shell/output tests and the three-run tooling benchmark still pass.
 - Verification: Full Rust and Python suites pass; SonarCloud result pending after push.
 - Scope limits: Custom out-of-tree compilers are no longer accepted by this benchmark. Users can still place any explicitly trusted Vantyx build in `target/release` or `target/debug`. This is not a claim that an in-tree binary is inherently safe.
+
+### T-191 — Decompose `lower_stmt` without changing IR semantics
+- Priority: P2 (compiler maintainability)
+- Status: VERIFIED on 2026-12-11; commit `80503e2` and integration merge; CI pending on the integrated tip
+- Description: Sonar reported `src/ir.rs::lower_stmt` cognitive complexity 36 versus the allowed 30. The function also had a stale header claiming all maps were rejected, although statically typed maps are supported.
+- Acceptance: Extract small coherent helpers while preserving statement order, IR types, diagnostics, ownership, evaluation order, tuple destructuring, `?`, globals, local scopes, early returns, and the `E0401` boundary. Correct the header without changing semantics.
+- Dependencies: Integrated core tuple and result-propagation behavior.
+- Implementation: `src/ir.rs` adds `lower_try_init`, `resolve_binding_type`, and `lower_return`, and clarifies statically typed `Map[K,V]` versus `Map[Any,*]` in the header. No other source file changes.
+- Tests: Existing IR and native differential suites plus deterministic fuzzing cover equivalence; no snapshot infrastructure was added.
+- Verification: `cargo test --lib ir` = 31 focused tests passed; `cargo test --test native` = 250 passed; Clippy and formatting clean; 100/100 differential cases on seed 1. Draft PR #5 checks and SonarCloud passed. Full integrated suite and integrated PR CI are pending on the merge tip.
+- Scope limits: This is a behavior-preserving decomposition, not an IR redesign, new optimization, or new language feature. The first misplaced local edit was restored; only cloud verification is accepted.
+
+### T-192 — Preserve output guards and stabilize early-exit stdin tests
+- Priority: P1 (diagnostic compatibility and test reliability)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; Windows CI pending
+- Description: The first non-Unix `E0401` guard ran before output-path validation, changing directory/symlink errors from exit 64 to exit 1. A separate tooling test exposed a `BrokenPipe` race when an expected usage-error command exits before its parent finishes writing stdin.
+- Acceptance: Directory and symlink output guards retain exit 64; a valid non-Unix build still rejects with `E0401` before C emission. The test helper tolerates only `BrokenPipe` while retaining exit-code/stderr assertions and rejecting every other stdin error.
+- Dependencies: T-188, T-189.
+- Implementation: Move the non-Unix check to just before `codegen_c::emit_with_sources`; update the specification. Change `tests/tooling.rs` to assert `BrokenPipe` explicitly instead of panicking on that expected early-close race.
+- Tests: Full integrated suite = 1287 passed; tooling suite and Clippy pass. Windows CI is required to verify the non-Unix rejection and both output guards.
+- Verification: Full gate and integrated PR CI pending after push.
+- Scope limits: This does not add Windows native support or hide other stdin errors. It preserves diagnostic behavior and makes the existing test deterministic.
