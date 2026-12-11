@@ -4,7 +4,9 @@
 //! one explicitly named environment variable at call time and are never stored
 //! in this struct, written to disk, or printed.
 
-use super::http::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT, NetworkPolicy};
+use super::http::{
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT, NetworkPolicy,
+};
 use super::provider::{AI_E_CONFIG, AiError};
 use super::retry::{DEFAULT_MAX_RETRIES, MAX_RETRIES};
 use std::env;
@@ -24,6 +26,10 @@ pub struct AiConfig {
     pub api_key_env: String,
     pub allow_network: bool,
     pub timeout: Duration,
+    /// HTTPS connect timeout. The transport caps the effective connect phase
+    /// at each request's total timeout; the default preserves the historical
+    /// min(total timeout, 10 s) behavior.
+    pub connect_timeout: Duration,
     pub max_response_bytes: usize,
     /// Automatic retries after the first attempt. Zero disables retries.
     pub retry_count: u32,
@@ -38,6 +44,7 @@ impl Default for AiConfig {
             api_key_env: DEFAULT_API_KEY_ENV.into(),
             allow_network: false,
             timeout: DEFAULT_TIMEOUT,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             retry_count: DEFAULT_MAX_RETRIES,
         }
@@ -54,6 +61,7 @@ impl fmt::Debug for AiConfig {
             .field("api_key_env", &self.api_key_env)
             .field("allow_network", &self.allow_network)
             .field("timeout", &self.timeout)
+            .field("connect_timeout", &self.connect_timeout)
             .field("max_response_bytes", &self.max_response_bytes)
             .field("retry_count", &self.retry_count)
             .finish()
@@ -95,6 +103,11 @@ impl AiConfig {
             && let Some(milliseconds) = parse_positive_u64(&value)
         {
             config.timeout = Duration::from_millis(milliseconds.clamp(1, 3_600_000));
+        }
+        if let Some(value) = lookup("VANTYX_AI_CONNECT_TIMEOUT_MS")
+            && let Some(milliseconds) = parse_positive_u64(&value)
+        {
+            config.connect_timeout = Duration::from_millis(milliseconds.clamp(1, 3_600_000));
         }
         if let Some(value) = lookup("VANTYX_AI_MAX_RESPONSE_BYTES")
             && let Some(bytes) = parse_positive_u64(&value)
@@ -173,6 +186,8 @@ mod tests {
         assert_eq!(config.provider, "mock");
         assert_eq!(config.endpoint, DEFAULT_ENDPOINT);
         assert!(!config.allow_network);
+        assert_eq!(config.timeout, DEFAULT_TIMEOUT);
+        assert_eq!(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
         assert_eq!(config.retry_count, DEFAULT_MAX_RETRIES);
         assert!(!format!("{config:?}").contains("sk-"));
     }
@@ -186,6 +201,7 @@ mod tests {
             ("VANTYX_AI_API_KEY_ENV", "MY_KEY"),
             ("VANTYX_AI_ALLOW_NETWORK", "yes"),
             ("VANTYX_AI_TIMEOUT_MS", "2500"),
+            ("VANTYX_AI_CONNECT_TIMEOUT_MS", "2500"),
             ("VANTYX_AI_MAX_RESPONSE_BYTES", "4096"),
             ("VANTYX_AI_RETRIES", "1"),
         ]));
@@ -194,6 +210,7 @@ mod tests {
         assert_eq!(config.api_key_env, "MY_KEY");
         assert!(config.allow_network);
         assert_eq!(config.timeout, Duration::from_millis(2500));
+        assert_eq!(config.connect_timeout, Duration::from_millis(2500));
         assert_eq!(config.max_response_bytes, 4096);
         assert_eq!(config.retry_count, 1);
     }
@@ -202,10 +219,12 @@ mod tests {
     fn invalid_numbers_keep_defaults() {
         let config = AiConfig::from_lookup(lookup(&[
             ("VANTYX_AI_TIMEOUT_MS", "nope"),
+            ("VANTYX_AI_CONNECT_TIMEOUT_MS", "nope"),
             ("VANTYX_AI_MAX_RESPONSE_BYTES", "0"),
             ("VANTYX_AI_RETRIES", "nope"),
         ]));
         assert_eq!(config.timeout, DEFAULT_TIMEOUT);
+        assert_eq!(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
         assert_eq!(config.max_response_bytes, DEFAULT_MAX_RESPONSE_BYTES);
         assert_eq!(config.retry_count, DEFAULT_MAX_RETRIES);
     }
@@ -214,10 +233,12 @@ mod tests {
     fn clamps_extreme_limits() {
         let config = AiConfig::from_lookup(lookup(&[
             ("VANTYX_AI_TIMEOUT_MS", "999999999"),
+            ("VANTYX_AI_CONNECT_TIMEOUT_MS", "999999999"),
             ("VANTYX_AI_MAX_RESPONSE_BYTES", "999999999"),
             ("VANTYX_AI_RETRIES", "999"),
         ]));
         assert_eq!(config.timeout, Duration::from_secs(3600));
+        assert_eq!(config.connect_timeout, Duration::from_secs(3600));
         assert_eq!(config.max_response_bytes, 64 * 1024 * 1024);
         assert_eq!(config.retry_count, MAX_RETRIES);
     }
@@ -226,6 +247,12 @@ mod tests {
     fn zero_retries_disables_automatic_retries() {
         let config = AiConfig::from_lookup(lookup(&[("VANTYX_AI_RETRIES", "0")]));
         assert_eq!(config.retry_count, 0);
+    }
+
+    #[test]
+    fn zero_connect_timeout_keeps_the_default() {
+        let config = AiConfig::from_lookup(lookup(&[("VANTYX_AI_CONNECT_TIMEOUT_MS", "0")]));
+        assert_eq!(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
     }
 
     #[test]

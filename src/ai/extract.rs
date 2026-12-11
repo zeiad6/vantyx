@@ -8,8 +8,8 @@
 use super::budget::Budget;
 use super::json::Json;
 use super::provider::{
-    AI_E_CONFIG, AI_E_INVALID_REQUEST, AI_E_JSON, AI_E_RESPONSE_TOO_LARGE, AI_E_SCHEMA, AiError,
-    ChatRequest, FinishReason, Message, Provider, ResponseFormat, Usage,
+    AI_E_CONFIG, AI_E_INVALID_REQUEST, AI_E_JSON, AI_E_PROVIDER, AI_E_RESPONSE_TOO_LARGE,
+    AI_E_SCHEMA, AiError, ChatRequest, FinishReason, Message, Provider, ResponseFormat, Usage,
 };
 use super::schema;
 
@@ -135,6 +135,22 @@ pub fn extract(
             .total_tokens
             .saturating_add(response.usage.total_tokens);
 
+        // A length or content_filter stop can leave a syntactically valid JSON
+        // prefix that happens to satisfy the schema. Accepting it would hide
+        // fields the provider cut off, so refuse before parsing.
+        if matches!(
+            response.finish_reason,
+            FinishReason::Length | FinishReason::ContentFilter
+        ) {
+            return Err(AiError::new(
+                AI_E_PROVIDER,
+                format!(
+                    "provider stopped with finish_reason `{}`; the extraction response is incomplete",
+                    response.finish_reason.as_str()
+                ),
+            ));
+        }
+
         let text = response.message.text_content();
         if text.len() > MAX_EXTRACTION_BYTES {
             return Err(AiError::new(
@@ -218,7 +234,13 @@ fn push_repair(request: &mut ChatRequest, invalid_text: &str, reason: &str, sche
     const MAX_INVALID_TEXT: usize = 8 * 1024;
     let mut invalid = invalid_text.to_string();
     if invalid.len() > MAX_INVALID_TEXT {
-        invalid.truncate(MAX_INVALID_TEXT);
+        // `String::truncate` requires a UTF-8 boundary. Model output can put a
+        // multi-byte character across the cap, so walk back to a safe index.
+        let mut end = MAX_INVALID_TEXT;
+        while end > 0 && !invalid.is_char_boundary(end) {
+            end -= 1;
+        }
+        invalid.truncate(end);
         invalid.push_str("\n[truncated]");
     }
     request.messages.push(Message::assistant(invalid));
@@ -251,7 +273,7 @@ fn strip_code_fence(text: &str) -> &str {
 mod tests {
     use super::*;
     use crate::ai::mock::MockProvider;
-    use crate::ai::provider::{ChatResponse, ProviderCapabilities};
+    use crate::ai::provider::{ChatResponse, FinishReason, ProviderCapabilities};
 
     fn schema() -> Json {
         super::super::json::parse(
@@ -291,6 +313,17 @@ mod tests {
         let mut budget = Budget::default();
         let result = extract(&provider, request(), &schema(), &mut budget, 2).unwrap();
         assert_eq!(result.attempts, 2);
+    }
+
+    #[test]
+    fn truncates_multibyte_repair_context_at_a_char_boundary() {
+        let invalid = format!("{}é tail", "a".repeat(8 * 1024 - 1));
+        let provider =
+            MockProvider::from_texts("mock-model", &[invalid.as_str(), r#"{"name":"Ada"}"#]);
+        let mut budget = Budget::default();
+        let result = extract(&provider, request(), &schema(), &mut budget, 1).unwrap();
+        assert_eq!(result.attempts, 2);
+        assert_eq!(result.value.get("name").unwrap().as_str(), Some("Ada"));
     }
 
     #[test]
@@ -354,6 +387,26 @@ mod tests {
         assert_eq!(strip_code_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
         assert_eq!(strip_code_fence("{\"a\":1}"), "{\"a\":1}");
         assert_eq!(strip_code_fence("```json\n{\"a\":1}"), "```json\n{\"a\":1}");
+    }
+
+    #[test]
+    fn rejects_incomplete_responses_even_when_the_visible_json_is_valid() {
+        for finish_reason in [FinishReason::Length, FinishReason::ContentFilter] {
+            let response = ChatResponse {
+                finish_reason: finish_reason.clone(),
+                ..ChatResponse::text("mock-model", r#"{"name":"Ada"}"#)
+            };
+            let provider = MockProvider::new("mock", vec![Ok(response)]);
+            let mut budget = Budget::default();
+            let error = extract(&provider, request(), &schema(), &mut budget, 2).unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER);
+            assert!(error.message.contains(finish_reason.as_str()));
+            assert_eq!(
+                provider.remaining(),
+                0,
+                "must not repair a truncated response"
+            );
+        }
     }
 
     #[test]

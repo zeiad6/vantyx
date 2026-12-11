@@ -846,15 +846,21 @@ fn scan_dedup_input(
             &mut reader,
             &mut buffer,
             MAX_DATASET_LINE_BYTES,
+            MAX_DATASET_BYTES,
+            &mut hashed_bytes,
             &mut hasher,
         )
         .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                return Err(format_error(format!(
+                    "dataset grew beyond the {MAX_DATASET_BYTES} byte limit while it was being read"
+                )));
+            }
         };
         line_number += 1;
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         if too_long {
             return Err(format_error(format!(
                 "line {line_number} is longer than {MAX_DATASET_LINE_BYTES} bytes"
@@ -932,15 +938,21 @@ fn write_dedup(
             &mut reader,
             &mut buffer,
             MAX_DATASET_LINE_BYTES,
+            scan.file_bytes,
+            &mut hashed_bytes,
             &mut hasher,
         )
         .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                return Err(format_error(
+                    "dataset changed while it was being deduplicated; no output was kept",
+                ));
+            }
         };
         line_number += 1;
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         if too_long {
             return Err(format_error(format!(
                 "line {line_number} is longer than {MAX_DATASET_LINE_BYTES} bytes"
@@ -1035,15 +1047,21 @@ fn read_shuffle_records(
             &mut reader,
             &mut buffer,
             MAX_DATASET_LINE_BYTES,
+            max_bytes,
+            &mut hashed_bytes,
             &mut hasher,
         )
         .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                return Err(format_error(format!(
+                    "dataset grew beyond the {max_bytes} byte shuffle limit while it was being read"
+                )));
+            }
         };
         line_number += 1;
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         if too_long {
             return Err(format_error(format!(
                 "line {line_number} is longer than {MAX_DATASET_LINE_BYTES} bytes"
@@ -1353,15 +1371,22 @@ fn read_stratified_records(
             &mut reader,
             &mut buffer,
             MAX_DATASET_LINE_BYTES,
+            limits.max_bytes,
+            &mut hashed_bytes,
             &mut hasher,
         )
         .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                return Err(format_error(format!(
+                    "dataset grew beyond the {} byte stratified split limit while it was being read",
+                    limits.max_bytes
+                )));
+            }
         };
         line_number += 1;
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         if too_long {
             return Err(format_error(format!(
                 "line {line_number} is longer than {MAX_DATASET_LINE_BYTES} bytes"
@@ -1745,15 +1770,21 @@ fn scan_split_input(
             &mut reader,
             &mut buffer,
             MAX_DATASET_LINE_BYTES,
+            MAX_DATASET_BYTES,
+            &mut hashed_bytes,
             &mut hasher,
         )
         .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                return Err(format_error(format!(
+                    "dataset grew beyond the {MAX_DATASET_BYTES} byte limit while it was being read"
+                )));
+            }
         };
         line_number += 1;
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         if too_long {
             return Err(format_error(format!(
                 "line {line_number} is longer than {MAX_DATASET_LINE_BYTES} bytes"
@@ -1884,15 +1915,21 @@ fn write_split(
             &mut reader,
             &mut buffer,
             MAX_DATASET_LINE_BYTES,
+            scan.file_bytes,
+            &mut hashed_bytes,
             &mut hasher,
         )
         .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                return Err(format_error(
+                    "dataset changed while it was being split; no output was kept",
+                ));
+            }
         };
         line_number += 1;
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         if too_long {
             return Err(format_error(format!(
                 "line {line_number} is longer than {MAX_DATASET_LINE_BYTES} bytes"
@@ -2040,15 +2077,27 @@ fn inspect_inner(
     let mut schema_invalid_count = 0_u64;
     let mut schema_violations = Vec::new();
     let mut fields: BTreeMap<String, FieldStats> = BTreeMap::new();
+    let mut warnings = Vec::new();
+    let mut limit_exceeded = false;
 
     loop {
-        let outcome = read_line_capped(&mut reader, &mut buffer, max_line_bytes, &mut hasher)
-            .map_err(io_failure)?;
-        let (bytes, too_long) = match outcome {
+        let outcome = read_line_capped(
+            &mut reader,
+            &mut buffer,
+            max_line_bytes,
+            max_bytes,
+            &mut hashed_bytes,
+            &mut hasher,
+        )
+        .map_err(io_failure)?;
+        let too_long = match outcome {
             LineOutcome::Eof => break,
-            LineOutcome::Line { bytes, too_long } => (bytes, too_long),
+            LineOutcome::Line { too_long } => too_long,
+            LineOutcome::LimitExceeded => {
+                limit_exceeded = true;
+                break;
+            }
         };
-        hashed_bytes = hashed_bytes.saturating_add(bytes as u64);
         line_count += 1;
 
         if too_long {
@@ -2126,8 +2175,11 @@ fn inspect_inner(
     }
 
     let sha256 = hasher.finalize_hex();
-    let mut warnings = Vec::new();
-    if hashed_bytes != file_bytes {
+    if limit_exceeded {
+        warnings.push(format!(
+            "file grew beyond the {max_bytes} byte limit; inspection stopped after {hashed_bytes} bytes and the SHA-256 covers only those bytes"
+        ));
+    } else if hashed_bytes != file_bytes {
         warnings.push(format!(
             "file size changed during inspection: expected {file_bytes} bytes, hashed {hashed_bytes}"
         ));
@@ -2243,38 +2295,52 @@ struct FieldStats {
 
 enum LineOutcome {
     Eof,
-    Line { bytes: usize, too_long: bool },
+    Line { too_long: bool },
+    LimitExceeded,
 }
 
 /// Reads one line into `buffer`, hashing every byte, while keeping memory
-/// bounded by `limit`. The rest of an oversized line is consumed and dropped.
+/// bounded by `limit` and total input bounded by `total_limit`.
+///
+/// `total_read` is updated for every byte consumed. When the next chunk would
+/// exceed `total_limit`, the function returns `LimitExceeded` without
+/// consuming it. This closes the time-of-check/time-of-use gap between a
+/// metadata size check and a later read: a file that grows during the read
+/// cannot push the operation past its declared byte cap.
+///
+/// The rest of an oversized line is consumed and dropped, but only while the
+/// total budget allows it.
 fn read_line_capped(
     reader: &mut impl BufRead,
     buffer: &mut Vec<u8>,
     limit: usize,
+    total_limit: u64,
+    total_read: &mut u64,
     hasher: &mut Sha256,
 ) -> io::Result<LineOutcome> {
     buffer.clear();
-    let mut total = 0_usize;
+    let mut line_bytes = 0_usize;
     let mut too_long = false;
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return Ok(if total == 0 {
+            return Ok(if line_bytes == 0 {
                 LineOutcome::Eof
             } else {
-                LineOutcome::Line {
-                    bytes: total,
-                    too_long,
-                }
+                LineOutcome::Line { too_long }
             });
         }
         let newline = available.iter().position(|&byte| byte == b'\n');
         let take = newline.map_or(available.len(), |index| index + 1);
+        let take_u64 = u64::try_from(take).unwrap_or(u64::MAX);
+        if total_read.saturating_add(take_u64) > total_limit {
+            return Ok(LineOutcome::LimitExceeded);
+        }
         hasher.update(&available[..take]);
-        total += take;
+        *total_read = total_read.saturating_add(take_u64);
+        line_bytes = line_bytes.saturating_add(take);
         if !too_long {
-            if buffer.len() + take > limit {
+            if buffer.len().saturating_add(take) > limit {
                 too_long = true;
                 buffer.clear();
             } else {
@@ -2283,10 +2349,7 @@ fn read_line_capped(
         }
         reader.consume(take);
         if newline.is_some() {
-            return Ok(LineOutcome::Line {
-                bytes: total,
-                too_long,
-            });
+            return Ok(LineOutcome::Line { too_long });
         }
     }
 }
@@ -2520,6 +2583,66 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn line_reader_stops_at_the_total_byte_limit() {
+        let mut reader = std::io::Cursor::new(b"aa\nbb\ncc\n".to_vec());
+        let mut buffer = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+
+        let first = read_line_capped(&mut reader, &mut buffer, 64, 6, &mut total, &mut hasher)
+            .expect("first line");
+        assert!(matches!(first, LineOutcome::Line { too_long: false }));
+        assert_eq!(buffer.as_slice(), b"aa\n");
+        assert_eq!(total, 3);
+
+        let second = read_line_capped(&mut reader, &mut buffer, 64, 6, &mut total, &mut hasher)
+            .expect("second line");
+        assert!(matches!(second, LineOutcome::Line { too_long: false }));
+        assert_eq!(buffer.as_slice(), b"bb\n");
+        assert_eq!(total, 6);
+
+        // The third line would take the total to 9 bytes. The reader must
+        // refuse it without consuming or hashing the extra chunk.
+        let third = read_line_capped(&mut reader, &mut buffer, 64, 6, &mut total, &mut hasher)
+            .expect("third line");
+        assert!(matches!(third, LineOutcome::LimitExceeded));
+        assert_eq!(total, 6);
+    }
+
+    #[test]
+    fn line_reader_keeps_a_final_line_without_a_newline() {
+        let mut reader = std::io::Cursor::new(b"abc".to_vec());
+        let mut buffer = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+
+        let line = read_line_capped(&mut reader, &mut buffer, 16, 16, &mut total, &mut hasher)
+            .expect("final line");
+        assert!(matches!(line, LineOutcome::Line { too_long: false }));
+        assert_eq!(buffer.as_slice(), b"abc");
+        assert_eq!(total, 3);
+
+        let eof = read_line_capped(&mut reader, &mut buffer, 16, 16, &mut total, &mut hasher)
+            .expect("end of input");
+        assert!(matches!(eof, LineOutcome::Eof));
+        assert_eq!(total, 3);
+    }
+
+    #[test]
+    fn line_reader_drops_oversized_lines_within_the_budget() {
+        let mut reader = std::io::Cursor::new(b"abcdefgh\nok\n".to_vec());
+        let mut buffer = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut total = 0_u64;
+
+        let line = read_line_capped(&mut reader, &mut buffer, 4, 100, &mut total, &mut hasher)
+            .expect("oversized line");
+        assert!(matches!(line, LineOutcome::Line { too_long: true }));
+        assert!(buffer.is_empty());
+        assert_eq!(total, 9);
     }
 
     #[test]

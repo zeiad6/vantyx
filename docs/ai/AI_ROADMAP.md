@@ -2,8 +2,8 @@
 
 Status: AI-0 and AI-1 complete; AI-2 compatible adapters implemented and the
 cloud path verified live on 2026-11-24, with bounded provider retries,
-metadata-only agent traces, and checkpoint persistence/resume added on
-2026-11-28; local-model evidence remains
+strict provider response validation, metadata-only agent traces, and
+checkpoint persistence/resume added on 2026-11-28; local-model evidence remains
 blocked; AI-3 structured extraction, streamed text chat, cancellable streams,
 and bounded streamed tool-call assembly complete, with opt-in streamed agent
 turns (an interactive CLI cancellation keybinding is open; cloud live evidence
@@ -48,9 +48,12 @@ Implemented in `src/ai/`:
 - [x] Provider trait, request/response types, capabilities, stable errors.
 - [x] Mock and echo providers with deterministic responses and failure injection.
 - [x] Token estimate and deterministic budget.
-- [x] Embedding vector math, normalization, cosine/dot.
+- [x] Embedding vector math, normalization, cosine/dot with `f64`
+      accumulation so large finite values cannot overflow into NaN scores.
 - [x] In-memory vector index.
-- [x] BM25 lexical retrieval.
+- [x] BM25 lexical retrieval with one inverse-document-frequency pass per
+      query term; measured 8,052 ms → 14.3 ms per query at 2,000 synthetic
+      documents (`benchmarks/ai/results/bm25-2026-11-28.txt`).
 - [x] JSON Schema subset validation.
 - [x] Tool registry with capabilities and allowlists.
 - [x] Bounded agent loop with cancellation.
@@ -71,6 +74,16 @@ run end-to-end; security tests cover denied capabilities and redaction.
 
 - [x] OpenAI-compatible adapter (chat, model list, usage; streaming text via
       AI-3).
+- [x] Provider response validation: non-streamed tool calls require unique
+      non-empty ids and names, valid JSON arguments, bounded id/name/argument
+      sizes, and at least one call when `finish_reason` is `tool_calls`;
+      malformed calls are a provider error instead of being silently dropped or
+      given synthesized ids. Reported usage must not understate
+      `prompt_tokens + completion_tokens`, for chat, streamed chat, and
+      embeddings. Per-request timeouts can only shorten the transport limit,
+      and HTTPS responses, buffered and streamed, preserve status and headers
+      while skipping interim 1xx blocks and proxy CONNECT preambles;
+      `Retry-After` is preserved.
 - [x] llama.cpp/LM Studio and Ollama compatibility through the same
       OpenAI-compatible endpoint path.
 - [x] Explicit `--allow-network`; loopback default.
@@ -172,7 +185,8 @@ transient 503, so continuous cloud access is not claimed.
 - [x] JSON Schema subset validation.
 - [x] Typed extraction pipeline and `vantyx ai extract` command.
 - [ ] Server-native constrained decoding when advertised.
-- [x] Bounded repair retries with validation paths.
+- [x] Bounded repair retries with validation paths; the echoed invalid output
+      is capped at 8 KiB and truncated only at a UTF-8 character boundary.
 - [x] Token accounting and request limits (estimates and provider-reported
       usage; budgets enforce steps, tools, and tokens).
 
@@ -189,7 +203,7 @@ CLI cancellation keybinding and local-model evidence remain open.
       `/v1/embeddings`; ADR-0017).
 - [x] Batch embeddings and bounded FIFO cache with batch deduplication.
 - [x] In-memory vector index with deletion and cosine search.
-- [x] BM25 lexical retrieval.
+- [x] BM25 lexical retrieval with one document-frequency pass per query term.
 - [x] Strict-JSON index persistence with atomic replacement and 0600 Unix mode
       (ADR-0018).
 - [x] BM25 + cosine hybrid fusion using reciprocal-rank fusion.
@@ -206,10 +220,11 @@ CLI cancellation keybinding and local-model evidence remain open.
       deletion pruning, and an explicit empty-index representation (ADR-0024).
 - [x] Deterministic MMR diversity reranking with exact-duplicate suppression
       and cosine/Jaccard similarity (`--diverse`, ADR-0025).
-- [x] Opt-in exact-text deduplication across the ranked candidate pool
-      (`--dedup` for `search` and `ask`): keeps the highest-ranked copy, widens
-      the pool so top-k can still fill, and reports the flag in JSON. Near
-      duplicates, paraphrases, and semantic redundancy are not detected.
+- [x] Opt-in exact-text deduplication over the whole ranked index
+      (`--dedup` for `search` and `ask`): keeps the highest-ranked copy so top-k
+      can still fill even when duplicates dominate the top, and reports the flag
+      in JSON. Near duplicates, paraphrases, and semantic redundancy are not
+      detected.
 - [ ] Arbitrary key/value metadata fields and measured reranking quality.
 - [ ] Licensed multi-document corpus; latency and memory measurements.
 - [x] Grounded answers with numbered sources: citation-marker resolution,
@@ -247,6 +262,19 @@ been evaluated for answer quality on a licensed corpus.
 - [x] Capability policy, path roots, host allowlists.
 - [x] Approval policy for write, shell, and network capabilities.
 - [x] Agent loop, cancellation flag, and step/tool/token/time limits.
+- [x] Agent execution guardrails: provider tool calls are validated before any
+      tool runs, repeated identical tool batches stop with `AI_E_LOOP` when one
+      batch exceeds `AgentConfig::max_repeated_tool_batches` inside a bounded
+      recent-batch window (alternating cycles included), and a tool result
+      above 256 KiB
+      is replaced by an explicit `AI_E_RESPONSE_TOO_LARGE` error instead of
+      entering the conversation. `AgentConfig::request_timeout` bounds each
+      provider request and is clamped to the remaining wall-clock budget.
+- [x] Strict shared response framing for buffered and streamed transport:
+      ambiguous `Transfer-Encoding`/`Content-Length`, conflicting lengths,
+      unsupported codings, malformed chunk sizes, and truncated chunk trailers
+      are rejected; plaintext HTTP connects only to resolved loopback
+      addresses; transport timeouts are capped at 3600 s.
 - [x] Optional streamed agent turns: `AgentConfig::stream` uses the
       cancellable provider event API, `Agent::run_with_events` forwards events,
       and the loop executes only fully assembled calls. Cancellation before or
@@ -273,6 +301,18 @@ Exit gate: an agent completes a multi-step task within limits; a malicious
 retrieved document cannot invoke a denied tool; cancellation is deterministic.
 Checkpoint persistence and resume are implemented offline with strict
 validation, atomic `0600` writes, and no replay of a completed tool batch.
+Verification (2026-11-29): the full suite passed with 1001 tests (607 library
+unit + 16 CLI unit + 67 AI integration + 145 end-to-end + 166 native), with
+`cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all`
+clean. The guardrails, provider validation, HTTPS header parsing, BM25 change,
+file-tool boundary, chunk-size cap, strict chunked framing and trailer
+rejection, decimal-only `Content-Length` validation, resolved-address loopback
+enforcement, alternating tool-batch detection, on-demand MMR similarity,
+truncated-stream rejection, oversized `Retry-After` handling, deadline-aware
+retry backoff, streamed `tool_calls`/no-call parity, case-insensitive bearer
+redaction, and incomplete grounded-answer rejection
+were exercised offline with scripted and loopback fixtures; no local model is
+installed.
 
 ## Phase AI-6 — Multimodal
 

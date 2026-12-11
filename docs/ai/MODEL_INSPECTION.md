@@ -103,7 +103,11 @@ digest and its header check, and a symlink can be retargeted concurrently.
 | Tensors per index | 1,000,000 |
 
 Hashing streams every file, so memory use stays bounded but inspection time
-grows with the total size of the index and all referenced shards. The inspector
+grows with the total size of the index and all referenced shards. The size is
+captured when the file is opened; hashing stops at that size and probes one
+extra byte to detect growth, so a file that grows during inspection cannot
+extend the read indefinitely. A growth warning means the digest covers only
+the bytes observed at open. The inspector
 does not load weights, execute model code, validate tensor values, verify
 embedded signatures, infer quality, or check licenses. It does not discover
 shards that the index omits, compare a shard index against a remote repository,

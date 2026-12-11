@@ -370,6 +370,82 @@ fn token_start(buffer: &[char], cursor: usize) -> usize {
     start
 }
 
+/// Returns the number of unclosed `(`, `[`, and `{` delimiters.
+///
+/// Brackets inside string literals and `#` comments are ignored, so
+/// `print("[")` and `# [` do not start a continuation. A closing delimiter
+/// without a matching opener does not make the depth negative.
+pub fn bracket_depth(source: &str) -> usize {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+    for character in source.chars() {
+        if in_comment {
+            if character == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '#' => in_comment = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
+}
+
+/// Returns true when the accumulated REPL input still needs another line.
+///
+/// Input is incomplete while a bracket is open or while its last code line
+/// ends with `:`. Comments and string contents are ignored.
+pub fn needs_continuation(source: &str) -> bool {
+    if bracket_depth(source) > 0 {
+        return true;
+    }
+    source
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| strip_line_comment(line).trim_end().ends_with(':'))
+}
+
+/// Returns the part of one line before a `#` comment, ignoring `#` inside a
+/// string literal.
+fn strip_line_comment(line: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, character) in line.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+        } else if character == '"' {
+            in_string = true;
+        } else if character == '#' {
+            return &line[..offset];
+        }
+    }
+    line
+}
+
 fn longest_common_prefix(values: &[&String]) -> String {
     let Some(first) = values.first() else {
         return String::new();
@@ -600,6 +676,29 @@ mod tests {
         editor.add_history("let x = 1");
         editor.add_history("if true:\n    print(1)");
         assert_eq!(editor.history(), ["let x = 1"]);
+    }
+
+    #[test]
+    fn bracket_depth_ignores_strings_and_comments() {
+        assert_eq!(bracket_depth("let xs = [1, 2]"), 0);
+        assert_eq!(bracket_depth("let xs = ["), 1);
+        assert_eq!(bracket_depth("print(\"[\")"), 0);
+        assert_eq!(bracket_depth("# [\nprint(1)"), 0);
+        assert_eq!(bracket_depth("print(\"a#b\")"), 0);
+        assert_eq!(bracket_depth("f((1)"), 1);
+        assert_eq!(bracket_depth("]"), 0);
+    }
+
+    #[test]
+    fn continuation_follows_brackets_and_block_headers() {
+        assert!(needs_continuation("fn main():"));
+        assert!(needs_continuation("let xs = ["));
+        assert!(needs_continuation("let xs = [\n    1,"));
+        assert!(!needs_continuation("let xs = [1, 2]"));
+        assert!(!needs_continuation("print(\"a:\")"));
+        assert!(!needs_continuation("let label = \"x:\"  # trailing:"));
+        assert!(!needs_continuation("# comment:"));
+        assert!(!needs_continuation("print(1)"));
     }
 
     #[test]

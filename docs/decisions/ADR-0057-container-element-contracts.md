@@ -69,8 +69,8 @@ key contract and a value contract. A contract is a `Type`:
   with a visited set keyed by container identity and expected type, and the
   existing `MAX_VALUE_DEPTH`, so cyclic values terminate without skipping a
   different expected type.
-- `push`, list index assignment, and map key/value assignment validate the
-  written value against the contract before mutating. A mismatch is `R0005`
+- `push`, `insert`, list index assignment, and map key/value assignment validate
+  the written value against the contract before mutating. A mismatch is `R0005`
   with the operation named in the message.
 - `range`, `split`, `keys`, `values`, `sorted`, `reverse`, `list_dir`, and
   `glob` construct results with the element type their checker signature
@@ -135,3 +135,26 @@ Revisit if one-way strengthening rejects common gradual workflows, if a scoped
 seal is needed for callback-heavy APIs, or if typed-read checking becomes cheap
 enough to replace permanent contracts. Any change must keep the ADR-0003
 guarantee and the interpreter/native boundary honest.
+
+## Update (T-136, 2026-11-28)
+
+`slice(list, start, end)` returns a new list that inherits the source's element
+contract. Slicing is read-only with respect to the source: it neither
+strengthens nor weakens the source contract, and the new list enforces the
+inherited contract on later writes. String slicing is unrelated to container
+contracts.
+
+## Update (T-137, 2026-11-28)
+
+`extend(list, values)` validates every source value against the destination's
+element contract before mutating, so a wrong-typed value through a dynamic
+alias raises `R0005` and leaves the destination unchanged. The check does not
+strengthen the contract: the destination keeps the contract it already had.
+
+## Update (T-139, 2026-11-28)
+
+`swap(list, first, second)` exchanges two elements inside one list. Every
+element was already validated against the list's contract, so the operation
+cannot introduce a wrong-typed value, does not strengthen or weaken the
+contract, and needs no runtime contract check. A failed bounds check leaves the
+list unchanged.

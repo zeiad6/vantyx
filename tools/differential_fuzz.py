@@ -6,16 +6,18 @@ programs from fixed grammars, runs each one through `vantyx run` and
 `vantyx build`, and compares the exit code and stdout. A mismatch is a
 failure; the program is printed and can be saved for a regression test.
 
-The twelve program shapes cover scalar expressions and control flow,
+The thirteen program shapes cover scalar expressions and control flow,
 collections/structs/enums, guarded/range/or-pattern matching, nested
 collections with aliasing, typed functions with early returns and recursion,
-string escapes/interpolation/UTF-8 builtins, numeric formatting and
+string escapes/interpolation/UTF-8 builtins and Unicode scalar conversion, numeric formatting and
 conversions, result-enum `?` propagation, runtime-error agreement, loop-heavy
 control flow with `break`/`continue`, match statements, map iteration, and
-guard side effects, global initialization order, and recursive/cyclic display
-with structural map keys. Every generated program is designed to run
-to completion or fail at the same point in both engines; a program that only
-prints its prefix before a runtime error has little differential value.
+guard side effects, global initialization order, recursive/cyclic display
+with structural map keys, and tuple construction, destructuring, parameter
+patterns, display, equality, and nesting in structs, enums, lists, and maps.
+Every generated program is designed to run to completion or fail at the same
+point in both engines; a program that only prints its prefix before a runtime
+error has little differential value.
 
 The generator is deterministic for a given seed, so CI failures are
 reproducible:
@@ -95,7 +97,7 @@ def bool_expr(rng: random.Random, depth: int) -> str:
 def str_expr(rng: random.Random, depth: int) -> str:
     if depth <= 0:
         return rng.choice(STR_LITERALS + ["s", "t"])
-    kind = rng.randrange(6)
+    kind = rng.randrange(9)
     if kind == 0:
         return f"({str_expr(rng, depth - 1)} + {str_expr(rng, depth - 1)})"
     if kind == 1:
@@ -110,6 +112,18 @@ def str_expr(rng: random.Random, depth: int) -> str:
         )
     if kind == 4:
         return f"trim({str_expr(rng, depth - 1)})"
+    if kind == 5:
+        return (
+            f"repeat({str_expr(rng, depth - 1)}, "
+            f"{rng.choice(['0', '1', '2', '3'])})"
+        )
+    if kind == 6:
+        return f"join(lines({str_expr(rng, depth - 1)}), \"-\")"
+    if kind == 7:
+        return (
+            f"str(index_of({str_expr(rng, depth - 1)}, "
+            f"{rng.choice(['\"l\"', '\"\"', '\"zz\"'])}))"
+        )
     return (
         f"join(split({str_expr(rng, depth - 1)}, "
         f"{rng.choice(['\" \"', '\"l\"', '\"\"', '\"é\"'])}), \"-\")"
@@ -184,6 +198,8 @@ def collection_program(rng: random.Random) -> str:
     n = rng.randint(2, 5)
     values = [str(rng.randint(-5, 9)) for _ in range(n)]
     words = rng.sample(["a", "b", "héllo", "é👋", "x y"], k=min(3, 5))
+    slice_start = rng.randint(0, n)
+    slice_end = rng.randint(slice_start, n)
     match_arm = rng.choice(
         [
             '        0: "zero"',
@@ -218,15 +234,38 @@ fn main():
     push(xs, {rng.randint(-5, 9)})
     print(xs)
     print(reverse(xs))
+    print(enumerate(xs))
+    for (index, value) in enumerate(xs):
+        print(index, value)
     print(len(xs))
     print(xs[len(xs) - 1])
     print(contains(xs, {values[0]}))
     print(pop(xs))
     print(xs)
+    insert(xs, {rng.randint(0, n)}, {rng.randint(-5, 9)})
+    print(xs)
+    print(remove_at(xs, {rng.randint(0, n)}))
+    print(xs)
+    print(slice(xs, {slice_start}, {slice_end}))
+    let extra: List[Int] = [{rng.randint(-5, 9)}, {rng.randint(-5, 9)}]
+    extend(xs, extra)
+    print(xs)
+    extend(xs, xs)
+    print(xs)
+    print(index_of(xs, {values[-1]}))
+    print(index_of(xs, 99))
+    swap(xs, 0, len(xs) - 1)
+    print(xs)
+    swap(xs, 1, len(xs) - 2)
+    print(xs)
+    let unsorted: List[Int] = [{", ".join(str(rng.randint(-5, 9)) for _ in range(n))}]
+    sort(unsorted)
+    print(unsorted)
     let words: List[Str] = [{", ".join('"' + w + '"' for w in words)}]
     print(join(words, "-"))
     print(reverse(words))
     print(split("a,b,c", ","))
+    print(split_whitespace("  alpha\\tbeta\\n gamma  "))
     print(replace("banana", "na", "X"))
     print(trim("  padded  "))
     print(starts_with("héllo", "hé"))
@@ -234,6 +273,8 @@ fn main():
     let text: Str = "{words[0]}"
     print(text[0])
     print(len(text))
+    print(slice(text, 0, len(text)))
+    print(slice(text, 1, len(text)))
     let m: Map[Str, Int] = {{"b": 2, "a": 1}}
     m["c"] = {rng.randint(0, 9)}
     m["a"] = 9
@@ -241,6 +282,8 @@ fn main():
     print(keys(m))
     print(values(m))
     print(contains(m, "b"))
+    print(get_or(m, "b", -1))
+    print(get_or(m, "missing", -1))
     print(len(m))
     let p = Point({rng.randint(0, 9)}, {rng.randint(0, 9)})
     let q = bump(p)
@@ -619,12 +662,24 @@ fn main():
     print(word + other)
     print(replace({word}, {old}, {new}))
     print(trim("  padded  "))
+    print(repeat({word}, 3))
+    print(repeat({word}, 0))
+    print(lines({word}))
+    print(lines("a\\nb\\r\\nc"))
+    print(join(lines("a\\nb\\r\\nc"), "|"))
+    print(index_of("banana", "na"))
+    print(index_of("héllo", "llo"))
+    print(index_of("abc", ""))
     print(split({word}, {separator}))
     print(join(split({word}, {separator}), {joiner}))
     print(starts_with({word}, {prefix}))
     print(ends_with({word}, {suffix}))
     print({index_word}[{index}])
     print(len({index_word}))
+    print(ord("A"))
+    print(ord({index_word}[{index}]))
+    print(chr(65 + {index}))
+    print(chr(ord({index_word}[{index}])))
     print(describe({word}, {number}))
     print("nested={{describe(word, number)}}")
     print({word} == {other})
@@ -947,6 +1002,8 @@ def error_program(rng: random.Random) -> str:
         '    print(int("1_0"))',
         '    print(int("9223372036854775808"))',
         "    let empty: List[Int] = []\n    print(pop(empty))",
+        "    swap(xs, 9, 0)",
+        "    swap(xs, 0, -1)",
         "    assert(false)",
         "    print(type(assert(false)))",
         "    print(bool(bool_side_int()))",
@@ -1010,6 +1067,125 @@ print(late)
 """
 
 
+def tuple_program(rng: random.Random) -> str:
+    """Tuple construction, field access, destructuring, display, and equality."""
+    a = rng.randint(-9, 9)
+    b = rng.randint(-9, 9)
+    text = rng.choice(["alpha", "beta", "gamma"])
+    flag = rng.choice(["true", "false"])
+    index = rng.randrange(2)
+    steps = rng.randint(0, 5)
+    return f"""struct PairBox:
+    pair: (Int, Str)
+    items: List[(Int, Int)]
+
+enum Wrapped:
+    One(value: (Int, Str))
+    None
+
+fn make_pair(value: Int) -> (Int, Str):
+    print("make", value)
+    return (value, "{text}")
+
+fn sum_pair((left, right): (Int, Int)) -> Int:
+    return left + right
+
+fn describe_param((value, (text, flag)): (Int, (Str, Bool))) -> Str:
+    if flag:
+        return text
+    return str(value)
+
+fn ignore_param(_: Int, (_, value): (Int, Str)) -> Str:
+    return value
+
+fn recurse_param((n, acc): (Int, Int)) -> Int:
+    if n <= 0:
+        return acc
+    return recurse_param((n - 1, acc + n))
+
+let (global_a, global_b) = ({a}, "{text}")
+var (global_c, _) = ({b}, 0)
+
+fn main():
+    let pair = ({a}, "{text}")
+    print(pair)
+    print(pair.0)
+    print(pair.1)
+    let (first, second) = pair
+    print(first)
+    print(second)
+    let nested = ({b}, (pair.1, {flag}))
+    print(nested)
+    let (n, (s, f)) = nested
+    print(n)
+    print(s)
+    print(f)
+    print(make_pair({a + b}))
+    print(make_pair({a - b}).1)
+    print(sum_pair(({a}, {b})))
+    print(describe_param(({a}, ("{text}", {flag}))))
+    print(ignore_param(0, ({a}, "{text}")))
+    print(recurse_param(({steps}, 0)))
+    var loop_total = 0
+    for (left, right) in [(1, 2), ({a}, {b})]:
+        loop_total = loop_total + left + right
+        print("loop", left, right)
+    print("loop-total", loop_total)
+    for (value, (loop_text, loop_flag)) in [({a}, ("{text}", {flag}))]:
+        print("loop-nested", value, loop_text, loop_flag)
+    for (_, value) in [(0, {b}), (1, {a})]:
+        print("loop-wild", value)
+    for _ in range(2):
+        print("loop-range")
+    let xs: List[(Int, Str)] = [(1, "one"), ({a}, "{text}")]
+    print(xs)
+    print(xs[{index}])
+    print(contains(xs, ({a}, "{text}")))
+    print(index_of(xs, ({a}, "{text}")))
+    let table: Map[(Int, Str), Int] = {{({a}, "{text}"): {b}}}
+    print(table)
+    print(table[({a}, "{text}")])
+    for (key, label) in table:
+        print("loop-key", key, label)
+    let box = PairBox(pair, [(1, 2), ({a}, {b})])
+    print(box)
+    print(box.pair.1)
+    print(box == PairBox(pair, [(1, 2), ({a}, {b})]))
+    let wrapped = One(({b}, "{text}"))
+    print(wrapped)
+    print(wrapped == One(({b}, "{text}")))
+    print("value={{pair}} nested={{nested}}")
+    print(pair == ({a}, "{text}"))
+    print(pair != ({a + 1}, "{text}"))
+    let single = ({a},)
+    print(single)
+    print(single == ({a},))
+    global_c = global_c + 1
+    print(global_a, global_b, global_c)
+    match (pair.0, pair.1):
+        (1, text):
+            print("pattern one", text)
+        (n, text) if n < 0:
+            print("pattern negative", text)
+        (n, _):
+            print("pattern other", n)
+    match (nested.0, (nested.1.0, nested.1.1)):
+        (value, (text, flag)):
+            print("pattern nested", value, text, flag)
+    match (pair.0, pair.1):
+        (1, text) | (2, text):
+            print("pattern or", text)
+        _:
+            print("pattern or other")
+    let chosen = match (pair.0, pair.1):
+        (0, text): text
+        (n, _): "non-zero"
+    print(chosen)
+
+main()
+"""
+
+
 GENERATORS = [
     expression_program,
     collection_program,
@@ -1023,6 +1199,7 @@ GENERATORS = [
     error_program,
     control_program,
     global_program,
+    tuple_program,
 ]
 
 

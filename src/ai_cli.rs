@@ -1,8 +1,8 @@
 //! `vantyx ai` command implementation.
 //!
 //! The CLI is the supported AI surface until modules, async, and a standard
-//! library exist. It never downloads models or reads secrets from project
-//! files.
+//! library exist. It never downloads models implicitly or reads secrets from
+//! project files. `pull` is an explicit, bounded, manifest-driven download.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -78,6 +78,10 @@ Options:
   --api-key-env <name>    Environment variable holding the API key
   --allow-network         Allow remote HTTPS (loopback HTTP is local)
   --timeout-ms <n>        Request timeout in milliseconds
+  --connect-timeout-ms <n>
+                          HTTPS connect timeout in milliseconds; never
+                          exceeds the request timeout (default: min of the
+                          request timeout and 10 s, clamped to 1 ms..1 h)
   --retries <n>           Automatic retries after the first attempt, 0 to 8
                           (default: env or 2); streaming retries only before
                           the first text delta
@@ -137,9 +141,10 @@ Options:
 Environment:
   VANTYX_AI_PROVIDER, VANTYX_AI_MODEL, VANTYX_AI_ENDPOINT,
   VANTYX_AI_API_KEY_ENV, VANTYX_AI_ALLOW_NETWORK,
-  VANTYX_AI_TIMEOUT_MS, VANTYX_AI_MAX_RESPONSE_BYTES, VANTYX_AI_RETRIES
+  VANTYX_AI_TIMEOUT_MS, VANTYX_AI_CONNECT_TIMEOUT_MS,
+  VANTYX_AI_MAX_RESPONSE_BYTES, VANTYX_AI_RETRIES
 
-No model is bundled or downloaded. Local endpoints need Ollama, llama.cpp,
+No model is bundled or downloaded implicitly. Local endpoints need Ollama, llama.cpp,
 LM Studio, or another compatible server already running.
 ";
 
@@ -151,6 +156,7 @@ struct Options {
     api_key_env: Option<String>,
     allow_network: bool,
     timeout_ms: Option<u64>,
+    connect_timeout_ms: Option<u64>,
     retries: Option<u32>,
     max_tokens: Option<u32>,
     temperature: Option<f64>,
@@ -1569,7 +1575,7 @@ fn rag_ask(args: &[String]) -> i32 {
             return report_error(&error);
         }
     };
-    let verified = match ai::verify_grounded_answer(&response.message.text_content(), &hits) {
+    let verified = match prompt.verify(&response.message.text_content(), &hits) {
         Ok(verified) => verified,
         Err(error) => {
             let event = MetricEvent::new(provider.id(), &model, "ask")
@@ -1581,17 +1587,44 @@ fn rag_ask(args: &[String]) -> i32 {
             return report_error(&error);
         }
     };
-    let event = MetricEvent::new(provider.id(), &model, "ask")
-        .success(started.elapsed().as_millis() as u64)
-        .usage(
-            response.usage.prompt_tokens,
-            response.usage.completion_tokens,
-            response.usage.total_tokens,
-        )
-        .finish_reason(response.finish_reason.as_str())
-        .retries(provider.last_retry_count());
+    let complete = ai::answer_is_complete(&response.finish_reason);
+    let citation_failure = options.require_citations
+        && (!complete
+            || !matches!(
+                verified.status,
+                ai::GroundingStatus::Cited | ai::GroundingStatus::NotFound
+            ));
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let event = MetricEvent::new(provider.id(), &model, "ask");
+    let event = if citation_failure {
+        event
+            .failure(latency_ms, ai::provider::AI_E_GROUNDING)
+            .usage(
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+                response.usage.total_tokens,
+            )
+            .finish_reason(response.finish_reason.as_str())
+            .retries(provider.last_retry_count())
+    } else {
+        event
+            .success(latency_ms)
+            .usage(
+                response.usage.prompt_tokens,
+                response.usage.completion_tokens,
+                response.usage.total_tokens,
+            )
+            .finish_reason(response.finish_reason.as_str())
+            .retries(provider.last_retry_count())
+    };
     if let Err(error) = metrics.record(&event) {
         eprintln!("warning: {error}");
+    }
+    if !complete {
+        eprintln!(
+            "warning: provider stopped with finish_reason `{}`; the grounded answer may be incomplete",
+            response.finish_reason.as_str()
+        );
     }
 
     if options.json {
@@ -1669,19 +1702,25 @@ fn rag_ask(args: &[String]) -> i32 {
             eprintln!("warning: long sentence has no citation: {segment}");
         }
     }
-    if options.require_citations
-        && !matches!(
+    if citation_failure {
+        if !complete {
+            eprintln!(
+                "error: grounded answer is incomplete (finish_reason: {})",
+                response.finish_reason.as_str()
+            );
+        }
+        if !matches!(
             verified.status,
             ai::GroundingStatus::Cited | ai::GroundingStatus::NotFound
-        )
-    {
-        eprintln!(
-            "error: grounded answer did not meet citation requirements (status: {})",
-            verified.status.as_str()
-        );
-        eprintln!(
-            "help: every citation must resolve, every quote must appear in a cited source, and long sentences must carry a citation"
-        );
+        ) {
+            eprintln!(
+                "error: grounded answer did not meet citation requirements (status: {})",
+                verified.status.as_str()
+            );
+            eprintln!(
+                "help: every citation must resolve, every quote must appear in a cited source, and long sentences must carry a citation"
+            );
+        }
         return 1;
     }
     0
@@ -2976,6 +3015,9 @@ fn resolve_config(options: &Options) -> AiConfig {
     if let Some(timeout_ms) = options.timeout_ms {
         config.timeout = Duration::from_millis(timeout_ms);
     }
+    if let Some(connect_timeout_ms) = options.connect_timeout_ms {
+        config.connect_timeout = Duration::from_millis(connect_timeout_ms.clamp(1, 3_600_000));
+    }
     if let Some(retries) = options.retries {
         config.retry_count = retries;
     }
@@ -3010,6 +3052,7 @@ fn build_openai(config: &AiConfig, _model: &str) -> Result<OpenAiProvider, ai::A
     let api_key = config.api_key()?;
     let transport = HttpTransport::new(config.network_policy())
         .with_timeout(config.timeout)
+        .with_connect_timeout(config.connect_timeout)
         .with_max_response_bytes(config.max_response_bytes);
     Ok(OpenAiProvider::new(
         config.endpoint.clone(),
@@ -3109,17 +3152,48 @@ fn report_error(error: &ai::AiError) -> i32 {
     1
 }
 
-fn read_stdin() -> Result<String, i32> {
+/// Maximum accepted standard-input prompt size, in bytes.
+const MAX_STDIN_BYTES: usize = 1024 * 1024;
+
+/// The outcome of a bounded standard-input read.
+enum BoundedRead {
+    /// The complete prompt; at most MAX_STDIN_BYTES bytes.
+    Text(String),
+    /// More than MAX_STDIN_BYTES bytes were available.
+    TooLarge,
+}
+
+/// Reads at most `MAX_STDIN_BYTES + 1` bytes from `reader` and decodes them as
+/// UTF-8. Reading stops at the cap, so an unbounded stream is rejected without
+/// being buffered in full first.
+fn read_bounded_text(reader: impl Read) -> io::Result<BoundedRead> {
     let mut text = String::new();
-    io::stdin().read_to_string(&mut text).map_err(|error| {
-        eprintln!("error: cannot read standard input: {error}");
-        1
-    })?;
-    if text.len() > 1024 * 1024 {
-        eprintln!("error: standard input exceeds the 1 MiB prompt limit");
-        return Err(64);
+    reader
+        .take((MAX_STDIN_BYTES + 1) as u64)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_STDIN_BYTES {
+        Ok(BoundedRead::TooLarge)
+    } else {
+        Ok(BoundedRead::Text(text))
     }
-    Ok(text)
+}
+
+fn read_stdin() -> Result<String, i32> {
+    read_stdin_from(io::stdin())
+}
+
+fn read_stdin_from(reader: impl Read) -> Result<String, i32> {
+    match read_bounded_text(reader) {
+        Ok(BoundedRead::Text(text)) => Ok(text),
+        Ok(BoundedRead::TooLarge) => {
+            eprintln!("error: standard input exceeds the 1 MiB prompt limit");
+            Err(64)
+        }
+        Err(error) => {
+            eprintln!("error: cannot read standard input: {error}");
+            Err(1)
+        }
+    }
 }
 
 fn parse_options(args: &[String]) -> Result<Options, String> {
@@ -3327,6 +3401,18 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                         .ok_or_else(|| "--timeout-ms requires a positive integer".to_string())?,
                 );
             }
+            "--connect-timeout-ms" => {
+                let value = take_value(flag, inline, args, &mut index)?;
+                options.connect_timeout_ms = Some(
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|value| *value > 0)
+                        .ok_or_else(|| {
+                            "--connect-timeout-ms requires a positive integer".to_string()
+                        })?,
+                );
+            }
             "--retries" => {
                 let value = take_value(flag, inline, args, &mut index)?;
                 options.retries = Some(
@@ -3524,7 +3610,25 @@ mod tests {
         assert!(parse_options(&args(&["--wat"])).is_err());
         assert!(parse_options(&args(&["--max-tokens", "0"])).is_err());
         assert!(parse_options(&args(&["--timeout-ms", "nope"])).is_err());
+        assert!(parse_options(&args(&["--connect-timeout-ms", "nope"])).is_err());
+        assert!(parse_options(&args(&["--connect-timeout-ms", "0"])).is_err());
         assert!(parse_options(&args(&["--provider"])).is_err());
+    }
+
+    #[test]
+    fn parses_and_resolves_connect_timeout_ms() {
+        let options = parse_options(&args(&["--connect-timeout-ms", "2500"])).unwrap();
+        assert_eq!(options.connect_timeout_ms, Some(2500));
+        let options = parse_options(&args(&["--connect-timeout-ms=750"])).unwrap();
+        assert_eq!(options.connect_timeout_ms, Some(750));
+        assert!(parse_options(&args(&["--connect-timeout-ms"])).is_err());
+
+        let config = resolve_config(&options);
+        assert_eq!(config.connect_timeout, Duration::from_millis(750));
+        // The CLI value follows the same 1 ms..1 h clamp as the env value.
+        let options = parse_options(&args(&["--connect-timeout-ms", "999999999"])).unwrap();
+        let config = resolve_config(&options);
+        assert_eq!(config.connect_timeout, Duration::from_secs(3600));
     }
 
     #[test]
@@ -3539,5 +3643,46 @@ mod tests {
         let hash = capabilities(&ProviderCapabilities::hash_embedding());
         assert!(hash.contains("embeddings"));
         assert!(!hash.contains("chat"));
+    }
+
+    struct CountingReader<R> {
+        inner: R,
+        bytes_read: u64,
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let count = self.inner.read(buffer)?;
+            self.bytes_read += count as u64;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn stdin_accepts_exactly_one_mebibyte() {
+        let text = read_stdin_from(io::Cursor::new(vec![b'a'; MAX_STDIN_BYTES])).unwrap();
+        assert_eq!(text.len(), MAX_STDIN_BYTES);
+    }
+
+    #[test]
+    fn stdin_rejects_more_than_one_mebibyte_with_exit_64() {
+        let input = vec![b'a'; MAX_STDIN_BYTES + 1];
+        assert_eq!(read_stdin_from(io::Cursor::new(input)).unwrap_err(), 64);
+    }
+
+    #[test]
+    fn stdin_read_stops_at_the_cap_on_an_infinite_reader() {
+        let mut reader = CountingReader {
+            inner: io::repeat(b'x'),
+            bytes_read: 0,
+        };
+        assert_eq!(read_stdin_from(&mut reader).unwrap_err(), 64);
+        assert_eq!(reader.bytes_read, MAX_STDIN_BYTES as u64 + 1);
+    }
+
+    #[test]
+    fn stdin_keeps_invalid_utf8_as_exit_1() {
+        let input = vec![b'a', 0xff, 0xfe];
+        assert_eq!(read_stdin_from(io::Cursor::new(input)).unwrap_err(), 1);
     }
 }

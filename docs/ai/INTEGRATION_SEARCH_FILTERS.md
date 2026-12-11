@@ -36,9 +36,9 @@ filters are evaluated against stored chunk sources at query time.
 - Extension matching uses the final path segment, ignores a leading dot in the
   filter, and compares case-insensitively. A source without an extension does
   not match an extension filter.
-- Unfiltered search keeps the existing bounded candidate pools. A filtered or
-  diverse search ranks all chunks first; diversity reranking still suppresses
-  identical trimmed chunk text.
+- Unfiltered, non-diverse, non-deduplicated search keeps the existing bounded
+  result pool. A filtered, diverse, or deduplicated search ranks all chunks
+  first; diversity reranking still suppresses identical trimmed chunk text.
 - Filters are metadata selectors, not an access-control boundary. Index
   ingestion confinement remains the filesystem boundary.
 - `search`, `search_with_source`, and `search_with_source_diverse` keep their

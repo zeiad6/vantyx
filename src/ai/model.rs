@@ -328,8 +328,12 @@ fn inspect_inner(path: &Path, allow_index: bool) -> Result<ModelSummary, AiError
             return Err(unsupported_format());
         }
     };
-    let (sha256, hashed_bytes) = reader.finish()?;
-    if hashed_bytes != file_bytes {
+    let (sha256, hashed_bytes, grew) = reader.finish(file_bytes)?;
+    if grew {
+        summary.warnings.push(format!(
+            "file grew during inspection; stopped after {hashed_bytes} bytes (expected {file_bytes})"
+        ));
+    } else if hashed_bytes != file_bytes {
         summary.warnings.push(format!(
             "file size changed during inspection: expected {file_bytes} bytes, hashed {hashed_bytes}"
         ));
@@ -373,9 +377,16 @@ impl<R: Read> HashingReader<R> {
         }
     }
 
-    fn finish(mut self) -> Result<(String, u64), AiError> {
-        io::copy(&mut self, &mut io::sink()).map_err(io_failure)?;
-        Ok((self.hasher.finalize_hex(), self.bytes))
+    /// Hashes the rest of the input up to `max_bytes`, then probes one more
+    /// byte to detect growth. The probe is not hashed or counted. This keeps a
+    /// file that grows during inspection from making the hash pass read
+    /// without bound.
+    fn finish(mut self, max_bytes: u64) -> Result<(String, u64, bool), AiError> {
+        let remaining = max_bytes.saturating_sub(self.bytes);
+        io::copy(&mut (&mut self).take(remaining), &mut io::sink()).map_err(io_failure)?;
+        let mut extra = [0_u8; 1];
+        let grew = self.inner.read(&mut extra).map_err(io_failure)? > 0;
+        Ok((self.hasher.finalize_hex(), self.bytes, grew))
     }
 }
 
@@ -1992,6 +2003,24 @@ mod tests {
             hasher.finalize_hex(),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    #[test]
+    fn hashing_reader_stops_at_the_original_size() {
+        let input = std::io::Cursor::new(vec![b'x'; 1024]);
+        let (_, bytes, grew) = HashingReader::new(input, b"").finish(16).unwrap();
+        assert_eq!(bytes, 16);
+        assert!(grew);
+
+        let input = std::io::Cursor::new(vec![b'x'; 16]);
+        let (_, bytes, grew) = HashingReader::new(input, b"").finish(16).unwrap();
+        assert_eq!(bytes, 16);
+        assert!(!grew);
+
+        let input = std::io::Cursor::new(vec![b'x'; 4]);
+        let (_, bytes, grew) = HashingReader::new(input, b"").finish(16).unwrap();
+        assert_eq!(bytes, 4);
+        assert!(!grew);
     }
 
     #[test]

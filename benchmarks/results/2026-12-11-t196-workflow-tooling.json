@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-11T09:22:33Z",
+  "vantyx_version": "vantyx 0.1.0",
+  "platform": "Linux-6.8.0-1070-azure-x86_64-with-glibc2.39",
+  "machine": "x86_64",
+  "python": "3.14.2",
+  "reps": 5,
+  "target_lines": 5000,
+  "source_lines": 5000,
+  "source_bytes": 164971,
+  "source_sha256": "545e3033cbeffbd4381bad82db3a4eb76d7c8150fde99f4ee830e5d767b17485",
+  "formatted_lines": 5000,
+  "formatted_bytes": 194953,
+  "formatted_sha256": "aad93ebab1db7ab1ca058d54af8f58c9041711187b6e579847c5d2dfbd9ae539",
+  "idempotent": true,
+  "type_checks": true,
+  "measurements": {
+    "startup": {
+      "times_ms": [
+        1.22,
+        1.182,
+        1.178,
+        1.191,
+        1.21
+      ],
+      "median_ms": 1.191,
+      "min_ms": 1.178,
+      "max_ms": 1.22,
+      "stdev_ms": 0.018
+    },
+    "fmt_stdout": {
+      "times_ms": [
+        11.514,
+        11.134,
+        11.399,
+        11.523,
+        11.577
+      ],
+      "median_ms": 11.514,
+      "min_ms": 11.134,
+      "max_ms": 11.577,
+      "stdev_ms": 0.177,
+      "lines_per_second": 434254.0,
+      "mib_per_second": 13.66
+    },
+    "fmt_check": {
+      "times_ms": [
+        11.615,
+        11.453,
+        15.732,
+        12.316,
+        11.341
+      ],
+      "median_ms": 11.615,
+      "min_ms": 11.341,
+      "max_ms": 15.732,
+      "stdev_ms": 1.851,
+      "lines_per_second": 430477.8,
+      "mib_per_second": 13.55
+    },
+    "check": {
+      "times_ms": [
+        13.075,
+        13.013,
+        13.027,
+        13.251,
+        13.266
+      ],
+      "median_ms": 13.075,
+      "min_ms": 13.013,
+      "max_ms": 13.266,
+      "stdev_ms": 0.123
+    },
+    "lint": {
+      "times_ms": [
+        14.662,
+        14.173,
+        14.179,
+        14.576,
+        14.366
+      ],
+      "median_ms": 14.366,
+      "min_ms": 14.173,
+      "max_ms": 14.662,
+      "stdev_ms": 0.224
+    }
+  }
+}

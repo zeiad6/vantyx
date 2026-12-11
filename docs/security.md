@@ -18,7 +18,9 @@ Expected properties, exercised by tests:
 - `SourceMap::line_col` clamps offsets to UTF-8 boundaries, so invalid spans cannot panic diagnostic rendering.
 - The checker reports errors and does not execute user code.
 - IR lowering rejects unsupported constructs with `E0401` instead of miscompiling them.
-- `vantyx build -o` refuses an output path that resolves to the entry file or any loaded module, including through a relative spelling, symbolic link, or hard link, and exits `64` before writing. Unrelated output paths are still replaced as by an ordinary compiler.
+- `vantyx build -o` refuses an output path that resolves to the entry file or any loaded module, including through a relative spelling, symbolic link, or hard link, and exits `64` before writing. It also refuses an existing symbolic link or directory as the output path, so the C compiler cannot follow a link and overwrite its target.
+- `vantyx fmt --write` refuses symbolic links and non-regular files, writes through a same-directory temporary file, preserves permission bits, and uses an atomic rename on Unix.
+- `vantyx init`/`vantyx new` use exclusive file creation and never overwrite an existing manifest or entry file. The manifest parser rejects unknown sections and keys, so dependency or script features cannot silently appear to work.
 - A single leading UTF-8 BOM is stripped from entry, module, and standard-input sources; an interior U+FEFF remains ordinary input.
 - Runtime failures become diagnostics with exit code 2; compile failures exit 1; usage errors exit 64.
 
@@ -28,7 +30,13 @@ Known limits:
 - Resource exhaustion (very large files, huge collections) is bounded by explicit limits where implemented and otherwise by available memory.
 - The native backend invokes a C compiler discovered via `PATH` or `VANTYX_CC`; that compiler is trusted.
 
-The full audit record is in [security-audit-2026-11-22.md](security-audit-2026-11-22.md).
+The full audit record is in
+[security-audit-2026-11-22.md](security-audit-2026-11-22.md) and
+[security-audit-2026-11-28.md](security-audit-2026-11-28.md). The 2026-11-28
+audit records the fixed `build -o` symlink issue, the pinned `actions/checkout`
+commit SHA, and open core/AI findings: Windows destructive-root classification,
+recursive-copy symlink races, and HTTPS headers in `curl` argv. It does not
+claim that Vantyx is sandboxed.
 
 ## REPL history
 
@@ -40,6 +48,8 @@ The interpreter is written in safe Rust and uses `Rc<RefCell<...>>` for referenc
 
 ## Native backend safety
 
+- Non-Unix native builds are rejected with `E0401` rather than being allowed to fail later in the C compiler. The current generated C uses POSIX headers and APIs, so Windows native output is unsupported until a dedicated backend exists. This is an explicit platform boundary, not a skipped test or a portability claim.
+
 For the supported subset:
 
 - Integer arithmetic, division, and range construction are checked.
@@ -48,15 +58,15 @@ For the supported subset:
 - Generated C uses libc/libm only.
 - CI runs the native differential suite with generated programs compiled under AddressSanitizer and UndefinedBehaviorSanitizer (`tools/clang-sanitize.sh`); leak detection is disabled because native allocations are intentionally leaked in v0.1.
 - Native calls are limited to depth 256 (`R0012`); the diagnostic names the failing call site in both engines, including across modules (T-104).
-- List and string indexes are bounds-checked; missing map keys raise `R0008`.
-- List and map growth checks overflow and `SIZE_MAX` before allocating (`R0004`).
-- Structural equality is cycle-safe and matches the interpreter's coinductive semantics.
+- List and string indexes, positional list mutation (`insert`, `swap`, `remove_at`), and `slice` ranges are bounds-checked; missing map keys raise `R0008`. `get_or` is a checked alternative to `m[k]`: it reads a structurally equal key and falls back to its already-evaluated default instead of raising.
+- List and map growth checks overflow and `SIZE_MAX` before allocating (`R0004`). `insert` grows through the same checked reserve path and shifts elements with `memmove`; `remove_at` copies the removed element before compacting. `swap` checks both indexes before a byte-wise exchange that allocates no temporary buffer and is a no-op for equal indexes. `sort` validates every element's runtime type before sorting, then uses a stable merge sort with a temporary buffer of `len * elem_size` that is released before returning; a failed validation leaves the list unchanged. `slice` validates both bounds before allocating, then copies at most `end - start` elements or bytes into a fresh buffer. `extend` validates every source element against the destination contract before growing, then copies a snapshotted range through the checked reserve path; self-extension copies adjacent, non-overlapping ranges.
+- Structural equality is cycle-safe and matches the interpreter's coinductive semantics. Tuple and enum equality are elementwise even when both operands are the same pointer, so a tuple or enum holding NaN is not equal to itself; lists, maps, and structs keep the interpreter's pointer-identity shortcut. Tuple display does not track tuple identity, matching the interpreter's display cycle rule.
 
 Known native limits:
 
-- Strings, structs, list buffers, map buffers, scalar-key map indexes, and enum values are intentionally leaked.
+- Strings, structs, enum values, tuple values, list buffers, map buffers, and scalar-key map indexes are intentionally leaked.
 - `Any`, `List[Any]`, `Map[Any, *]`, `Any` enum payloads, `match` on `Any`, and unsupported loop forms are rejected with `E0401`.
-- Native scalar-key map lookup uses a fixed-seed hash index; adversarial key streams can degrade probing. Struct/enum/list keys remain O(n) (ADR-0016).
+- Native scalar-key map lookup uses a fixed-seed hash index; adversarial key streams can degrade probing. Tuple, struct, enum, list, and map keys remain O(n) (ADR-0016).
 - No debug information, stack traces, or source-level unwinding in native programs.
 
 ## File and directory I/O boundary
@@ -169,18 +179,42 @@ Known native limits:
 
 ## Text processing boundary
 
-- `split`, `join`, `trim`, `starts_with`, `ends_with`, and `replace` operate
-  only on in-memory strings; they do not touch the filesystem or network.
-- `split`, `join`, and `replace` allocate results proportional to their input
-  and output sizes. There is no streaming API or output-size cap, so a very
-  large input or replacement can exhaust memory. Native allocation failures
-  terminate with exit 2 rather than continuing.
-- `trim` removes exactly the Unicode `White_Space` set. It does not remove
-  zero-width or format characters, and it is not a security sanitizer.
+- `split`, `split_whitespace`, `lines`, `join`, `trim`, `trim_start`,
+  `trim_end`, `repeat`, `starts_with`, `ends_with`, `index_of`, `replace`,
+  `ord`, and `chr` operate only on in-memory strings or integers; they do not
+  touch the filesystem or network.
+- `split`, `split_whitespace`, `lines`, `join`, `replace`, and `repeat`
+  allocate results proportional to their input and output sizes. There is no
+  streaming API or output-size cap, so a very large input, replacement, or
+  repeat count can exhaust memory. Native allocation failures terminate with
+  exit 2 rather than continuing.
+- `split_whitespace` uses the same explicit Unicode `White_Space` table as
+  `trim`; it does not trim zero-width or format characters and does not
+  normalize line endings.
+- `lines` splits on `\n`, removes one `\r` immediately before a `\n`, adds no
+  final empty element after a trailing newline, and preserves a lone `\r`. It
+  is not a general line-ending normalizer.
+- `index_of` returns a zero-based Unicode scalar index or `-1`; it is not a
+  byte offset, performs no normalization, and allocates no result string. On a
+  list it performs a read-only structural scan and allocates nothing; a very
+  long list is O(n) time with no index or hash acceleration.
+- `trim`, `trim_start`, and `trim_end` remove exactly the Unicode
+  `White_Space` set from both ends, the leading end, and the trailing end
+  respectively. They do not remove zero-width or format characters, and they
+  are not a security sanitizer.
 - `replace` is literal and non-overlapping; an empty pattern raises `R0016`.
-  There is no regular-expression engine, case conversion, Unicode
-  normalization, locale handling, or grapheme-cluster API. Do not assume that
-  these builtins normalize or validate user text for a downstream system.
+  `repeat` concatenates `count` copies, returns `""` for a count at or below
+  zero, and raises `R0016` before allocating when the byte length of the result
+  cannot be represented. There is no regular-expression engine, case
+  conversion, Unicode normalization, locale handling, or grapheme-cluster API.
+  Do not assume that these builtins normalize or validate user text for a
+  downstream system.
+- `ord` accepts exactly one Unicode scalar value and returns its numeric value;
+  empty or multi-scalar text raises `R0016`. `chr` encodes one non-NUL Unicode
+  scalar value and raises `R0016` for NUL, negatives, surrogates, and values
+  above `0x10FFFF`. NUL is rejected because native strings are NUL-terminated
+  and the language has no embedded-NUL representation. Neither builtin is a
+  sanitizer, normalizer, or validator for untrusted text.
 - Native text results are immutable and intentionally leaked like other native
   strings in v0.1.
 

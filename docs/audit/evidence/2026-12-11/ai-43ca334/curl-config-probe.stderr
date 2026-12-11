@@ -1,0 +1,2 @@
+error: AI_E_CONNECT: curl failed for example.invalid: curl: (6) Could not resolve host: example.invalid 
+help: check that the local server is running, or set --endpoint to a reachable URL

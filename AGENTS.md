@@ -85,8 +85,9 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 | `tests/native.rs` | Differential interpreter vs native tests |
 | `tests/ai.rs` | Offline AI CLI and loopback HTTP integration tests |
 
-## Current verified baseline (2026-11-27)
+## Current verified baseline (2026-12-11; mission integration branch)
 
+- Mission draft PR #4 tracks `mission/integrated-audit-2026-12`. AI, core, tooling, NIM configuration, secure workflows, security hardening, and performance-evidence handling are integrated through `2f828d1`; T-194 CLI maintainability cleanup is pending commit. The current cloud suite has 1296 passing tests. CI run 48754549383, Security run 48754549613, CodeQL, and SonarCloud are green with no open PR code-scanning alerts. T-194 passed the complete native/sanitizer/differential gate and independent ACCEPT; fresh GitHub/Sonar verification is pending. Final documentation and independent audit remain open. Performance/Release rehearsal workflows require default-branch registration before manual dispatch. No live NIM claim, main merge, or release is implied.
 - Public repository: https://github.com/zeiad6/vantyx (MIT; renamed from
   `zeiad6/auren`; CI run 45365926013 green on `e3d8bdd` with 457 tests; a clean
   clone of the rewritten history passed 457 tests; CI run 45488725812 passed
@@ -144,8 +145,8 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
   and moved the `v0.1.0` tag.
-- `cargo test`: 789 passed (425 library unit + 15 CLI unit + 47 AI integration +
-  137 e2e + 165 native); the full native suite also passes with `VANTYX_CC=gcc`.
+- `cargo test`: 1296 passed (722 library unit + 23 CLI unit + 71 AI integration +
+  198 e2e + 4 LSP integration + 250 native + 28 tooling); the full native suite also passes with `VANTYX_CC=gcc`.
   The e2e and native test helpers use Cargo's `CARGO_TARGET_TMPDIR` (override
   with `VANTYX_TEST_TMPDIR`) and set `TMPDIR`/`TMP`/`TEMP` on spawned `vantyx`
   commands, so a cleanup of the process temp directory cannot break the suite.

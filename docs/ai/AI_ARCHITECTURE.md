@@ -57,29 +57,31 @@ Rust API while language-level integration remains blocked.
 
 | Module | Responsibility | Must not do |
 | --- | --- | --- |
-| `ai/json.rs` | Strict JSON value, parser, writer, schema subset | Accept trailing garbage or NaN |
+| `ai/json.rs` | Strict JSON value, parser, writer, schema subset; linear duplicate-key detection and bounded key names in errors | Accept trailing garbage or NaN |
 | `ai/provider.rs` | Typed chat and embedding requests/responses, roles, content parts, bounded request validation, usage, capabilities, errors, default `embed` | Pretend all providers support all fields |
 | `ai/embedding_provider.rs` | Deterministic lexical hash embeddings and a bounded FIFO cache | Claim semantic quality or unbounded growth |
 | `ai/mock.rs` | Deterministic offline chat provider | Hit the network |
-| `ai/openai.rs` | OpenAI-compatible request/response mapping | Log secrets or prompts by default |
-| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via curl) | Follow arbitrary redirects or exceed limits |
-| `ai/sse.rs` | Incremental server-sent-events parser | Buffer without bound |
+| `ai/openai.rs` | OpenAI-compatible request/response mapping, strict non-streamed tool-call and usage validation | Log secrets or prompts by default, or silently drop malformed calls |
+| `ai/http.rs` | Bounded HTTP transport (loopback std, HTTPS via `curl --disable` with HTTPS-only protocols), per-request timeout clamp, strict shared response framing (Content-Length, chunked trailers, close-delimited), resolved-address loopback enforcement, HTTPS status/header parsing, 1xx and proxy CONNECT skipping in buffered and streamed responses | Follow arbitrary redirects or exceed limits |
+| `ai/sse.rs` | Incremental server-sent-events parser with per-event and per-line size limits | Buffer without bound |
 | `ai/stream.rs` | Provider-neutral stream events, cancellation token, and bounded tool-call argument assembly | Execute a tool, truncate arguments, or accept incomplete JSON |
 | `ai/tokens.rs` | Labelled token estimate and budget checks | Claim exact model tokenization |
 | `ai/model.rs` | Bounded GGUF/Safetensors header inspection, Safetensors shard-index aggregation, tensor-range validation, streaming SHA-256 | Load weights, execute model code, or download anything |
 | `ai/model_store.rs` | Opt-in manifest-driven model downloads, SHA-256/size verification, format inspection, atomic cache install, offline verification, and validated removal | Download implicitly, extract archives, execute model files, or remove unknown directories |
 | `ai/dataset.rs` | Bounded JSONL validation, optional schema validation, top-level field/type summaries, numbered invalid lines, streaming SHA-256, deterministic train/held-out splits, label-stratified splits, exact duplicate-record removal, deterministic seeded shuffling | Tokenize, canonicalize, or modify datasets |
-| `ai/extract.rs` | Strict JSON extraction, schema validation, bounded repair, usage accounting | Return unvalidated model output or exceed the repair limit |
-| `ai/embedding.rs` | Vector math, normalization, in-memory index | Hide O(n) search cost |
-| `ai/bm25.rs` | Deterministic lexical retrieval | Claim semantic retrieval |
+| `ai/extract.rs` | Strict JSON extraction, schema validation, bounded repair with UTF-8-safe context truncation, usage accounting | Return unvalidated model output or exceed the repair limit |
+| `ai/embedding.rs` | Vector math with `f64`-accumulated cosine/Euclidean/normalization, zero/non-finite/range rejection, in-memory index | Hide O(n) search cost or admit NaN or infinite scores |
+| `ai/bm25.rs` | Deterministic lexical retrieval with one document-frequency pass per query term and an id-to-position map for linear-time index construction | Claim semantic retrieval |
 | `ai/rag.rs` | Bounded ingestion, stable line-cited chunks, persistent index, incremental vector reuse/pruning, lexical/semantic/hybrid search, source/extension filtering, exact-text result deduplication, reciprocal-rank fusion, retrieval evaluation | Claim answer grounding without retrieved sources or exceed ingestion limits |
 | `ai/grounded.rs` | Numbered-source prompts, citation-marker resolution, exact-quote verification, uncited-sentence detection | Claim semantic entailment, confidence, or unverified citations |
-| `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists | Auto-grant host permissions |
-| `ai/agent.rs` | Bounded plan/act loop, cancellation, checkpoint persistence and resume | Run without step/token/time limits |
+| `ai/tools.rs` | Tool registry, JSON schemas, capabilities, allowlists, canonical-path file reads with a byte cap | Auto-grant host permissions |
+| `ai/agent.rs` | Bounded plan/act loop, cancellation, provider-batch validation, repeated-batch detection, tool-result cap, checkpoint persistence and resume | Run without step/token/time limits |
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
 | `ai/metrics.rs` | Opt-in JSONL metrics, redaction | Capture prompts by default |
 | `ai/retry.rs` | Provider-neutral bounded retries, `Retry-After`, streaming safety | Retry non-retryable errors or after emitted events |
-| `ai/config.rs` | Environment/file configuration and secret lookup | Write secrets to disk or logs |
+| `ai/config.rs` | Environment-only configuration and secret lookup | Write secrets to disk or logs |
+| `ai/schema.rs` | Bounded JSON Schema subset and instance validation | Treat schemas or model output as trusted |
+| `ai/redact.rs` | Secret and bearer-token redaction | Emit credentials in diagnostics or metrics |
 
 ## Core types (conceptual)
 
@@ -203,6 +205,13 @@ capability check. `AI_E_INVALID_REQUEST` reports a malformed request;
 `AI_E_UNSUPPORTED` reports a capability mismatch. See
 [MULTIMODAL_REQUESTS.md](MULTIMODAL_REQUESTS.md).
 
+Budget and declared-context guards use `estimate_request_tokens`, which counts
+message text, message names, tool-call ids/names/arguments, tool
+names/descriptions/serialized parameter schemas, the response-format schema,
+and stop sequences. Non-ASCII characters count as two tokens each because CJK
+and emoji text tokenizes far less efficiently than ASCII. The result is
+deliberately an upper bound for resource guards, not a model tokenizer.
+
 ## Local inference path
 
 1. The user installs and starts Ollama or llama.cpp separately.
@@ -230,11 +239,14 @@ path
   → tensor-range, block-size, dtype, and overlap validation
   → for an index: bounded weight-map parse, lexical and canonical path checks,
     per-shard validation, and index/header tensor-name cross-checks
-  → streaming SHA-256 over the whole file (and every shard)
+  → streaming SHA-256 over the whole file (and every shard), bounded by the
+    size observed at open
   → text or --json summary
 ```
 
 It never loads tensor payloads, executes model code, or accesses the network.
+A file that grows during hashing is detected with a one-byte probe; the digest
+covers the size observed at open and the summary carries a warning.
 GGUF versions 2 and 3, Safetensors, and Safetensors shard indexes are supported.
 The digest is suitable for recording next to prompts, evaluation fixtures, and
 RAG indexes; an index summary includes each shard digest. Model
@@ -275,7 +287,7 @@ evaluation, and future training without loading the file into memory:
 path
   → regular-file check and 256 MiB cap
   → optional schema read, 16 MiB cap, parse, and supported-keyword preflight
-  → line-by-line read with a 16 MiB line cap
+  → line-by-line read with a 16 MiB line cap and a running total-byte cap
   → strip first-line BOM and CR/LF; ignore blank lines
   → parse one JSON object per non-blank line
   → validate each object against the schema when supplied
@@ -286,7 +298,11 @@ path
 
 Invalid content or an I/O failure exits `1`; usage errors exit `64`. The
 command never executes dataset content, contacts a provider, or modifies the
-file. It does not tokenize or implement full JSON Schema; use
+file. The total cap is enforced on the bytes actually read, so a file that
+grows after the initial metadata check cannot exceed it; inspection stops and
+reports a partial summary with a warning. Splitting, deduplication, and
+shuffling fail without keeping output when the input grows past the cap. It
+does not tokenize or implement full JSON Schema; use
 `vantyx ai dedup` to remove exact duplicate records and `vantyx ai shuffle` to
 reorder them. Schema validation covers the supported subset used by
 `vantyx ai extract`. See [DATASET_INSPECTION.md](DATASET_INSPECTION.md) and
@@ -387,8 +403,8 @@ The whole dataset is held in memory under a 64 MiB input cap and a
 ## Cloud path
 
 - Explicit `--allow-network`.
-- API key from an environment variable or the OS keyring; never a project file.
-- Host allowlist and HTTPS-only for non-loopback endpoints.
+- API key from an explicitly named environment variable; never a project file. OS keyring storage is planned, not implemented.
+- HTTPS-only for non-loopback endpoints; the transport API supports host allowlists, while the CLI exposes the explicit remote-network opt-in.
 - Bounded timeout, response size, and retries with deterministic exponential
   backoff; `Retry-After` is honored in integer seconds up to a hard ceiling.
 - No prompt/response logging by default.
@@ -408,7 +424,10 @@ model text
 Implemented in `ai/extract.rs` and exposed as `vantyx ai extract`. Providers
 without `json_schema` or `json_object` are rejected; the OpenAI-compatible
 adapter currently sends `json_object`. Repair messages and invalid text are
-bounded, and every attempt consumes the shared budget. Server-native constrained
+bounded, and every attempt consumes the shared budget. A `length` or
+`content_filter` finish reason is refused before parsing, even when the visible
+prefix is valid JSON and satisfies the schema, because the provider cut the
+response short and later fields may be missing. Server-native constrained
 decoding is preferred when available but is not claimed yet; local validation
 remains mandatory because server support varies and may be disabled.
 
@@ -419,9 +438,10 @@ validated ChatRequest
   → provider capability check (streaming; tools when requested)
   → POST with stream: true, stream_options.include_usage,
     Accept: text/event-stream
-  → transport bytes (content-length, chunked, or close-delimited;
-    HTTPS via curl --include --no-buffer)
-  → SSE parser (raw bytes, UTF-8 carry, bounded events)
+  → transport bytes (content-length, chunked with trailers, or close-delimited;
+    ambiguous framing is rejected; HTTPS via curl --include --no-buffer)
+  → SSE parser (raw bytes, UTF-8 carry, CR/LF/CRLF lines, optional BOM,
+    bounded events)
   → StreamEvent::TextDelta / StreamEvent::ToolCallDelta callbacks
   → bounded tool-call assembly (id, name, argument fragments)
   → final text/tool calls/finish reason/usage
@@ -437,17 +457,28 @@ validated ChatRequest
   transport, so a cancelled call stops reading instead of draining the
   response. Cancellation is never retried.
 - Text deltas are forwarded as they arrive. `[DONE]` stops processing; frames
-  after it are ignored. A malformed frame is `AI_E_PROVIDER`, never a partial
+  after it are ignored. A stream that ends after a complete frame but without
+  either a finish reason or `[DONE]` is rejected as truncated instead of
+  returning partial text. A malformed frame is `AI_E_PROVIDER`, never a partial
   success.
 - Tool-call fragments are appended by index in `ai/stream.rs` and are never
   executed there. Every call needs an id, a name, and complete JSON arguments
   before `finish()` returns it; incomplete or invalid arguments are
-  `AI_E_PROVIDER`. Tool schema validation and capability checks still happen in
-  the agent/tool layer.
+  `AI_E_PROVIDER`. An absent or whitespace-only argument string is normalized
+  to `{}`, matching the buffered parser's handling of a tool with no arguments.
+  A `tool_calls` finish reason with no assembled calls is rejected, matching
+  the buffered parser. Tool schema validation and capability checks still
+  happen in the agent/tool layer.
 - Assembly is bounded: 8 calls, 256-byte ids, 128-byte names, 64 KiB of
   arguments per call, 256 KiB total, and 4096 delta frames per response. The
   assembler rejects instead of truncating, and error messages never echo
   argument content.
+- When a provider omits usage, both buffered and streamed paths estimate
+  completion tokens from the response text plus any tool-call arguments, so a
+  tool-call response cannot understate the budget. A partially reported usage
+  object is merged with those estimates, and `total_tokens` is raised to at
+  least `prompt_tokens + completion_tokens` so the result satisfies the same
+  invariant a checkpoint validates.
 - Retries stop before the first event of either kind, so a tool call is never
   emitted or executed twice (see the retry section below).
 - Error frames pass through secret redaction. Non-2xx bodies are bounded to
@@ -487,7 +518,9 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - Chunk ids are stable FNV-1a values over source, line range, and text. Every
   hit carries `source`, `start_line`, and `end_line`.
 - Indexes are strict JSON (format version 1), validated before lexical state is
-  rebuilt, saved by atomic rename, and written with mode 0600 on Unix.
+  rebuilt, and saved through a unique same-directory temporary file created with
+  `create_new` and mode 0600 on Unix, then renamed over the target. A planted
+  symlink at a predictable temporary path cannot redirect the write.
 - Incremental updates (`vantyx ai index --incremental`, ADR-0024) reuse stored
   vectors when the stable chunk id, provider, model, and dimensions match,
   embed only new or changed chunks, and prune chunks absent from the current
@@ -515,19 +548,32 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   conveniences, not an access-control boundary.
 - BM25 is lexical. Hybrid retrieval fuses lexical and semantic ranks with
   reciprocal-rank fusion (k = 60) and deterministic id tie breaking. Results
-  label both scores and both ranks.
+  label both scores and both ranks. Fusion consumes the complete ranking from
+  both modes rather than a per-mode top-k prefix: reciprocal-rank fusion is not
+  top-k decomposable, and a document just past a prefix cutoff can appear in
+  both lists and outrank every truncated result. Both sub-searches already
+  score the whole index, so this adds no ranking work; a chunk-id map keeps the
+  fusion pass linear, and MMR still reranks only a bounded candidate pool.
+  Index construction keeps its own id-to-position map, so inserting, replacing,
+  and removing a chunk no longer scan the whole document vector. A 10,000-chunk
+  build fell from a 4,720 ms median to 115 ms with an identical ranking
+  checksum (`benchmarks/ai/results/bm25-build-2026-11-29.txt`).
 - Search scans vectors linearly. This is honest for local corpora and is not a
   production vector database.
-- `--diverse` (ADR-0025) applies deterministic MMR reranking over a bounded
-  wider candidate pool, suppresses identical trimmed chunk text, uses cosine
-  similarity when every candidate has a vector and BM25-token Jaccard
-  otherwise, and normalizes relevance by the best candidate score. It is a
-  context-efficiency control; measured retrieval-quality improvement is not
+- `--diverse` (ADR-0025) ranks the whole index, suppresses identical trimmed
+  chunk text, and applies deterministic MMR reranking over a bounded candidate
+  pool. It uses cosine similarity when every candidate has a vector and
+  BM25-token Jaccard otherwise, and normalizes relevance by the best candidate
+  score. Similarity
+  is computed lazily only for pairs involving a selected hit, so a filtered
+  search that ranks the whole index keeps O(n) memory instead of allocating an
+  n-by-n matrix. Chunk overlap never pushes a chunk past `--chunk-chars`. It is
+  a context-efficiency control; measured retrieval-quality improvement is not
   claimed.
 - `--dedup` suppresses chunks whose trimmed text is identical before truncation,
-  keeping the highest-ranked copy. It widens the candidate pool so duplicates
-  cannot starve `--top-k`, and `ask` accepts it for the sources it sends to the
-  provider. It is exact-text matching only: near-duplicates, paraphrases, and
+  keeping the highest-ranked copy. It ranks the whole index so a duplicate-heavy
+  top cannot starve `--top-k`, and `ask` accepts it for the sources it sends to
+  the provider. It is exact-text matching only: near-duplicates, paraphrases, and
   semantic redundancy are not detected. MMR already performs this suppression.
 - Evaluation reports recall@k, precision@k, MRR, binary NDCG@k, and per-query
   retrievals over exact chunk-id or source-path labels. Each label is credited
@@ -536,9 +582,13 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   grounding.
 - `vantyx ai ask` adds grounded generation on top of retrieval. Sources are
   numbered and JSON-escaped; verification resolves `[n]` markers, checks exact
-  quoted spans against cited sources, and flags long sentences without a
-  citation. Status names (`cited`, `partial`, `uncited`, `not_found`) describe
-  citation bookkeeping, not semantic entailment. See `GROUNDED_GENERATION.md`.
+  quoted spans against the visible text of cited sources, and flags long
+  sentences without a citation. When the prompt truncated a source, text beyond
+  the cap cannot satisfy a quote. Citation-shaped markers that overflow the
+  index type or exceed the marker length bound are rejected as `AI_E_PROVIDER`
+  rather than ignored. Status names (`cited`, `partial`, `uncited`, `not_found`)
+  describe citation bookkeeping, not semantic entailment. See
+  `GROUNDED_GENERATION.md`.
 
 ## Tools and agents
 
@@ -546,9 +596,26 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
   output type, and required capabilities.
 - The model receives only the tools in the current policy.
 - Tool arguments are validated before execution.
-- Tool results are untrusted text and are labelled as such.
+- Tool results are untrusted text and are labelled as such. Serialization is
+  bounded at 256 KiB, and the limit is enforced while writing rather than
+  after materializing the full string. An oversized result is replaced with an
+  explicit `AI_E_RESPONSE_TOO_LARGE` error so a single tool cannot exhaust the
+  conversation context or force a large temporary allocation.
+- Every provider response is validated before any tool executes: assistant
+  role, unique non-empty tool-call ids, non-empty names, bounded
+  id/name/argument sizes, and finish-reason consistency. A `length` or
+  `content_filter` finish reason is refused with `AI_E_PROVIDER` before the
+  final answer is returned or any tool call is executed: the visible prefix is
+  not a complete result and a truncated batch must not cause side effects.
 - The agent loop enforces max steps, max tool calls, token budget, wall-clock
-  deadline, and cancellation. Cancellation is cooperative: the flag is checked
+  deadline, and cancellation. It also stops with `AI_E_LOOP` when one identical
+  tool batch occurs more than `AgentConfig::max_repeated_tool_batches` times
+  inside a bounded recent-batch window (default 3; zero disables detection), so
+  alternating cycles are caught as well as consecutive repeats. Only SHA-256
+  batch fingerprints are retained, capped at 4096 entries.
+  `AgentConfig::request_timeout` bounds
+  each provider request and is clamped to the remaining wall-clock budget, so a
+  slow response cannot outlive the run deadline. Cancellation is cooperative: the flag is checked
   before each step and each tool, and a streaming run shares the flag with the
   provider so an in-flight response can be abandoned. A cancelled run returns
   `AI_E_CANCELLED` without executing another tool.
@@ -567,8 +634,10 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 - `Agent::run_with_checkpoint` and `run_with_events_and_checkpoint` persist an
   `AgentState` after every complete tool batch; `Agent::resume` and
   `resume_with_events` validate the provider, model, system prompt, counters,
-  and message sequence before continuing. State files are strict JSON, bounded
-  at 4 MiB, and written atomically with mode `0600` on Unix. A completed batch
+  usage consistency, and message sequence before continuing. State files are
+  strict JSON, bounded at 4 MiB, and written through a unique `create_new`
+  temporary file with mode
+  `0600` on Unix before an atomic rename. A completed batch
   is never re-executed, and a checkpoint is skipped once the step limit is
   exhausted so the last resumable state is preserved. A crash during a batch can
   repeat that batch, so tools with side effects should be idempotent. The file
@@ -603,7 +672,11 @@ query     → embed → cosine + BM25 → reciprocal-rank fusion → cited top-k
 | Budget exhausted | `AI_E_BUDGET` naming the limit; retries stop |
 | Tool denied | `AI_E_CAPABILITY` naming the missing capability |
 | Agent step limit | `AI_E_STEPS` with partial state |
+| Repeated agent tool batch | `AI_E_LOOP` when one batch exceeds `max_repeated_tool_batches` inside the recent-batch window |
+| Oversized tool result | `AI_E_RESPONSE_TOO_LARGE`; the result is replaced by an error message before entering the conversation |
+| Inconsistent provider usage | `AI_E_PROVIDER` when `total_tokens` understates reported prompt and completion tokens |
 | Checkpoint mismatch | `AI_E_INVALID_REQUEST` naming the provider, model, or prompt mismatch |
+| Grounding requirement failure | `AI_E_GROUNDING` when `--require-citations` rejects an incomplete, uncited, or partially verified answer |
 | Checkpoint I/O or format | `AI_E_IO` for filesystem failures; `AI_E_JSON` or `AI_E_INVALID_REQUEST` for malformed or oversized state |
 | Stream cancelled | `AI_E_CANCELLED`; not retried, no further tools execute |
 
@@ -628,8 +701,13 @@ same rules.
   immediately. `AI_E_CONNECT` is not retried.
 - `Retry-After` is parsed only in integer seconds, capped at 60 s. If the
   requested delay exceeds the 4 s policy ceiling, the retry stops rather than
-  retrying earlier than the server requested. HTTP-date values fall back to
-  exponential backoff.
+  retrying earlier than the server requested. A digit string too large for
+  `u64` is treated as the maximum delay, not as malformed. HTTP-date values
+  fall back to exponential backoff.
+- A retry delay that cannot fit the remaining wall-clock budget stops the
+  retry loop before sleeping and returns `AI_E_BUDGET`. Backoff therefore
+  cannot overrun an agent deadline; the failed attempt is not counted as a
+  retry.
 - A streaming call is retried only before the first streamed event (text or
   tool-call delta). After any event, the error is returned so output is never
   duplicated and a tool call is never executed twice.

@@ -90,6 +90,9 @@ types, trace kinds, and outcomes are rejected.
   and no repeated tool call id within a batch;
 - a tool result for every assistant tool call, in order, with a matching id;
 - at least one completed step, and a trace whose last event is a tool result;
+- usage counters where `total_tokens` is at least
+  `prompt_tokens + completion_tokens`, so a checkpoint cannot understate the
+  budget it has already consumed;
 - no `Stopped` trace events (a checkpoint must be a continuation point);
 - at most 1024 messages, 64 content parts per message, 256 tool calls per
   assistant message, and 4096 trace events;
@@ -98,9 +101,9 @@ types, trace kinds, and outcomes are rejected.
 - at most 4 MiB for the serialized checkpoint.
 
 `AgentState::load` checks the file size before reading it, parses strict JSON,
-and then applies the same validation. `save` validates first, writes a
-same-directory temporary file with mode `0600` on Unix, syncs it, and renames it
-over the target. A failed save removes the temporary file.
+and then applies the same validation. `save` validates first, creates a unique
+same-directory temporary file with `create_new` and mode `0600` on Unix, syncs
+it, and renames it over the target. A failed save removes the temporary file.
 
 ## Resume checks
 
@@ -133,6 +136,8 @@ does not serialize tool implementations, credentials, or provider configuration.
   the provider.
 - There is no encryption, multi-agent state, cross-process locking, state
   migration beyond version rejection, or automatic cleanup.
+- Repeated-tool-batch detection is in-memory only; a resumed run starts the
+  counter fresh, so step and tool-call limits remain the hard bound.
 - The trace in a checkpoint remains metadata-only, but the message history
   contains prompts, tool arguments, tool results, and content-part URLs.
 

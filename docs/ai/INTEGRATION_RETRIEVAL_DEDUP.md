@@ -16,8 +16,8 @@ that suppression without diversity reranking.
 
 The host now exposes opt-in exact-text deduplication:
 
-- `RagIndex::search_dedup` and `RagIndex::search_with_filter_dedup` rank a wider
-  candidate pool, suppress chunks whose trimmed text is identical, keep the
+- `RagIndex::search_dedup` and `RagIndex::search_with_filter_dedup` rank the
+  whole index, suppress chunks whose trimmed text is identical, keep the
   highest-ranked copy, then truncate to the requested limit.
 - `vantyx ai search --dedup` reports `dedup: true` in JSON and prints
   `dedup: exact-text` in text output.
@@ -35,9 +35,10 @@ No dependency was added and the persisted index format is unchanged.
 - Candidates are ordered by the existing lexical, semantic, or hybrid ranking.
   The first occurrence of a key is kept, so the highest-ranked copy survives and
   citations point at that copy.
-- Without a filter, deduplication widens the candidate pool to
-  `clamp(top_k * 4, 20, MAX_TOP_K)` so duplicates cannot starve the result.
-  With a filter, the whole index is already ranked before truncation.
+- Deduplication ranks the whole index before truncation, so a duplicate-heavy
+  top cannot starve the result even when the unique chunks rank below a fixed
+  candidate-pool cutoff. MMR then bounds only its own similarity work by
+  `clamp(top_k * 4, 20, MAX_TOP_K)` after deduplication.
 - `--dedup` is exact-text matching only. It does not detect near-duplicates,
   paraphrases, translations, or semantic redundancy.
 - `--diverse` already performs the same suppression and MMR reranking; when both
@@ -50,7 +51,7 @@ No dependency was added and the persisted index format is unchanged.
 
 | File | Change |
 | --- | --- |
-| `src/ai/rag.rs` | New `search_dedup` and `search_with_filter_dedup`; wider candidate pool and pre-truncation deduplication in `search_inner`; 1 unit test |
+| `src/ai/rag.rs` | New `search_dedup` and `search_with_filter_dedup`; whole-index ranking and pre-truncation deduplication in `search_inner`; 1 unit test |
 | `src/ai_cli.rs` | `--dedup` flag, usage text, `search`/`ask` dispatch, `index`/`eval` guards, JSON and text reporting, 1 CLI unit test |
 | `tests/ai.rs` | Offline corpus test covering baseline duplicates, `--dedup` search, `--dedup` ask, and misplaced-flag guards |
 | `docs/ai/AI_ARCHITECTURE.md` | Status, module map, and retrieval contract |
@@ -98,7 +99,7 @@ sentences if they are not.
 - Priority: P2 (AI-4 retrieval quality)
 - Status: VERIFIED locally on 2026-11-28; commit pending; CI pending
 - Description: Search could return several chunks with identical text from different sources, consuming top-k slots without adding information; MMR suppressed duplicates only as a side effect of diversity reranking.
-- Acceptance: An opt-in deduplication path ranks a wider candidate pool, suppresses chunks whose trimmed text is identical, keeps the highest-ranked copy, and truncates to the requested limit; `vantyx ai search --dedup` and `vantyx ai ask --dedup` expose it; JSON reports the flag; filters and all search modes compose; `index` and `eval` reject the flag; near-duplicate detection is not claimed.
+- Acceptance: An opt-in deduplication path ranks the whole index, suppresses chunks whose trimmed text is identical, keeps the highest-ranked copy, and truncates to the requested limit; `vantyx ai search --dedup` and `vantyx ai ask --dedup` expose it; JSON reports the flag; filters and all search modes compose; `index` and `eval` reject the flag; near-duplicate detection is not claimed.
 - Dependencies: T-057 (MMR deduplication), T-131 (search filters), T-132 (`ask`).
 - Implementation: `src/ai/rag.rs` adds `search_dedup` and `search_with_filter_dedup`; `src/ai_cli.rs` adds the flag, guards, and reporting; `tests/ai.rs` adds offline CLI coverage; architecture, roadmap, and grounded-generation documents are updated.
 - Tests: 1 library unit test, 1 CLI unit test, and 1 offline AI integration test.
@@ -112,7 +113,7 @@ sentences if they are not.
 (T-057, ADR-0025)` bullet:
 
 ```markdown
-- Exact-text retrieval deduplication (T-133): `vantyx ai search --dedup` and `vantyx ai ask --dedup` suppress chunks whose trimmed text is identical before truncation, keep the highest-ranked copy, widen the candidate pool so top-k can still fill, and report `dedup: true` in JSON; `index` and `eval` reject the flag; near-duplicate detection is not implemented.
+- Exact-text retrieval deduplication (T-133): `vantyx ai search --dedup` and `vantyx ai ask --dedup` suppress chunks whose trimmed text is identical before truncation, keep the highest-ranked copy, rank the whole index so top-k can still fill, and report `dedup: true` in JSON; `index` and `eval` reject the flag; near-duplicate detection is not implemented.
 ```
 
 (b) In the "Last verification" paragraph, update the test-count sentence to the
@@ -213,9 +214,9 @@ arbitrary metadata filters, near-duplicate retrieval deduplication, measured
 (a) Add a bullet to the implemented AI list:
 
 ```markdown
-- Exact-text retrieval deduplication (`--dedup` for `search` and `ask`): keeps
-  the highest-ranked copy from a wider candidate pool; near-duplicate detection
-  is not implemented.
+- Exact-text retrieval deduplication (`--dedup` for `search` and `ask`): ranks
+  the whole index, then keeps the highest-ranked copy of identical text;
+  near-duplicate detection is not implemented.
 ```
 
 (b) Replace priority 3:

@@ -8,6 +8,7 @@ use super::json::Json;
 use super::provider::{AI_E_CAPABILITY, AI_E_SCHEMA, AiError, ToolSpec};
 use super::schema;
 use std::fmt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -123,21 +124,22 @@ fn canonical_prefix(granted: &Path, required: &Path) -> bool {
 }
 
 fn path_within(root: &Path, path: &Path, must_exist: bool) -> bool {
-    let Ok(root) = std::fs::canonicalize(root) else {
-        return false;
-    };
+    resolve_within(root, path, must_exist).is_some()
+}
+
+/// Resolves `path` and returns it only when the canonical target stays under
+/// the canonical `root`. Callers must use the returned path for the actual
+/// filesystem operation; re-resolving the original argument would reintroduce
+/// a symlink race between the check and the use.
+fn resolve_within(root: &Path, path: &Path, must_exist: bool) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
     let candidate = if must_exist || path.exists() {
-        std::fs::canonicalize(path).map_err(|_| ())
+        std::fs::canonicalize(path).ok()?
     } else {
-        path.parent()
-            .and_then(|parent| std::fs::canonicalize(parent).ok())
-            .map(|parent| parent.join(path.file_name().unwrap_or_default()))
-            .ok_or(())
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        parent.join(path.file_name()?)
     };
-    match candidate {
-        Ok(candidate) => candidate.starts_with(root),
-        Err(()) => false,
-    }
+    candidate.starts_with(&root).then_some(candidate)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,9 +348,11 @@ impl ToolRegistry {
         })?;
         schema::validate(&spec.parameters, arguments)
             .map_err(|error| ToolError::new(AI_E_SCHEMA, error.to_string()))?;
-        let result = registered.tool.call(arguments, context)?;
+        // Count the invocation even when the tool fails: `max_calls` bounds
+        // attempts, so a repeatedly failing tool cannot bypass its policy.
+        let result = self.tools[index].tool.call(arguments, context);
         self.tools[index].calls += 1;
-        Ok(result)
+        result
     }
 
     pub fn calls(&self, name: &str) -> u32 {
@@ -474,22 +478,36 @@ impl Tool for ReadTextFileTool {
     fn call(&self, arguments: &Json, context: &ToolContext<'_>) -> Result<Json, ToolError> {
         context.check_deadline()?;
         let path = text_argument(arguments, "path")?;
-        let candidate = PathBuf::from(&path);
-        if !path_within(&self.root, &candidate, true) {
-            return Err(ToolError::capability(format!(
-                "path `{path}` is outside the allowed root"
-            )));
-        }
-        let metadata = std::fs::metadata(&candidate)
-            .map_err(|error| ToolError::new("AI_E_IO", format!("cannot stat `{path}`: {error}")))?;
-        if metadata.len() > self.max_bytes as u64 {
+        // Relative paths are resolved against the configured root, not the
+        // process working directory. Absolute paths are still confined to the
+        // root by `resolve_within`.
+        let requested = PathBuf::from(&path);
+        let requested = if requested.is_absolute() {
+            requested
+        } else {
+            self.root.join(requested)
+        };
+        let candidate = resolve_within(&self.root, &requested, true).ok_or_else(|| {
+            ToolError::capability(format!("path `{path}` is outside the allowed root"))
+        })?;
+        let file = std::fs::File::open(&candidate)
+            .map_err(|error| ToolError::new("AI_E_IO", format!("cannot open `{path}`: {error}")))?;
+        // Read through the canonical path and cap the read itself. Checking
+        // metadata first and then reading the original path would allow a
+        // symlink swap or a file that grows past the limit.
+        let limit = u64::try_from(self.max_bytes).unwrap_or(u64::MAX);
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| ToolError::new("AI_E_IO", format!("cannot read `{path}`: {error}")))?;
+        if bytes.len() as u64 > limit {
             return Err(ToolError::new(
                 "AI_E_RESPONSE_TOO_LARGE",
                 format!("file exceeds the {} byte limit", self.max_bytes),
             ));
         }
-        let text = std::fs::read_to_string(&candidate)
-            .map_err(|error| ToolError::new("AI_E_IO", format!("cannot read `{path}`: {error}")))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| ToolError::new("AI_E_IO", format!("`{path}` is not valid UTF-8")))?;
         Ok(Json::object([
             ("path", Json::from(path)),
             ("text", Json::from(text)),
@@ -528,6 +546,52 @@ mod tests {
         fn call(&self, _arguments: &Json, _context: &ToolContext<'_>) -> Result<Json, ToolError> {
             panic!("a tool with an invalid schema must never run");
         }
+    }
+
+    struct FailingTool;
+
+    impl Tool for FailingTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "failing".into(),
+                description: "A tool that always reports an I/O failure.".into(),
+                parameters: text_schema(),
+            }
+        }
+
+        fn required_capabilities(&self) -> Vec<Capability> {
+            Vec::new()
+        }
+
+        fn call(&self, _arguments: &Json, _context: &ToolContext<'_>) -> Result<Json, ToolError> {
+            Err(ToolError::new("AI_E_IO", "simulated failure"))
+        }
+    }
+
+    #[test]
+    fn failed_tool_calls_consume_the_policy_limit() {
+        let mut registry = ToolRegistry::new();
+        assert!(
+            registry
+                .register(Box::new(FailingTool), ToolPolicy::auto(1))
+                .is_some()
+        );
+        let capabilities = CapabilitySet::new();
+        let approved = [];
+        let ctx = context(&capabilities, &approved);
+        let arguments = parse(r#"{"text":"x"}"#).unwrap();
+
+        let first = registry.call("failing", &arguments, &ctx).unwrap_err();
+        assert_eq!(first.message, "simulated failure");
+        assert_eq!(registry.calls("failing"), 1);
+
+        let second = registry.call("failing", &arguments, &ctx).unwrap_err();
+        assert!(
+            second.message.contains("call limit"),
+            "second call must be rejected by the policy, got {}",
+            second.message
+        );
+        assert_eq!(registry.calls("failing"), 1);
     }
 
     #[test]
@@ -574,20 +638,23 @@ mod tests {
 
     #[test]
     fn registry_filters_tools_by_capability() {
+        // Use a real directory on every host: `/tmp` does not exist on the
+        // Windows CI runner, and capability roots must resolve consistently.
+        let root = std::env::temp_dir();
         let mut registry = ToolRegistry::new();
         registry
             .register(Box::new(EchoTool), ToolPolicy::auto(1))
             .unwrap();
         registry
             .register(
-                Box::new(ReadTextFileTool::new("/tmp", 1024)),
+                Box::new(ReadTextFileTool::new(&root, 1024)),
                 ToolPolicy::auto(1),
             )
             .unwrap();
         let empty = CapabilitySet::new();
         assert_eq!(registry.specs_for(&empty).len(), 1);
         let mut with_read = CapabilitySet::new();
-        with_read.allow(Capability::FsRead(PathBuf::from("/tmp")));
+        with_read.allow(Capability::FsRead(root));
         assert_eq!(registry.specs_for(&with_read).len(), 2);
     }
 
@@ -611,6 +678,98 @@ mod tests {
             &ctx,
         );
         assert!(result.is_err());
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "vantyx-tools-{}-{stamp}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn read_tool_bounds_file_reads_and_rejects_invalid_utf8() {
+        let root = temp_root("read-bounds");
+        std::fs::write(root.join("ok.txt"), "hello").unwrap();
+        std::fs::write(root.join("edge.txt"), "x".repeat(16)).unwrap();
+        std::fs::write(root.join("big.txt"), "x".repeat(17)).unwrap();
+        std::fs::write(root.join("bad.txt"), [0xff, 0xfe]).unwrap();
+
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(
+                Box::new(ReadTextFileTool::new(&root, 16)),
+                ToolPolicy::auto(4),
+            )
+            .unwrap();
+        let mut capabilities = CapabilitySet::new();
+        capabilities.allow(Capability::FsRead(root.clone()));
+        let approved = [];
+        let ctx = context(&capabilities, &approved);
+
+        let mut read = |path: &str| {
+            registry.call(
+                "read_text_file",
+                &parse(&format!(r#"{{"path":"{path}"}}"#)).unwrap(),
+                &ctx,
+            )
+        };
+        assert_eq!(
+            read("ok.txt").unwrap().get("text").unwrap().as_str(),
+            Some("hello")
+        );
+        assert_eq!(
+            read("edge.txt")
+                .unwrap()
+                .get("text")
+                .unwrap()
+                .as_str()
+                .map(str::len),
+            Some(16)
+        );
+        let big = read("big.txt").unwrap_err();
+        assert_eq!(big.code, "AI_E_RESPONSE_TOO_LARGE");
+        let bad = read("bad.txt").unwrap_err();
+        assert_eq!(bad.code, "AI_E_IO");
+        assert!(bad.message.contains("UTF-8"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_tool_rejects_a_symlink_that_escapes_the_root() {
+        let root = temp_root("symlink-root");
+        let outside = root.with_extension("outside");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link.txt")).unwrap();
+
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(
+                Box::new(ReadTextFileTool::new(&root, 1024)),
+                ToolPolicy::auto(1),
+            )
+            .unwrap();
+        let mut capabilities = CapabilitySet::new();
+        capabilities.allow(Capability::FsRead(root.clone()));
+        let approved = [];
+        let ctx = context(&capabilities, &approved);
+        let error = registry
+            .call(
+                "read_text_file",
+                &parse(r#"{"path":"link.txt"}"#).unwrap(),
+                &ctx,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "AI_E_CAPABILITY");
+        std::fs::remove_file(&outside).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

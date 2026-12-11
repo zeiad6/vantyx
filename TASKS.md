@@ -1290,3 +1290,729 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: No new assertions; the existing e2e and native suites are the regression. Direct runs of the built test binaries with `TMPDIR=/proc TMP=/proc TEMP=/proc` passed 137/137 e2e and 165/165 native.
 - Verification: 2026-11-28 — `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all` clean; `cargo build --release` succeeded; the targeted `utf8_bom` and `build_refuses_to_overwrite_a_source_file` tests passed; direct e2e binary with `/proc` temp variables = 137 passed; direct native binary with `/proc` temp variables = 165 passed; full `cargo test` = 789 passed (425 library unit + 15 CLI unit + 47 AI integration + 137 e2e + 165 native, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 165 passed; sanitized native (ASan + UBSan, leak detection disabled) = 165 passed; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; fuzz smoke passed; 13 skills; 132 links in 209 Markdown files.
 - Scope limits: Only test-spawned processes are controlled. `cargo test` itself still uses the ambient temp directory for its own bookkeeping, and a manual `rustc` build without Cargo falls back to the process temp directory. The private root is removed at process start, not at process exit, so completed runs leave artifacts under the target directory.
+
+### T-128 — Tuple types, destructuring, and tuple patterns
+- Priority: P2 (language expressiveness)
+- Status: VERIFIED locally on 2026-11-28; commit `8f862fa`; final branch CI run 46194083216 green on `ce14b2f`
+- Description: The language had no structural product type, so pairing values required ad-hoc structs. T-128 adds structural tuple types, tuple literals, numeric field access, local and top-level `let` destructuring, tuple parameters, tuple patterns, display, and equality in the interpreter.
+- Acceptance: `(Int, Str)` values are structural and immutable; `.0`/`.1` access and nested destructuring work; tuple patterns participate in `match`; equality is elementwise and display is structural; arity/type mismatches are `E0301`/`E0304`/`E0316`; tuple writes are `E0306` statically and `R0010` through `Any`; native tuples support statically typed literals, field access, local/top-level/parameter/for destructuring, patterns, display, equality, and nesting; `Any`-shaped tuples and other unsupported dynamic constructs are rejected with `E0401` and a concrete help message.
+- Dependencies: ADR-0059.
+- Implementation: `src/ast.rs`, `src/parser.rs`, `src/types.rs`, `src/checker.rs`, `src/interp.rs`, `src/value.rs`, `src/lint.rs`, plus typed tuple IR and native C support in `src/ir.rs` and `src/codegen_c.rs`; ADR-0059, specification §2.1/§2.4/§4/§5.7–§5.9/§9, and `docs/type_system.md`.
+- Tests: Interpreter and native differential tests cover literals, field access, local/top-level/parameter/for destructuring, patterns, equality, display, nesting, diagnostics, and the `Any`-shaped native rejection. Later T-143–T-147 entries pin each native stage.
+- Verification: 2026-11-28 — `cargo test` = 842 passed (460 library unit + 15 CLI unit + 56 AI integration + 145 e2e + 166 native, 0 failed); fmt and clippy clean; debug and release builds succeeded.
+- Scope limits: No tuple mutation, tuple iteration, tuple spread, named tuple fields, variadic tuples, or tuple comparison ordering. Native support requires statically representable element types; `Any`-shaped tuples remain under `E0401`.
+
+### T-129 — `trim_start` and `trim_end`
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `d70c36c`; final branch CI run 46194083216 green
+- Description: `trim` removed whitespace from both ends but callers could not trim one side. T-129 adds `trim_start(text: Str) -> Str` and `trim_end(text: Str) -> Str` in both engines with the same Unicode `White_Space` table as `trim`.
+- Acceptance: Only the requested side is removed; empty and all-whitespace text return `""`; non-`Str` arguments are `E0301`, wrong arity is `E0302`, and `Any` non-strings are `R0005`; the native backend uses the shared UTF-8 whitespace decoder and rejects dynamic `Any` arguments with `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; ADR-0028 amendment and specification §6.
+- Tests: `trim_start_and_trim_end_boundaries`, extended text round trips and static-error tests, and the differential `trim_start_and_trim_end_boundaries_match` plus extended text-builtin tests.
+- Verification: 2026-11-28 — `cargo test` = 844 passed (460 library unit + 15 CLI unit + 56 AI integration + 146 e2e + 167 native, 0 failed); GCC native 167; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No trimming by a custom character set, no locale rules, and no grapheme-cluster trimming.
+
+### T-132 — `repeat`
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `6fa7ad0`; final branch CI run 46194083216 green
+- Description: T-132 adds `repeat(text: Str, count: Int) -> Str` for bounded text repetition in both engines.
+- Acceptance: `count <= 0` returns `""`; multibyte text repeats by bytes without splitting scalars; a result that cannot be represented raises `R0016` before allocation; arguments evaluate left to right; non-`Str`/non-`Int` arguments are `E0301`, wrong arity is `E0302`, and dynamic mismatches are `R0005`; native rejects `Any` arguments with `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with an overflow-checked C helper; specification §6.
+- Tests: `text_repeat_boundaries`, `text_repeat_rejects_unrepresentable_result`, `text_repeat_dynamic_arguments_fail_at_runtime`, `text_repeat_rejects_static_type_and_arity_errors`, the differential boundary and overflow tests, `dynamic_repeat_is_rejected_with_e0401`, and left-to-right evaluation.
+- Verification: 2026-11-28 — `cargo test` = 851 passed (460 library unit + 15 CLI unit + 56 AI integration + 150 e2e + 170 native, 0 failed); GCC native 170; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No separator, no repeat-by-grapheme semantics, and no streaming builder.
+
+### T-133 — `lines`
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `7233821`; final branch CI run 46194083216 green
+- Description: T-133 adds `lines(text: Str) -> List[Str]` with Rust-compatible line splitting in both engines.
+- Acceptance: Split on `\n`; remove one `\r` before each `\n`; a trailing newline adds no empty field; a lone `\r` is preserved; empty input returns `[]`; non-`Str` arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `text_lines_boundaries`, `text_lines_rejects_non_str_arguments`, `text_lines_dynamic_arguments_fail_at_runtime`, `text_lines_boundaries_match`, and `dynamic_lines_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 856 passed (460 library unit + 15 CLI unit + 56 AI integration + 153 e2e + 172 native, 0 failed); GCC native 172; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No universal-newline splitting beyond `\r\n`/`\n`, no grapheme segmentation, and no line-ending preservation.
+
+### T-134 — Unicode scalar substring search (`index_of`)
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `2ab6805`; final branch CI run 46194083216 green
+- Description: T-134 adds `index_of(text: Str, needle: Str) -> Int`, returning the Unicode scalar index of the first occurrence or `-1`.
+- Acceptance: Empty needle returns `0`; missing and empty-haystack cases return `-1`; indexes count decoded scalars, not bytes; arguments evaluate left to right; non-`Str` arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `text_index_of_boundaries`, `text_index_of_rejects_non_str_arguments`, `text_index_of_dynamic_arguments_fail_at_runtime`, `text_index_of_boundaries_match`, and `dynamic_index_of_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 861 passed (460 library unit + 15 CLI unit + 56 AI integration + 156 e2e + 174 native, 0 failed); GCC native 174; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No overlapping or reverse search, no regex, and no grapheme-aware indexing.
+
+### T-135 — Positional list insertion and removal (`insert`, `remove_at`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `4da8270`; final branch CI run 46194083216 green
+- Description: T-135 adds `insert(list: List[T], index: Int, value: T) -> Unit` and `remove_at(list: List[T], index: Int) -> T` in both engines.
+- Acceptance: `insert` accepts `0..=len`, shifts later elements right, and mutates through every alias; `remove_at` accepts `0..len-1`, returns the removed value, and compacts in order; out-of-range indexes are `R0003` before mutation; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057 container contracts.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `list_insert_and_remove_at_boundaries`, `list_insert_and_remove_at_reject_static_errors`, `list_insert_and_remove_at_dynamic_values_fail_at_runtime`, `list_insert_and_remove_at_out_of_range`, the differential boundary/evaluation-order/out-of-range tests, and the dynamic `E0401` tests.
+- Verification: 2026-11-28 — `cargo test` = 870 passed (460 library unit + 15 CLI unit + 56 AI integration + 160 e2e + 179 native, 0 failed); GCC native 179; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No range insertion/removal, no bulk variants, and no in-place element update beyond existing index assignment.
+
+### T-136 — Half-open list and string slicing (`slice`)
+- Priority: P2 (standard library: collections and text)
+- Status: VERIFIED locally on 2026-11-28; commit `e0335ad`; final branch CI run 46194083216 green
+- Description: T-136 adds `slice(list: List[T], start: Int, end: Int) -> List[T]` and `slice(text: Str, start: Int, end: Int) -> Str` with half-open bounds.
+- Acceptance: Requires `0 <= start <= end <= len`; list results are new shallow-copied lists and string indexes count Unicode scalars; out-of-range is `R0003` naming the requested range; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `slice_list_and_string_boundaries`, `slice_rejects_static_errors`, `slice_dynamic_values_work_or_fail_at_runtime`, `slice_out_of_range_reports_the_range`, the differential boundary/evaluation-order/out-of-range tests, and `dynamic_slice_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 878 passed (460 library unit + 15 CLI unit + 56 AI integration + 164 e2e + 183 native, 0 failed); GCC native 183; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No negative indexes, no step, no slice assignment, and no grapheme-aware string bounds.
+
+### T-137 — Bulk list append (`extend`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `92de5a3`; final branch CI run 46194083216 green
+- Description: T-137 adds `extend(list: List[T], values: List[T]) -> Unit`, appending every source element in order through the destination alias.
+- Acceptance: `extend(xs, xs)` doubles the list safely; empty destination/source literals adopt the other list's element type; the destination mutates in place and the source is unchanged; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with a reserve-before-copy helper; specification §6.
+- Tests: `extend_appends_in_order_and_aliases`, `extend_rejects_static_errors`, `extend_dynamic_values_work_or_fail_at_runtime`, the differential in-order/evaluation-order/empty-literal tests, and `dynamic_extend_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 885 passed (460 library unit + 15 CLI unit + 56 AI integration + 167 e2e + 187 native, 0 failed); GCC native 187; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No iterator sources, no append-one fast path, and no capacity API.
+
+### T-138 — Structural list search (`index_of`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `8d94f78`; final branch CI run 46194083216 green
+- Description: T-138 adds `index_of(list: List[T], value: T) -> Int` using the same structural equality as `contains` and `==`.
+- Acceptance: Returns the first equal index or `-1`; nested lists, maps, structs, enums, and tuples compare structurally and cycle-safely; a direct empty list literal adopts `T` from the value; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057, ADR-0059.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `list_index_of_uses_structural_equality`, `list_index_of_rejects_static_errors`, `list_index_of_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order/empty-literal tests, and `dynamic_list_index_of_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 892 passed (460 library unit + 15 CLI unit + 56 AI integration + 170 e2e + 191 native, 0 failed); GCC native 191; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No comparator, no search from an offset, and no reverse search.
+
+### T-139 — Checked in-place list swapping (`swap`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `8b6d57d`; final branch CI run 46194083216 green
+- Description: T-139 adds `swap(list: List[T], first: Int, second: Int) -> Unit` for checked in-place element exchange.
+- Acceptance: Both indexes must be in `0..len`; equal indexes are a no-op; mutations are visible through every alias; out-of-range is `R0003` before mutation; arguments evaluate left to right; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `swap_reorders_elements_in_place`, `swap_rejects_static_errors`, `swap_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order/out-of-range tests, and `dynamic_swap_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 899 passed (460 library unit + 15 CLI unit + 56 AI integration + 173 e2e + 195 native, 0 failed); GCC native 195; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No sorting shortcut and no multi-element rotation.
+
+### T-140 — Map lookup with a fallback (`get_or`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `c839062`; final branch CI run 46194083216 green
+- Description: T-140 adds `get_or(map: Map[K, V], key: K, default: V) -> V`, returning the value for a structurally equal key or the eager default.
+- Acceptance: Present keys return the stored value; missing keys return `default`; the default is evaluated eagerly and arguments run left to right; an empty map literal adopts `K`/`V` from the key/default; static mismatches are `E0301`/`E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0057.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `get_or_reads_present_and_missing_keys`, `get_or_rejects_static_errors`, `get_or_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order/empty-map tests, and `dynamic_get_or_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 906 passed (460 library unit + 15 CLI unit + 56 AI integration + 176 e2e + 199 native, 0 failed); GCC native 199; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No lazy default and no `Option`/`Result` return.
+
+### T-141 — In-place stable list sorting (`sort`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `2170ff0`; final branch CI run 46194083216 green
+- Description: T-141 adds `sort(list: List[T]) -> Unit` for in-place ascending scalar sorting with the same stable tie, signed-zero, and NaN rules as `sorted`.
+- Acceptance: `T` is `Int`, `Float`, `Str`, or `Bool`; equal values keep input order; `-0.0` and `0.0` compare equal and every `NaN` sorts last; mutations are visible through every alias; non-scalar/non-list arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`.
+- Dependencies: ADR-0050.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with a stable merge sort; specification §6 and ADR-0050.
+- Tests: `sort_orders_scalar_lists_in_place`, `sort_rejects_non_scalar_lists_and_wrong_arity`, `sort_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order tests, and `any_sort_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 912 passed (460 library unit + 15 CLI unit + 56 AI integration + 179 e2e + 202 native, 0 failed); GCC native 202; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No comparator/key/descending flag, no structural ordering, and no deduplication.
+
+### T-142 — Unicode whitespace splitting (`split_whitespace`)
+- Priority: P2 (standard library: text)
+- Status: VERIFIED locally on 2026-11-28; commit `5452e42`; final branch CI run 46194083216 green
+- Description: T-142 adds `split_whitespace(text: Str) -> List[Str]`, splitting on runs of Unicode `White_Space`.
+- Acceptance: Leading, trailing, and repeated whitespace produce no empty fields; all Unicode `White_Space` scalars split; other format characters do not; non-`Str` arguments are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`; arguments evaluate left to right.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; specification §6.
+- Tests: `split_whitespace_uses_unicode_white_space`, `split_whitespace_rejects_non_str_arguments`, `split_whitespace_dynamic_values_work_or_fail_at_runtime`, the differential matching/evaluation-order tests, and `dynamic_split_whitespace_is_rejected_with_e0401`.
+- Verification: 2026-11-28 — `cargo test` = 918 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 205 native, 0 failed); GCC native 205; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No maximum-split count and no custom whitespace set.
+
+### T-143 — Native tuple Stage 1
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `307eaac`; final branch CI run 46194083216 green
+- Description: Tuples were interpreter-only and rejected natively with `E0401`. Stage 1 adds C struct layouts for statically typed tuples, construction, field access, display, equality, `type`, and nesting in lists, maps, structs, and enum payloads.
+- Acceptance: Tuple literals evaluate left to right into a zeroed struct; field access reads the synthesized positional field; display and structural equality match the interpreter; tuple types can appear in every supported composite position; tuples containing `Any` are still rejected with `E0401`.
+- Dependencies: ADR-0059, T-128.
+- Implementation: `src/codegen_c.rs` tuple descriptors, synthesized `Vantyx_t_*` layouts, tuple expression/field/display/equality helpers; `src/ir.rs` typing; ADR-0059 amendment and specification §11.
+- Tests: Eight differential native tests cover construction, field access, nesting in structs/enums/lists/maps, display, equality, `type`, evaluation order, and the `Any`-element `E0401` boundary.
+- Verification: 2026-11-28 — `cargo test` = 926 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 213 native, 0 failed); GCC native 213; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: Stage 1 covers static tuple types only; tuple patterns and destructuring remained interpreter-only until T-144–T-147; tuple values are intentionally leaked.
+
+### T-144 — Native tuple patterns
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `afa25a2`; final branch CI run 46194083216 green
+- Description: T-144 lowers tuple patterns in `match` statements and expressions to positional field tests and binding reads.
+- Acceptance: Literal, nested, range, enum, guard, and top-level or-pattern combinations match the interpreter; each tuple element is read once; unreachable-arm coverage stays sound; `Any` tuple patterns remain rejected with `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/codegen_c.rs` pattern lowering over synthesized tuple fields; `src/ir.rs` pattern typing; ADR-0059 amendment and specification §11.
+- Tests: Three differential native tests cover tuple patterns, nested payload combinations, guards, and or-patterns.
+- Verification: 2026-11-28 — `cargo test` = 929 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 216 native, 0 failed); GCC native 216; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No tuple pattern against a dynamic tuple, and no tuple spread.
+
+### T-145 — Native top-level tuple destructuring
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `4c15a6a`; final branch CI run 46194083216 green
+- Description: T-145 lowers top-level `let`/`var` tuple destructuring into a single initializer temporary followed by ordered global initialization.
+- Acceptance: The initializer evaluates once; globals initialize in pattern order; `R0009` uninitialized reads are preserved; nested tuples and enum/struct elements match the interpreter; `Any` shapes remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/codegen_c.rs` global initialization lowering; `src/ir.rs`; ADR-0059 amendment and specification §11.
+- Tests: Three differential native tests cover top-level destructuring, error behavior, and global initialization order.
+- Verification: 2026-11-28 — `cargo test` = 932 passed (460 library unit + 15 CLI unit + 56 AI integration + 182 e2e + 219 native, 0 failed); GCC native 219; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No destructuring assignment to existing globals and no dynamic top-level tuple.
+
+### T-146 — Tuple destructuring in `for` bindings
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `e383b24`; final branch CI run 46194083216 green
+- Description: T-146 adds tuple-pattern loop bindings for `for` loops over lists, maps, ranges, strings, and enumerated tuples.
+- Acceptance: The loop value is read once, then destructured in pattern order; nested tuples, `_`, and single-element tuples work; bindings are immutable and linted individually; `Any` element shapes remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; ADR-0059 amendment and specification §5.
+- Tests: Four e2e and three differential native tests cover list, map, nested, wildcard, one-element, and runtime-error cases.
+- Verification: 2026-11-28 — `cargo test` = 939 passed (460 library unit + 15 CLI unit + 56 AI integration + 186 e2e + 222 native, 0 failed); GCC native 222; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No tuple iteration itself and no mutable destructured loop bindings.
+
+### T-147 — Tuple destructuring in function parameters
+- Priority: P1 (native coverage)
+- Status: VERIFIED locally on 2026-11-28; commit `35712c1`; final branch CI run 46194083216 green
+- Description: T-147 allows tuple-pattern parameters such as `fn f((a, b): (Int, Str))` in both engines.
+- Acceptance: The function keeps one positional C parameter under a hidden name and destructures at entry in pattern order; nested tuples, `_`, and one-element tuples work; bindings are immutable and linted individually; static arity/type errors and dynamic `R0005` match; `Any` tuple parameters remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs`; ADR-0059 amendment and specification §5.
+- Tests: Four e2e and four differential native tests cover destructuring, static errors, runtime shape checks, and individual lint findings.
+- Verification: 2026-11-28 — `cargo test` = 948 passed (461 library unit + 15 CLI unit + 56 AI integration + 190 e2e + 226 native, 0 failed); GCC native 226; focused sanitized native tests passed; 100/100 differential fuzz on seed 1.
+- Scope limits: No default parameter values and no tuple spread.
+
+### T-148 — Unicode scalar conversion builtins (`ord` and `chr`)
+- Priority: P2 (standard library: text processing)
+- Status: VERIFIED locally on 2026-11-28; commit `932d898`; final branch CI run 46194083216 green
+- Description: T-148 adds `ord(text: Str) -> Int` and `chr(code: Int) -> Str` for one-scalar conversion in both engines.
+- Acceptance: `ord` requires exactly one Unicode scalar; `chr` accepts `1..=0x10FFFF` excluding surrogates and rejects NUL; invalid domains are `R0016` with the observed count/code; static mismatches are `E0301`, wrong arity is `E0302`, dynamic mismatches are `R0005`, and native `Any` is `E0401`; arguments evaluate once.
+- Dependencies: ADR-0028.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with shared UTF-8 decode/encode helpers; specification §6.
+- Tests: Four e2e and three differential native tests cover 1–4-byte scalars, round trips, empty/multi-scalar `ord`, NUL/negative/surrogate/out-of-range `chr`, evaluation order, and the `Any` boundary.
+- Verification: 2026-11-28 — `cargo test` = 955 passed (461 library unit + 15 CLI unit + 56 AI integration + 194 e2e + 229 native, 0 failed); GCC native 229; sanitized native 229; 100/100 differential fuzz on seed 1.
+- Scope limits: `chr(0)` is rejected because native strings are NUL-terminated; no `char` type, case conversion, normalization, or grapheme segmentation.
+
+### T-149 — Coverage-based unreachable pattern warnings
+- Priority: P3 (diagnostics)
+- Status: VERIFIED locally on 2026-11-28; commit `526edfd`; final branch CI run 46194083216 green
+- Description: `W0003` only caught duplicate literal alternatives. T-149 adds coverage/subsumption analysis so later arms that cannot match are reported for `Int` ranges, literals inside ranges, tuple shapes, variant shapes, and or-patterns.
+- Acceptance: Interval unions decide `Int` range coverage; literals inside earlier ranges are covered; recursive tuple/variant/or subsumption is type-aware; guarded arms contribute no coverage; an arm already reporting `W0003` or any error is not reported twice; `Any`-shaped payloads never mark later binders covered.
+- Dependencies: ADR-0022, ADR-0037.
+- Implementation: `src/checker.rs` adds `covered_ranges`, interval insertion/coverage helpers, `pattern_subsumes`/`pattern_fully_covered`/`pattern_arg_subsumes`, and type-aware tuple/variant coverage; ADR-0022 amendment and specification §5.
+- Tests: Sixteen checker unit tests cover range unions, literal/range interactions, tuple/variant subsumption, guards, `Any` soundness, and suppression behavior; `cargo test` = 971 passed (477 library unit + 15 CLI unit + 56 AI integration + 194 e2e + 229 native, 0 failed); GCC native 229; sanitized native 229; 100/100 differential fuzz.
+- Scope limits: No full Maranget usefulness algorithm; single-pattern subsumption only; no combining several earlier non-or patterns, literal+range interval complements, or nested multi-dimensional interval unions. Commit `12134d5` also shortened Unix-socket test fixture names for `sun_path` limits.
+
+### T-150 — List enumeration (`enumerate`)
+- Priority: P2 (standard library: collections)
+- Status: VERIFIED locally on 2026-11-28; commit `ce14b2f`; CI run 46194083216 green
+- Description: T-150 adds `enumerate(list: List[T]) -> List[(Int, T)]`, pairing each element with its zero-based index.
+- Acceptance: The input is unchanged; elements are shallow-copied into new tuples; the result works with tuple destructuring and indexing; an annotated empty list returns `[]`; static non-lists are `E0301`, wrong arity is `E0302`, dynamic non-lists are `R0005`; native `Any` and untyped empty lists remain `E0401`.
+- Dependencies: ADR-0059, T-143.
+- Implementation: `src/checker.rs`, `src/interp.rs`, `src/ir.rs`, and `src/codegen_c.rs` with `vantyx_list_enumerate` and `offsetof`; specification §6.
+- Tests: Four e2e and three differential native tests cover strings, ranges, bools, floats, nested lists, structs, enums, tuples, empty annotated lists, aliasing, tuple equality, static/dynamic errors, and the `Any` boundary; the differential fuzzer's collection shape prints and destructures `enumerate`.
+- Verification: 2026-11-28 — `cargo test` = 978 passed (477 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 232 native, 0 failed); GCC native 232; sanitized native 232; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; 136 links in 234 Markdown files; CI run 46194083216 green.
+- Scope limits: No lazy iterator/generator, no `zip`/`map`/`filter`, no `start` offset, and no named tuple fields.
+
+### T-151 — Reclaim provably fresh string `print` renderings
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-28; commit `c000563`; CI pending
+- Description: T-121 freed top-level `print` renderings whose static type always allocates (`Int`, `Float`, `List`, `Map`, `Tuple`, `Struct`, `Enum`). `Str` stayed borrowed because a literal, binding, or index can be static or aliased. T-151 adds a conservative typed-IR ownership fact, `ownership::string_owned`, and frees a `Str` print argument only when its runtime contract guarantees a new heap allocation owned by that temporary.
+- Acceptance: Concatenation, multi-part interpolation, `str` of a non-`Str`/`Bool`/`Unit` value, `chr`, `slice`, `replace`, `join`, `read_file`, the lexical `path_*` helpers, and `trim`/`trim_start`/`trim_end` whose input is itself provably fresh use `vantyx_print_owned`; literals, bindings, globals, fields, list/map indices, string indices, calls, match results, `repeat` (which can return its input or a static empty string), `str(Str)`, `str(Bool)`, `str(Unit)`, and trims of borrowed input keep `vantyx_print_text`. Output, exit codes, evaluation order, and runtime diagnostics are unchanged, and every reclaimed pointer is heap-allocated by the same malloc-compatible allocator.
+- Dependencies: ADR-0056 Stage 2, T-121, T-122.
+- Implementation: `src/ownership.rs` adds `display_allocates` and `string_owned`; `src/codegen_c.rs` selects `vantyx_print_owned` when `display_owned(&arg.ty) || string_owned(arg)`; ADR-0056 Stage 2 and `docs/memory_model.md` updated.
+- Tests: Three ownership unit tests cover borrowed/static rejection, fresh concatenation/interpolation acceptance, and each builtin runtime contract; one native test pins the exact owned/borrowed split in generated C; one 1,000-iteration differential test exercises reclamation and every borrowed shape; the focused native tests pass under the ASan/UBSan wrapper.
+- Verification: 2026-11-28 — `cargo test` = 983 passed (480 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 234 native, 0 failed); GCC native 234; sanitized native 234; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical. Focused peak-RSS measurement (1,000,000 iterations of `print("value=" + s + str(i))` with stdout to `/dev/null`, three runs each, `ru_maxrss` via `os.wait4`): no string reclamation median 111,280 KiB vs. T-151 median 33,400 KiB. Raw script and binaries under `/tmp/opencode/probe/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: Only top-level `print` arguments are reclaimed; fresh strings passed to other builtins, bound to locals, returned from calls, or stored in containers still leak. `repeat` and call results remain conservatively unowned. No general reclamation, escape analysis, arena, reference counting, or collector is added; no throughput claim is made.
+
+### T-152 — Native recursive-copy inner diagnostics match the interpreter
+- Priority: P2 (native backend parity)
+- Status: VERIFIED locally on 2026-11-29; committed as `41931d8`; CI pending
+- Description: The interpreter wraps every failure below a `copy_dir_all` root with ``cannot copy directory `<from>` to `<to>`: ...``. The native walker reported inner symlink, special-file, depth-cap, entry-cap, and inner I/O failures without that context, so the first-line `R0015` diagnostic differed even though the error code and exit status matched. T-152 threads the original root arguments through the native walker and reports each inner failure under the same wrapper, including the interpreter's `cannot open` / `cannot create` / `cannot copy` wording for inner file copies and its non-doubled child path spelling when the source ends in `/`.
+- Acceptance: Inner symlink, special-file, depth-cap, entry-cap, unreadable-directory, unreadable-file, and inner copy failures produce the same `error[R0015]` first line as the interpreter for the same arguments; `tree/` and `copy/` spellings are preserved in the wrapper while child paths join without a doubled separator; successful copies and standalone `copy_file` diagnostics are unchanged.
+- Dependencies: T-061, T-063, ADR-0029, ADR-0034.
+- Implementation: `src/codegen_c.rs` adds `vantyx_copy_tree_file`, threads `root_from`/`root_to` through `vantyx_copy_tree`, and normalizes child source joins.
+- Tests: The differential depth-limit, symlink (plain, source-slash, target-slash), special-file, and inner-permission native tests compare `first_error_line` between engines; the filesystem probe covers 37 symlink/copy/glob cases with identical output.
+- Verification: 2026-11-29 — `cargo test` = 985 passed (480 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 236 native, 0 failed); GCC native 236; sanitized native 236; 100/100 differential fuzz on seed 1 and seeds 2–5; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. The GCC gate caught a real stack-overflow defect: GCC inlined `vantyx_copy_streams` (64 KiB stack buffer) into the recursive copy walker, producing 65,824-byte frames and SIGSEGV at the 128-level depth cap. T-152 moves that buffer to the heap (`vantyx_alloc(65536)`), reducing the walker frame to 1,312 bytes; a generated-C regression test pins the heap allocation.
+- Scope limits: The 100,000-entry cap branch is implemented but not exercised by a test because the fixture would create 100,001 entries. Native messages still truncate each displayed path at 200 bytes, an existing limit. No filesystem semantics or success-path behavior changed.
+
+### T-153 — Reclaim fresh loop iterables and map key snapshots
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-29; committed as `6495f0f`; CI pending
+- Description: Native `for` loops leaked every compiler-owned iterable temporary: a fresh list or map literal, a list-returning builtin result, a provably fresh string, and every key snapshot allocated by `vantyx_map_keys` for map iteration. T-153 classifies fresh list and map expressions, adds shallow `vantyx_list_destroy`/`vantyx_map_destroy` helpers, and frees the temporary after the loop. It does not free bindings, call results, or element/key/value payloads.
+- Acceptance: A `for` loop over a list literal or an always-fresh list builtin (`range`, `sorted`, `reverse`, `enumerate`, `slice`, `split`, `split_whitespace`, `lines`, `keys`, `values`, `list_dir`, `glob`) destroys the list after the loop; a fresh map literal is destroyed after map iteration; a provably fresh string is freed after string iteration; and every map key snapshot is destroyed even when the map itself is borrowed. Bindings, fields, indices, calls, and `match` results are not destroyed. Element, key, and value payloads are never freed, so values that escape the loop remain valid. Output, exit codes, evaluation order, and diagnostics are unchanged; `break` and `continue` reach cleanup, while an early `return` may leak.
+- Dependencies: ADR-0056 Stage 2, T-121, T-122, T-151.
+- Implementation: `src/ownership.rs` adds `list_owned`, `map_owned`, and the always-fresh list-builtin contract; `src/codegen_c.rs` adds `vantyx_list_destroy`/`vantyx_map_destroy` and emits the frees in `ForList`, `ForStr`, and `ForMap`; ADR-0056 Stage 2, `docs/memory_model.md`, and specification §10–§11 document the rule and its shallow limits.
+- Tests: One ownership unit test covers literals, every accepted builtin, `sort`, bindings, calls, and wrong static types; one generated-C test pins the exact list/map/string destroy sites; one differential native test covers a fresh list literal, a fresh string, `split`, a map binding and key snapshot, `keys`, a map literal, `break`/`continue`, an early `return`, map removal during iteration, and shallow-escaped key and element strings; the focused tests pass under clang, GCC, and ASan/UBSan.
+- Verification: 2026-11-29 — `cargo test` = 988 passed (481 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 238 native, 0 failed); GCC native 238; sanitized native 238; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each): 1,000,000 iterations of `for x in [1, 2, 3]` median 95,760 KiB → 10,176 KiB; 300,000 iterations of `for k in {"a": 1, "b": 2, "c": 3}` median 81,692 KiB → 10,176 KiB; 300,000 iterations of `for c in "abcdefgh" + "ijklmnop"` median 11,524 KiB → 10,176 KiB. A 5,000,000-iteration list loop and a 2,000,000-iteration map loop stayed near 8.3 MiB, showing no per-iteration growth. Raw scripts and binaries are under `/tmp/opencode/probe/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: Only compiler-owned loop iterables and map key snapshots are reclaimed. Destroy is shallow: nested lists, structs, tuples, enums, and strings stored in a destroyed container remain allocated. A `return` inside the loop skips cleanup. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-154 — Reclaim fresh collection `print` arguments
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-29; committed as `d4cb4fd`; CI pending
+- Description: Native top-level `print` freed rendered strings but leaked every direct fresh list or map argument, so `print([1, 2, 3])` in a loop retained one list header and item buffer per iteration. T-154 reuses `ownership::list_owned`/`map_owned` and emits a shallow `vantyx_list_destroy`/`vantyx_map_destroy` after the line is written. It does not free bindings, calls, fields, indices, match results, or element/key/value payloads.
+- Acceptance: `print` destroys a direct list literal, map literal, or always-fresh list-builtin argument (`range`, `sorted`, `reverse`, `enumerate`, `slice`, `split`, `split_whitespace`, `lines`, `keys`, `values`, `list_dir`, `glob`) after `vantyx_print_end`; a list/map binding, call result, field, index, or match result is not destroyed. Output, exit codes, evaluation order, and diagnostics are unchanged. Because destroy is shallow, element, key, and value payloads that escaped into another container remain valid; a failed write exits before cleanup.
+- Dependencies: ADR-0056 Stage 2, T-121, T-151, T-153.
+- Implementation: `src/codegen_c.rs` collects cleanup statements while lowering `print` and runs them after `vantyx_print_end`, before the statement expression yields `Unit`; ADR-0056 Stage 2, `docs/memory_model.md`, and specification §10–§11 document the rule and its shallow limits.
+- Tests: One generated-C test pins three list destroys (a list literal, `keys(m)`, `values(m)`) and one map destroy (a map literal) while leaving the `xs`/`m` bindings untouched; one differential native test covers 1,000 fresh list prints, a map literal, `keys`/`values`, nested and structural-key collections, a list-valued map, a borrowed list, `split`, and a list index; the focused tests pass under clang, GCC, and ASan/UBSan.
+- Verification: 2026-11-29 — `cargo test` = 990 passed (481 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 240 native, 0 failed); GCC native 240; sanitized native 240; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each): 1,000,000 iterations of `print([1, 2, 3])` median 95,820 KiB → 10,016 KiB; 300,000 iterations of `print({"a": 1, "b": 2, "c": 3})` median 81,740 KiB → 10,016 KiB; 300,000 iterations of `print(keys(m))` median 29,980 KiB → 10,020 KiB. Outputs were byte-identical (1,000,000/300,000/300,000 lines and matching SHA-256 prefixes); 5,000,000 list prints and 2,000,000 map prints stayed near 8.4–8.8 MiB. Raw scripts and binaries are under `/tmp/opencode/probe/t154/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: Only direct fresh list/map `print` arguments are reclaimed. A fresh collection nested inside a struct, tuple, enum, or another collection is not reclaimed; `print(xs)` and `print(make_list())` keep the program's value. Destroy is shallow, so nested payloads remain allocated. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-155 — Reclaim interpolation and `str` display temporaries
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-29; committed as `f611030`; CI pending
+- Description: Every aggregate display allocates a fresh string, but interpolation and string `+` chains appended that string without freeing it, so `print("x {xs} y")` in a loop leaked one rendering per iteration even for a borrowed collection. A fresh string part such as `{str(i)}` leaked its allocation too, and a direct fresh list/map/tuple/struct/enum source used by interpolation or `str(...)` leaked its own value. T-155 binds each aggregate rendering to a temporary, appends it, and calls `vantyx_display_free`; a provably fresh string part is freed after its bytes are copied; and a direct fresh list/map/tuple/struct/enum source is shallow-destroyed after rendering.
+- Acceptance: Multi-part interpolation and string `+` chains free every aggregate display temporary; single-part interpolation and `str(...)` free a direct fresh aggregate source while returning the display string; bindings, fields, indices, calls, and match results are never destroyed; string parts are freed only when `ownership::string_owned` proves a fresh allocation. Output, exit codes, evaluation order, and diagnostics are unchanged.
+- Dependencies: ADR-0056 Stage 2, T-114, T-121, T-151, T-153, T-154.
+- Implementation: `src/ownership.rs` adds `aggregate_owned` for direct tuple literals, struct constructors, and variant constructors; `src/codegen_c.rs` adds `owned_display_source`/`destroy_display_source` and applies them in `append_value_to_builder`, single-part `string_expr`, and the `str` builtin. ADR-0056 Stage 2, `docs/memory_model.md`, and the language specification document the rule and its shallow limits.
+- Tests: One generated-C test pins eight interpolation display frees, three fresh list destroys, one fresh map destroy, four tuple/struct/enum frees, one fresh string-part free, and the absence of destroys for the `xs`/`m`/`p`/`s` bindings; one differential native test covers 1,000 iterations of fresh lists, structs, tuples, enums, fresh strings, concatenations, single-part interpolation, and builtin list results, then prints escaped bindings, nested collections, `sorted`/`keys`/`values`, `str` of fresh collections, and borrowed trims. The focused tests pass under clang, GCC, and ASan/UBSan, and an ASan/UBSan build of the parity fixture matched the interpreter byte-for-byte.
+- Verification: 2026-11-29 — `cargo test` = 993 passed (482 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 242 native, 0 failed); GCC native 242; sanitized native 242; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each, T-154 compiler as baseline): 1,000,000 iterations of `"x {[1, 2]} y"` 173,592 KiB → 9,204 KiB; 1,000,000 borrowed-list interpolations 79,856 → 9,196 KiB; 1,000,000 borrowed-map interpolations 79,948 → 9,204 KiB; 1,000,000 `{str(i)}` parts 33,048 → 9,196 KiB; 1,000,000 fresh-struct interpolations 111,264 → 9,196 KiB; 1,000,000 single-part list interpolations 95,624 → 9,196 KiB; 300,000 `str(map)` calls 81,680 → 9,200 KiB; 1,000,000 `str(list)` calls 95,776 → 9,200 KiB. Every measured binary produced byte-identical output to its baseline. Raw scripts and binaries are under `/tmp/opencode/probe/t155/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: The final interpolation/`str` result is still the program's string and is reclaimed only when a surrounding `print` owns it. A fresh aggregate nested inside another aggregate is not recursively destroyed, and destroy is shallow, so nested payloads remain allocated. General builtin arguments other than `type` are not reclaimed. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-156 — Reclaim fresh aggregate `print` and `type` arguments
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-29; committed as `cfaf48b`; CI pending
+- Description: Native `print` freed each rendered display string but leaked a direct fresh tuple, struct, or enum argument, and `type(...)` evaluated its argument only for side effects and leaked every fresh value. T-156 extends the print cleanup to `ownership::aggregate_owned` and releases a provably fresh list, map, tuple, struct, enum, or string `type` argument after evaluation. `type` still returns a static type name, so only the discarded argument is reclaimed.
+- Acceptance: `print` frees a direct tuple literal, struct constructor, or variant constructor after `vantyx_print_end`; `type` destroys a direct fresh list/map/tuple/struct/enum/string argument after `(void)` evaluation; bindings, fields, indices, calls, match results, and nested payloads are never freed. Output, exit codes, evaluation order, and diagnostics are unchanged.
+- Dependencies: ADR-0056 Stage 2, T-121, T-151, T-153, T-154, T-155.
+- Implementation: `src/codegen_c.rs` adds an `aggregate_owned` cleanup branch to the print lowering and per-fact cleanup to the `type` builtin. ADR-0056 Stage 2, `docs/memory_model.md`, and the language specification document the rule and its shallow limits.
+- Tests: One generated-C test pins four fresh print-aggregate frees, four fresh `type` frees, one fresh list destroy, one fresh map destroy, and the absence of destroys for borrowed bindings; one differential native test covers 1,000 iterations of fresh struct/tuple/enum prints and fresh `type` arguments (struct, tuple, enum, list, map, string), then prints escaped bindings and `type` of borrowed values. Focused tests pass under clang, GCC, and ASan/UBSan.
+- Verification: 2026-11-29 — `cargo test` = 995 passed (482 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 244 native, 0 failed); GCC native 244; sanitized native 244; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused clang peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each, T-155 compiler as baseline): 1,000,000 `print(P(x=i, y=i + 1))` 33,400 KiB → 10,308 KiB; 1,000,000 `type([i, i + 1])` 95,544 → 10,312 KiB; 300,000 `type({"a": i})` 81,444 → 10,312 KiB. `print((i, i + 1))`, `print(A(i))`, `type(P(x=i))`, and `type(str(i))` stayed at ~10,308 KiB because clang already eliminated those unused temporaries at this optimization level; the cleanup still applies when the compiler does not. The same workloads built with GCC, which does not eliminate them, all dropped: `print(P(...))` 32,744 → 9,204 KiB; `print((i, i + 1))` 32,612 → 9,076; `print(A(i))` 32,700 → 9,024; `type([i, i + 1])` 94,996 → 8,952; `type({"a": i})` 80,972 → 8,964; `type(P(x=i))` 32,400 → 9,004; `type(str(i))` 32,744 → 9,016. Every measured binary produced byte-identical output to its baseline. Raw scripts and binaries are under `/tmp/opencode/probe/t156/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: Only direct fresh `print` and `type` arguments are reclaimed. A fresh aggregate nested inside another aggregate is not recursively destroyed, and destroy is shallow, so field and payload values remain allocated. General builtin arguments, comparison operands, `len(...)` inputs, and locals are not reclaimed. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-157 — Reclaim fresh arguments to read-only native builtins
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-30; committed as `9dea8c6`; CI pending
+- Description: Read-only native builtins leaked every provably fresh argument: `len([1, 2, 3])`, `contains({"a": 1}, key)`, `sorted([...])`, `join([...], separator)`, `slice("a" + s, ...)`, `path_join(...)`, and similar calls retained one container or string per call even though the builtin only reads it. T-157 binds each argument once in source order and applies `destroy_borrowed_argument`, which reuses `list_owned`/`map_owned`/`aggregate_owned`/`string_owned` and emits a shallow destroy only for a provably fresh literal, interpolation, concatenation, conversion, or always-fresh builtin result. Bindings, fields, indices, calls, and match results stay owned by the program. `trim*` and `repeat` are excluded because their results may alias their input; mutating or retaining builtins (`push`, `insert`, `extend`, `pop`, `remove_at`, `sort`, `swap`) are excluded; map `remove`/`get_or` release only the lookup key, never the map, and `get_or` never releases its default because it may be shallow-copied into the result.
+- Acceptance: `len`, `contains`, `index_of`, `starts_with`/`ends_with`, `sorted`, `reverse`, `enumerate`, `slice`, `keys`/`values`, `join`, `split`, `split_whitespace`, `lines`, `replace`, `ord`, `int`/`float` with a `Str` argument, map `remove`/`get_or` (key only), and `path_*` destroy a provably fresh argument after the call; a binding, field, index, call, or match result is not destroyed; `str(Str)`, `str(Bool)`, `trim` of borrowed input, and `repeat` are never freed; output, exit codes, evaluation order, and diagnostics are unchanged; every destroy is shallow, so element, key, value, field, and payload pointers that escaped into the result remain valid.
+- Dependencies: ADR-0056 Stage 2, T-121, T-122, T-151, T-153, T-154, T-155, T-156.
+- Implementation: `src/codegen_c.rs` adds `destroy_borrowed_argument` beside `destroy_display_source`, reuses it for the existing `type` cleanup, and applies it to every read-only builtin lowering after binding each argument in source order. `remove`/`get_or` clean up the key only. ADR-0056 Stage 2, `docs/memory_model.md`, and the language specification document the rule and its shallow limits.
+- Tests: One generated-C test pins the exact cleanup sites for every covered builtin, including a fresh structural map key, a fresh struct needle, and the excluded `str(Str)`/`str(Bool)`/`trim(borrowed)`/`repeat` cases, while asserting that the `xs`/`m`/`s`/`parts` bindings are never destroyed; one differential native test covers 1,000 iterations of fresh arguments to every covered builtin, structural-key maps, aggregate needles, the excluded aliasing cases, and escaped borrowed values. The focused tests pass under clang, GCC, and ASan/UBSan.
+- Verification: 2026-11-30 — `cargo test` = 997 passed (482 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 246 native, 0 failed); GCC native 246; sanitized native 246; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused clang peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each, T-156 compiler as baseline): a combined 300,000-iteration workload covering sorted/reverse/slice/keys/join/split/lines/replace/ord/int/path_join/contains 512,900 KiB → 95,812 KiB; 1,000,000 `len(sorted([...]))` 189,324 → 9,140 KiB; 300,000 `len(keys({"a": i, "b": i + 1}))` 81,680 → 9,140 KiB; 1,000,000 `len(join(["a", "b"], "-"))` 127,108 → 9,140 KiB; 1,000,000 `len("{i}")` 33,304 → 8,904 KiB; 1,000,000 `len(replace("abc", "b", "X"))` 33,400 → 8,904 KiB; 1,000,000 `len("value=" + str(i))` 64,632 → 33,176 KiB, with the residual attributable to the existing two-operand string `+` rule that does not free a fresh string operand such as `str(i)`. Every measured binary produced byte-identical output to its baseline. Raw scripts and binaries are under `/tmp/opencode/probe/t157/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: Only direct fresh arguments to the listed read-only builtins are reclaimed. Destroy is shallow, so nested strings and containers stored inside a destroyed argument remain allocated; the combined workload therefore retains the `split`/`lines` part strings and `join` element interpolations. `trim*` and `repeat` arguments/results are never freed because they may alias their input, `get_or` defaults are not freed, map arguments of `remove`/`get_or` are not freed, and fresh string operands of a two-operand `+` remain the T-155 limitation. Filesystem builtins, calls, locals, comparison operands, and general expressions are not reclaimed. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-158 — Reclaim fresh operands of two-operand string concatenation
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED locally on 2026-11-30; committed as `ff8a278`; CI pending
+- Description: A two-operand native string `+` lowered to `vantyx_str_concat`, which copies both operands into a new buffer, but a provably fresh operand such as `str(i)`, `"{i}"`, `trim(fresh)`, `replace(...)`, or `join(...)` was retained after the copy. T-158 binds both operands in source order, evaluates the concatenation into a temporary, frees each operand that `string_owned` proves fresh, and yields the temporary. An effect-free fresh operand such as `"{1}"` is bound only for cleanup, so binding cannot reorder observable behavior. Chains of three or more operands keep the existing builder path, which already frees fresh string parts after appending them (T-155). Borrowed operands (`str(Str)`, `trim` of borrowed input, `repeat`, bindings, fields, indices, calls, and match results) are never freed, and the concatenation result is always a fresh allocation, so cleanup cannot alias it.
+- Acceptance: a fresh left operand, right operand, or both are freed after the concatenation; an effect-free fresh interpolation is freed; `str(Str)`, `trim(borrowed)`, and `repeat` operands are not freed; 3+ operand chains keep their existing cleanup; output, exit codes, evaluation order, and diagnostics are unchanged; every destroy is shallow, so nested element, key, value, field, and payload storage that escaped into the result remains valid.
+- Dependencies: ADR-0056 Stage 2, T-121, T-122, T-151, T-155, T-157.
+- Implementation: `src/codegen_c.rs` extends the binary-expression binding path with a `concat_cleanup` decision for `Str + Str`, emits the concatenation into a result temporary, and frees each `string_owned` operand after the copy. ADR-0056 Stage 2, `docs/memory_model.md`, and the language specification document the rule and its shallow limits.
+- Tests: One generated-C test pins three fresh left-operand frees, three fresh right-operand frees, one builder-path free, and the absence of frees for borrowed `str(Str)`/`trim(borrowed)`/`repeat` operands and the escaped binding; one differential native test covers 1,000 iterations of fresh left, right, both, interpolation, trim-of-fresh, chain, and equality operands, then prints escaped bindings and borrowed results. The focused tests pass under clang, GCC, and ASan/UBSan.
+- Verification: 2026-11-30 — `cargo test` = 999 passed (482 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 248 native, 0 failed); GCC native 248; sanitized native 248; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused clang peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each, T-157 compiler as baseline): 1,000,000 `len(str(i) + "x")` 33,296 KiB → 9,168 KiB; 1,000,000 `len("x" + str(i))` 33,308 → 9,168 KiB; 1,000,000 `len(str(i) + str(i + 1))` 64,520 → 9,168 KiB; 1,000,000 `len("{i}" + "{i}")` 64,544 → 9,168 KiB; 1,000,000 `len(trim(" x " + str(i)) + "z")` 95,864 → 33,312 KiB, with the residual attributable to `trim` returning a fresh copy while its fresh input buffer is intentionally not reclaimed (trim arguments are excluded because the result may alias the input); a 300,000-iteration mixed workload 86,432 → 11,424 KiB. Every measured binary produced byte-identical output to its baseline. Raw scripts and binaries are under `/tmp/opencode/probe/t158/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Scope limits: Only the two operands of a direct string `+` are reclaimed. Chains of three or more operands keep the T-155 builder cleanup, which already frees fresh string parts. `trim*` arguments remain unreclaimed because the result may alias the input, so `trim(fresh)` can still retain the fresh input when trimming actually copies. String comparison operands, calls, locals, filesystem builtins, and general expressions are not reclaimed. Destroy is shallow, so nested strings and containers stored inside a freed operand remain allocated. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-159 — Reclaim fresh operands of comparison operators
+- Priority: P1 (native memory reclamation)
+- Status: VERIFIED on 2026-12-11; commit `907cf03`; CI pending
+- Description: Native comparisons only read their operands: `strcmp` for strings and `vantyx_ptr_equals` for structural equality of lists, maps, tuples, structs, and enums. T-158's operand-binding path already freed a provably fresh string comparison operand through its unconditional `string_owned` cleanup, but lists, maps, and aggregates still leaked one fresh value per comparison. T-159 gates the cleanup explicitly on the comparison operators, reuses `destroy_borrowed_argument`, and extends it to `list_owned`/`map_owned`/`aggregate_owned`. The equality helper's cycle-detection frames are pushed and popped within the call, so no pointer to a freed operand is retained. The lowering binds both operands in source order, evaluates the comparison into a result temporary, applies the shallow destroy, and yields the temporary. Borrowed bindings, fields, indices, calls, and match results are never freed.
+- Acceptance: a fresh string, list, map, tuple, struct, or enum operand of `==`, `!=`, `<`, `<=`, `>`, or `>=` is destroyed after the comparison; borrowed bindings and `str(Str)` are not destroyed; `if`, `while`, and `match` guards all use the same cleanup; output, exit codes, evaluation order, and diagnostics are unchanged; every destroy is shallow, so nested element, key, value, field, and payload storage remains valid.
+- Dependencies: ADR-0056 Stage 2, T-121, T-122, T-151, T-155, T-157, T-158.
+- Implementation: `src/codegen_c.rs` adds `borrowed_argument_owned` beside `destroy_borrowed_argument`, adds a `comparison_cleanup` decision for the six comparison operators, and routes comparison operands through the existing binding path with a result temporary. ADR-0056 Stage 2, `docs/memory_model.md`, and the language specification document the rule and its shallow limits.
+- Tests: One generated-C test pins nine fresh left-operand frees, six fresh right-operand frees, two/three fresh list destroys, one/two fresh map destroys, and the absence of frees for escaped bindings; one differential native test covers 1,000 iterations of every comparison operator on strings and structural equality of lists, maps, tuples, structs, and enums inside `if`, `while`, and `match` guards, then prints escaped bindings and borrowed results. The focused tests pass under clang, GCC, and ASan/UBSan.
+- Verification: 2026-11-30 — `cargo test` = 1001 passed (482 library unit + 15 CLI unit + 56 AI integration + 198 e2e + 250 native, 0 failed); GCC native 250; sanitized native 250; 100/100 differential fuzz on seed 1; 9 fuzzer self-tests; fuzz smoke; all five examples byte-identical; `cargo fmt --check --all` and clippy clean. Focused clang peak-RSS measurement (stdout to `/dev/null`, `ru_maxrss` via `os.wait4`, three runs each, T-158 compiler as baseline): 1,000,000 `if [i] == [i]` 189,560 KiB → 8,960 KiB; 1,000,000 `if {"k": i} == {"k": i}` 533,380 → 8,960 KiB; 1,000,000 `if P(x=i) == P(x=i)` 64,408 → 8,960 KiB; a 300,000-iteration mixed workload 428,328 → 8,960 KiB. The string comparison workloads `str(i) == "x"` and `str(i) < "x"` were already flat at 8,960 KiB under T-158 because its binding path freed `string_owned` operands, and T-159 keeps them flat while documenting and testing the behavior. Every measured binary produced byte-identical output to its baseline. Raw scripts and binaries are under `/tmp/opencode/probe/t159/`; `benchmarks/**` is outside this agent's ownership, so no benchmark artifact is committed.
+- Integration verification: 2026-12-11 — focused `comparison_operands` tests pass under Clang, GCC, and ASan/UBSan (2/2 each); full `cargo test` = 1169 passed (634 library + 20 CLI + 67 AI + 198 e2e + 250 native); GCC and ASan/UBSan native 250 each; 100/100 differential cases on seed 1; 9 fuzzer self-tests; fuzz smoke, streaming smoke, examples, 13 skills, and 138 links in 254 Markdown files all pass. Independent memory-model review found no confirmed double-free/use-after-free and approved integration. Corrected cloud-only peak-RSS evidence: list 189,312 → 18,304 KiB (−90.3%), map 532,992 → 18,304 KiB (−96.6%), and struct 64,384 → 18,304 KiB (−71.6%), with byte-identical output, three alternating runs per workload, and raw data in `benchmarks/results/2026-12-11-t159-comparison.*`.
+- Scope limits: Only direct operands of the six comparison operators are reclaimed. String comparison cleanup was already present in T-158's binding path; T-159 makes it explicit and adds structural aggregates. Equality of a fresh operand nested inside a borrowed container is not reclaimed, calls and locals are not reclaimed, and destroy is shallow, so nested storage inside a freed operand remains allocated. No escape analysis, arena, reference counting, cycle collector, or general reclamation is added; no throughput claim is made.
+
+### T-160 — Stream bounded tool-call assembly
+- Priority: P1 (AI streaming correctness)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-129 proposal
+- Description: Assemble provider tool-call fragments into complete, validated calls instead of rejecting or dropping streamed tool calls.
+- Acceptance: Unique non-empty identifiers/names, bounded fragments and totals, strict JSON arguments at completion, malformed or incomplete calls rejected, and no execution of partial batches.
+- Implementation: `src/ai/stream.rs`, `src/ai/openai.rs`, `src/ai/agent.rs`, and loopback coverage in `tests/ai.rs`.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed and independent security review accepted with follow-ups. Original main evidence was 904 tests before integration.
+- Scope limits: Provider/library capability only; no interactive cancellation keybinding or live NIM evidence.
+
+### T-161 — Add cancellable streaming and streamed agent turns
+- Priority: P2 (AI execution control)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-130 proposal
+- Description: Add a shared cancellation token and opt-in streamed agent events with complete tool-call assembly before execution.
+- Acceptance: Cancellation is checked before/after calls and between frames, stops retries and further tools, and does not claim rollback of completed tools or partial token accounting.
+- Implementation: `src/ai/stream.rs`, `src/ai/openai.rs`, `src/ai/agent.rs`, and cancellation tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Interactive CLI cancellation is absent; cancellation is cooperative.
+
+### T-162 — Add structured retrieval filters
+- Priority: P2 (retrieval control)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-131 proposal
+- Description: Add bounded source-prefix, exclusion-prefix, and extension selectors to local retrieval.
+- Acceptance: Filters are validated and applied before top-k with deterministic results and no path-authorization claim.
+- Implementation: `src/ai/rag.rs`, `src/ai_cli.rs`, and retrieval integration tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Metadata selectors only, not access control or arbitrary metadata queries.
+
+### T-163 — Verify grounded answers with citations and exact quotes
+- Priority: P1 (grounded AI output)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the grounded-answer branch-local T-132 proposal
+- Description: Generate bounded answers from retrieved sources and verify citation identifiers and exact supporting quotes.
+- Acceptance: Missing/incomplete sources, invalid citations, and unsupported exact quotes are rejected or reported without claiming semantic entailment.
+- Implementation: `src/ai/grounded.rs`, `src/ai_cli.rs` `ask`, and offline fixtures.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Citation bookkeeping only; no semantic truth, confidence, or answer-quality proof.
+
+### T-164 — Add exact-text retrieval deduplication
+- Priority: P2 (retrieval quality)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-133 proposal
+- Description: Add opt-in exact-text result deduplication after complete ranking, preserving the highest-ranked copy.
+- Acceptance: Deduplication never truncates the candidate ranking to a per-mode prefix, remains deterministic, and composes correctly with hybrid search and MMR.
+- Implementation: `src/ai/rag.rs`, `src/ai_cli.rs`, and retrieval tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Exact normalized text only; no canonicalization or near-duplicate detection.
+
+### T-165 — Report binary NDCG in retrieval evaluation
+- Priority: P3 (retrieval evaluation)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-134 proposal
+- Description: Add binary normalized discounted cumulative gain alongside recall, precision, MRR, and per-query hits.
+- Acceptance: Deterministic NDCG@k over the documented binary relevance fixture with no claim of graded human relevance or answer quality.
+- Implementation: `src/ai/rag.rs` and evaluation fixtures.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Binary relevance only.
+
+### T-166 — Persist and resume bounded agent checkpoints
+- Priority: P1 (agent execution continuity)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-135 proposal
+- Description: Save bounded metadata-only agent state and resume with provider/model/system-prompt compatibility checks and the original budgets.
+- Acceptance: Strict size/schema validation, owner-only atomic writes, bounded replay, cancellation, and loop detection; no payloads or secrets are serialized.
+- Implementation: `src/ai/agent.rs`, `src/ai/atomic.rs`, and checkpoint tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: State is not encrypted and a crash during a tool batch can repeat that batch; no exactly-once claim.
+
+### T-167 — Add an integrity-checked model cache
+- Priority: P1 (offline model management)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the model-management branch-local T-132 proposal
+- Description: Add explicit manifest-driven `pull`, `verify`, and `remove` with size, format, path, and SHA-256 checks.
+- Acceptance: Bounded downloads, owner-only exclusive staging, atomic installation, path/symlink confinement, installed-manifest validation, and no model execution.
+- Implementation: `src/ai/model_store.rs`, `src/ai/model.rs`, `src/ai_cli.rs`, and `tests/ai.rs`.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: No `info` command, signature verification, license-policy enforcement, archive extraction, or model execution.
+
+### T-168 — Integrate later AI transport and resource hardening
+- Priority: P1 (AI security and robustness)
+- Status: VERIFIED on 2026-12-11; merge `43ca334`; GitHub Actions run 48709403353 green
+- Description: Integrate the later AI branch's security and correctness fixes rather than duplicating them.
+- Acceptance: Curl configuration disabled; UTF-8-safe repair; complete tool responses; checked JSON integer conversions; redacted secrets; verified loopback addresses; strict framing; exclusive atomic writes; actual-byte limits; finite vector math; bounded retries/streams; failed tool-call accounting; and RAG/agent correctness.
+- Implementation: Later AI tip `6960af1` merged into `mission/integrated-audit-2026-12`, including `src/ai/atomic.rs` and `src/ai/bounded_io.rs`.
+- Tests: Unit and loopback coverage for every area, including curl argv, multibyte repair, malformed tools, integer bounds, redaction, resolved addresses, framing, temporary links, bounded readers, large vectors, retries, and failed-call limits.
+- Verification: 1006 tests passed (612 library + 16 CLI + 67 AI + 145 e2e + 166 native); GCC and ASan/UBSan native 166 each; 100/100 differential cases; full format/build/lint/fuzz/streaming/skill/link gates green; independent security verdict ACCEPT WITH FOLLOW-UPS. The safe `.curlrc` proxy probe changed from proxy consumption on main to proxy rejection/ignoring after the merge.
+- Scope limits: Live NIM remains unverified. The independent review found one pre-existing unbounded-stdin issue, fixed separately in T-169.
+
+### T-169 — Bound standard input before decoding
+- Priority: P1 (AI CLI resource safety)
+- Status: VERIFIED on 2026-12-11; commit `b5f6e1b`; CI pending
+- Description: `read_stdin` previously read all input before applying its 1 MiB limit, allowing large or endless input to exhaust memory.
+- Acceptance: Read at most 1 MiB + 1 before UTF-8 decoding; accept exactly 1 MiB, reject larger input with exit 64 and the existing message, preserve invalid-UTF-8/I/O exit 1, and stop an infinite reader at the cap.
+- Dependencies: T-168 and independent AI review F15.
+- Implementation: `src/ai_cli.rs` adds `MAX_STDIN_BYTES`, `read_bounded_text` using `Read::take`, and a testable `read_stdin_from` wrapper with unchanged public CLI behavior.
+- Tests: `stdin_accepts_exactly_one_mebibyte`, `stdin_rejects_more_than_one_mebibyte_with_exit_64`, `stdin_read_stops_at_the_cap_on_an_infinite_reader`, and `stdin_keeps_invalid_utf8_as_exit_1`.
+- Verification: 2026-12-11 — `cargo test` = 1010 passed (612 library + 20 CLI + 67 AI + 145 e2e + 166 native, 0 failed); `cargo fmt --check --all` and `cargo clippy --all-targets --locked -- -D warnings` clean; independent reviewer ACCEPT after inspecting the actual modified file.
+- Scope limits: Invalid UTF-8 wholly beyond the cap is not read and therefore over-limit exit 64 takes precedence; invalid UTF-8 within the capped prefix retains exit 1. No unbounded-stream prompt is accepted.
+
+### T-170 — Deterministic token-aware formatter and `vantyx fmt`
+- Priority: P1 (developer experience)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: The lexer discards comments, so ADR-0037 deferred the formatter. There was no way to normalize Vantyx source, and a naive whitespace rewriter could corrupt string literals, Unicode, comments, or indentation that carries block structure.
+- Acceptance: `vantyx fmt` formats a file to standard output, `-` reads standard input, `--write`/`-w` rewrites files, and `--check`/`-c` exits `1` when any file would change. Formatting is deterministic and idempotent, preserves comments, strings, Unicode, imports, and line structure, validates lexing and parsing before emitting output, and never writes a partial file. Multiple files require `--check` or `--write`. Invalid syntax produces the normal diagnostic and no formatted text.
+- Dependencies: ADR-0037, ADR-0061.
+- Implementation: `src/fmt.rs` lexes and parses first, assigns tokens to their original lines, recovers comments from raw lines outside strings, computes block depth from `Indent`/`Dedent`, computes bracket continuation, classifies token spacing (including unary operators and compact named arguments), normalizes BOM/CRLF/trailing whitespace/blank runs, and ends with one newline. `src/main.rs` adds the `fmt` command; `--write` uses a same-directory `create_new` temporary, preserves permissions, refuses symlinks and non-regular files, and renames atomically on Unix.
+- Tests: `src/fmt.rs` has 18 unit tests covering spacing, indentation, comments, strings, Unicode, imports, numeric spelling, structs/enums/patterns/guards, unary operators, range patterns, multiline brackets, named arguments, CRLF, BOM, blank runs, idempotency, invalid syntax, tabs, and a compile-and-run round trip. `tests/tooling.rs` has 10 formatter CLI tests covering stdout, stdin, `--check`, `--write`, multiple files, usage errors, invalid syntax, symlink refusal, permission preservation, and formatted output that still runs.
+- Verification: 2026-11-28 — `cargo build`, `cargo build --release`, `cargo clippy --all-targets -- -D warnings`, and `cargo fmt --check --all` clean; `cargo test` = 960 passed (549 library unit + 18 CLI unit + 63 AI integration + 145 e2e + 166 native + 19 tooling, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 166 passed; the same 166-test native suite passed under clang AddressSanitizer/UndefinedBehaviorSanitizer with leak detection disabled; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; `vantyx fmt --check examples/*.vtx` passed; fuzz smoke passed.
+- Scope limits: Formatting is line-preserving and does not wrap long lines, sort imports, reorder declarations, resolve modules, or apply lint fixes. A statement line is never split. `--write` is atomic on Unix and a direct write on other platforms. Formatting a syntactically valid program does not imply that it type-checks.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-128.
+
+### T-171 — Lint rules for unused functions, constant conditions, and unused bindings
+- Priority: P2 (static analysis)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: The linter had four rules and explicitly skipped loop variables and match bindings. It could not report an unused entry-file function, a literal constant condition, an unused loop variable, or an unused match payload binding.
+- Acceptance: Add `L0005` unused entry-file function, `L0006` constant `if`/`elif` condition or `while false`, `L0007` unused loop variable, and `L0008` unused match binding. Each finding has a stable ID, a warning severity, and a source span. Names starting with `_`, `main`, `while true`, and reads in guards or nested blocks suppress the warning. No rule changes compilation or execution.
+- Dependencies: ADR-0037, ADR-0061.
+- Implementation: `src/lint.rs` adds `BindingKind`, a call-name collection pass, entry-file function tracking, loop and match binding scopes, and or-pattern binding deduplication. `L0005` reports only entry-file functions other than `main`; a call from any traversed function counts as a use. `L0006` matches only direct boolean literals. `L0007`/`L0008` reuse the existing read tracking and honor leading underscores.
+- Tests: `src/lint.rs` has 42 unit tests, including the new rules, `_` suppression, `while true`, calls from imported functions, or-pattern shared bindings, nested payloads, and guard reads. `tests/tooling.rs::lint_reports_the_expanded_rule_set` asserts `L0005`–`L0008` from the CLI, and `lint_clean_program_is_quiet` asserts no false positives on a clean program.
+- Verification: 2026-11-28 — `cargo test --lib lint::` = 42 passed; `cargo test --test tooling` = 19 passed; full suite, clippy, rustfmt, native gcc, sanitized native, fuzzer, and examples as recorded in T-170.
+- Scope limits: `L0005` does not prove reachability and does not report unused imports or duplicate declarations. `L0006` does not fold constant expressions or follow constant bindings. There is no suppression syntax, configuration file, severity override, machine-readable output, or automatic fix.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-129.
+
+### T-172 — REPL automatic block and bracket continuation
+- Priority: P2 (developer experience)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: The REPL read one line at a time. A function, block, or multiline list had to be entered as one physical line, and an unmatched bracket produced a parse error instead of a continuation prompt.
+- Acceptance: The REPL continues input when a line leaves an unmatched bracket or ends in a block header, ignores brackets and `#` inside strings, submits automatically when the bracket depth returns to zero, and ends a block on a blank line. Meta commands still work while input is pending, and `:clear` discards accumulated input.
+- Dependencies: ADR-0013.
+- Implementation: `src/repl.rs` adds `bracket_depth` and `needs_continuation`, with string/comment-aware scanning and block-header detection. `src/main.rs` uses them in the REPL loop, keeps pending source across prompts, supports auto-submit and blank-line termination, and handles `:clear`.
+- Tests: `src/repl.rs` has 9 unit tests, including bracket depth with strings and comments, continuation for brackets and block headers, completion behavior, history deduplication, history capping, and private history files. The interactive loop is exercised manually; no PTY test harness exists.
+- Verification: 2026-11-28 — `cargo test --bin vantyx` = 18 passed; full suite as recorded in T-170; interactive continuation and `:clear` checked manually in a terminal.
+- Scope limits: History recall is single-line and completion is top-level only. There is no searchable history, contextual completion, multiline history persistence, or PTY-based regression test. A block that is complete without a blank line is submitted when its bracket depth is zero only if it is not a block header; nested blocks still require the blank line or a bracket.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-130.
+
+### T-173 — Local project manifest, scaffolding, and directory commands
+- Priority: P2 (project workflow)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: Every command required an explicit file path, projects had no place to record a name, version, or entry point, and there was no safe scaffolding command.
+- Acceptance: `vantyx init [dir] [--name <name>]` and `vantyx new <dir>` create `vantyx.toml` and `src/main.vtx` without overwriting anything. `run`, `check`, `lint`, and `build` accept a directory containing a manifest and resolve its entry. The manifest is a strict local subset with no dependency, script, network, or lockfile behavior. Unknown sections and keys are errors. `--help` explains both commands.
+- Dependencies: ADR-0062.
+- Implementation: `src/project.rs` parses `[project]` with `name`, `version`, and `entry`, validates names, versions, and entry paths, and scaffolds with `create_new`. `src/main.rs` adds `init`/`new`, directory resolution for the four existing commands, and project build output at `target/<name>`.
+- Tests: `src/project.rs` has 8 unit tests covering the supported manifest, defaults, unknown sections/keys, duplicate keys, unsafe entries, invalid names/versions, scaffold creation/overwrite refusal, and missing manifests. `tests/tooling.rs` has 6 project tests covering `init`, `new`, directory `run`/`check`/`lint`, overwrite refusal, invalid manifests, project builds, and usage/help behavior.
+- Verification: 2026-11-28 — `cargo test --lib project::` = 8 passed; `cargo test --test tooling` = 19 passed; manual `init`, `new`, `run`, `check`, `lint`, and `build` on a fresh project; full suite as recorded in T-170.
+- Scope limits: No registry, dependency resolution, lockfile, workspace, build script, test runner, documentation generator, package publishing, global cache, or network access. The manifest is not TOML-complete and rejects arrays, tables, inline tables, escapes, and multiline strings. Module imports still use entry-directory confinement rather than a manifest root.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-131.
+
+### T-174 — Build output refuses symbolic links and directories
+- Priority: P1 (data protection)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: `build -o` refused to overwrite the entry or a loaded module (T-124), but an existing symbolic link at the output path was passed to the C compiler, which followed it and replaced the link target. A directory output produced a confusing compiler failure.
+- Acceptance: Before invoking the compiler, an existing symbolic link or directory at the output path is refused with exit `64`, a diagnostic, and no source or link-target change. A normal output path still works.
+- Dependencies: T-124, ADR-0029.
+- Implementation: `src/main.rs` checks `symlink_metadata` on the requested output before code generation and compilation. A missing path and a regular file are accepted; a symlink or directory is refused.
+- Tests: `tests/tooling.rs::build_refuses_to_follow_an_output_symlink` (Unix) and `build_refuses_a_directory_output_path` assert exit `64`, the diagnostic, and an unchanged victim file.
+- Verification: 2026-11-28 — `cargo test --test tooling` = 19 passed; manual symlink and directory builds; full suite as recorded in T-170.
+- Scope limits: The check-then-execute race remains: the compiler opens the output path itself. A future change can compile to a same-directory temporary and rename on Unix. Only the output path is guarded; unrelated existing regular files are still replaced as by an ordinary compiler.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-132.
+
+### T-175 — Independent security audit (2026-11-28)
+- Priority: P1 (security)
+- Status: VERIFIED locally on 2026-11-28; report committed in `28f11e7`; A-018 follow-up `f56a0ca`; CI not applicable
+- Description: The prior audit predated the formatter, project scaffolding, and build-output guard. A fresh review was needed for file replacement, symlink handling, project manifests, REPL history, module loading, recursive copy, and the AI HTTPS transport.
+- Acceptance: Record severity, concrete reproduction, affected source, impact, suggested mitigation, and existing-test status for each finding. Do not claim sandboxing, memory safety, or production readiness. Report core/AI defects without patching outside ownership.
+- Dependencies: `docs/security-audit-2026-11-22.md`, T-124, T-170, T-173, T-174.
+- Implementation: `docs/security-audit-2026-11-28.md` records A-013 through A-022 and updates `docs/security.md`. A-013 (build output symlink) is fixed and tested, and A-018 (mutable CI action tag) is fixed by pinning `actions/checkout` to commit `3d3c42e5aac5ba805825da76410c181273ba90b1`. A-014 (Windows destructive-root classification), A-015 (recursive-copy symlink race), and A-016 (HTTPS headers in `curl` argv) are open core/AI findings with suggested fixes. A-017 through A-022 are accepted, documented, or informational.
+- Tests: The fixed finding has regression tests in `tests/tooling.rs`; verified properties list the existing formatter, project, module, AI header, and parser-limit tests. No test was added for an unowned open finding.
+- Verification: 2026-11-28 — source review of `src/main.rs`, `src/fmt.rs`, `src/project.rs`, `src/repl.rs`, `src/fs_safety.rs`, `src/copy_tree.rs`, `src/module.rs`, `src/ai/http.rs`, and `src/ai/redact.rs`; targeted local reproductions on Linux; full suite as recorded in T-170; link check passed.
+- Scope limits: This is a source review and targeted reproduction, not a formal penetration test, fuzzing campaign against the HTTP boundary, or Windows/macOS execution. Open findings remain owned by the core and AI agents.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-133.
+
+### T-176 — CI formatter gate, sanitized fuzz, and cross-platform tooling matrix
+- Priority: P2 (continuous integration)
+- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; commits `3c0422e` and `f56a0ca`; CI execution pending
+- Description: CI did not check example formatting, and there was no build/tooling job on macOS or Windows even though the project claims cross-platform source compatibility.
+- Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library, tooling CLI, and language-server tests. No platform is marked verified without an observed run.
+- Dependencies: T-170, T-110, T-119.
+- Implementation: `.github/workflows/ci.yml` adds the example formatter check to the Linux job and a `cross-platform` job for `macos-latest` and `windows-latest` running `cargo build --locked`, `cargo test --locked --lib`, `cargo test --locked --test tooling`, and `cargo test --locked --test lsp`.
+- Tests: The workflow itself is the test. Local Linux commands pass; macOS and Windows results are not yet observed.
+- Verification: 2026-11-28/29 — the added commands were run locally on Linux, including `cargo test --test lsp` = 3 passed; workflow YAML was reviewed. macOS and Windows execution has not been observed on this branch.
+- Scope limits: The cross-platform job does not run the native differential suite or sanitizers, because the available Windows/macOS images and C compiler behavior are not yet validated. A green matrix job proves build and tooling tests, not native parity.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-134.
+
+### T-177 — Reproducible tooling benchmark
+- Priority: P3 (performance methodology)
+- Status: VERIFIED locally on 2026-11-28; commit `3c0422e`; CI not applicable
+- Description: Benchmarks covered language workloads and RAG plumbing but not formatter, checker, linter, or startup behavior on a large source file. There was no harness that proved formatting was idempotent before timing it.
+- Acceptance: Generate deterministic source, verify `fmt --check` rejects it, format it, verify idempotency and `--check`, verify `vantyx check` accepts the result, then record warm-up-discarded medians, minima, maxima, standard deviations, source/output digests, platform, and binary version. Do not publish invented or cross-platform numbers.
+- Dependencies: T-170.
+- Implementation: `benchmarks/tooling.py` generates a fixed-seed 5,000-line program, runs the verification steps, measures startup, `fmt`, `fmt --check`, `check`, and `lint`, and writes JSON and Markdown under `benchmarks/results/`. `docs/benchmarks.md` records the methodology and limits.
+- Tests: The harness fails if any verification step fails or if formatting is not idempotent; the recorded run completed those checks.
+- Verification: 2026-11-28 — `python3 benchmarks/tooling.py --reps 7 --lines 5000` on Linux x86_64: `startup` median 7.357 ms, `fmt` 57.162 ms, `fmt --check` 69.235 ms, `check` 57.181 ms, `lint` 76.262 ms; source 164,971 bytes, 5,000 lines; large standard deviations are recorded rather than smoothed. Raw results in `benchmarks/results/2026-11-28-tooling.{json,md}`.
+- Scope limits: One Linux machine and one run; process startup is included, output goes to the null device, and the numbers are not a cross-platform or stable-throughput claim. The generator measures a warning-free chain of bindings rather than diagnostic rendering.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-135.
+
+### T-178 — Cross-agent integration review
+- Priority: P1 (integration coordination)
+- Status: VERIFIED locally on 2026-11-29; commit `74c27d3`, follow-up review recorded 2026-11-29; merge blocked by the core conflicts; CI not applicable
+- Description: The core and AI branches advanced after the tooling branch was created, and the shared integration surface was not recorded.
+- Acceptance: Inspect each branch's history and diffs, identify ownership crossings, trial-merge without changing any agent branch, record API and documentation conflicts, and state whether a merge is safe.
+- Dependencies: T-170–T-177.
+- Implementation: `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md` records both branch heads, trial-merge results, the two core/tooling conflicts, the core builtin and tuple-syntax surface, and the checklist. No branch was merged.
+- Tests: Trial merges ran in detached temporary worktrees and were aborted. AI merged cleanly at the file level; core conflicted in `src/lint.rs` and `docs/language_specification.md`. The AI-combined tree passed 1025 tests with clang plus rustfmt and clippy; the core-combined tree was not built because its conflicts must be resolved first.
+- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `git rev-list --count origin/main..origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 979-test evidence is recorded under T-179 and T-180.
+- Follow-up: `origin/vantyx-ai-agent` advanced to `8a60ebb` (21 commits ahead) and was trial-merged into tooling HEAD `20dc86e` cleanly; the combined tree passed 1025 tests with clang, rustfmt, and clippy, recorded in `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md`. No branch was merged.
+- Scope limits: This is a merge-readiness review, not a merge. No sanitizer, fuzz, benchmark, macOS, or Windows run exists on the combined tree yet. The core branch crosses `src/lint.rs`, which is Agent 03-owned, so its lint changes need an explicit resolution rather than a blind merge.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-136.
+
+### T-179 — Dependency-free stdio language server
+- Priority: P2 (editor integration)
+- Status: VERIFIED locally on 2026-11-29; commit `c46709e`; CI pending
+- Description: Vantyx had no editor integration. The audit rejected both an empty capability scaffold and a third-party LSP framework: the first misleads editors, and the second needs an ADR plus a supply-chain review under the zero-dependency policy. The lexer, parser, checker, formatter, linter, and strict JSON implementation already supplied the pieces for a useful single-buffer server.
+- Acceptance: `vantyx lsp` speaks JSON-RPC 2.0 over stdio with `Content-Length` framing and UTF-16 positions. It implements `initialize`/`initialized`/`shutdown`/`exit`, full-document `didOpen`/`didChange`/`didClose`, compiler and lint diagnostics, formatter-backed formatting, document symbols, completion, hover, and go-to-definition for top-level declarations. It adds no third-party crate and no network access. Every advertised capability returns real data; unsupported methods return JSON-RPC `-32601`.
+- Dependencies: ADR-0061, ADR-0037, ADR-0015, T-170, T-171.
+- Implementation: `src/lsp.rs` adds framing, dispatch, document state, position mapping, diagnostics, symbols, completion, hover, and definition. `src/lib.rs` exports `pub mod lsp`; `src/main.rs` adds the `lsp` command and `lsp --help`. The server reuses `src/ai/json.rs`, the lexer/parser/checker, `src/fmt.rs`, and `src/lint.rs`, suppresses `E0510` for a single unsaved buffer, caps messages at 16 MiB and diagnostics at 100, and writes protocol output to stdout and server failures to stderr. `docs/lsp.md` and ADR-0063 document the scope and limits.
+- Tests: `src/lsp.rs` has 16 unit tests covering UTF-16 positions and offsets, framing round-trip, oversized-message rejection, formatting edits and invalid syntax, syntax and lint diagnostics, document symbols, completion, hover, definition, didOpen, and shutdown. `tests/lsp.rs` has 3 tests that start the real binary: initialize, initialized, didOpen diagnostics, formatting, document symbols, completion, shutdown, and exit; hover, definition, didChange, didClose, and invalid-syntax formatting; and exit before shutdown returning status `1`.
+- Verification: 2026-11-29 — `cargo test --lib lsp::` = 16 passed; `cargo test --test lsp` = 3 passed; full `cargo test` = 979 passed (565 library + 18 CLI + 63 AI + 145 e2e + 3 LSP + 166 native + 19 tooling) with `VANTYX_CC=clang`; clippy and rustfmt clean.
+- Scope limits: Single-buffer only. No import resolution (`E0510` is suppressed), references, rename, semantic tokens, folding ranges, inlay hints, incremental sync, workspace folders, configuration, cross-file navigation, editor extension, authentication, sandbox, or multi-client session. Positions assume UTF-16, which is advertised. The server trusts well-formed LSP messages and does not execute Vantyx programs. A malformed `Content-Length`, oversized body, or non-UTF-8 body terminates the server with status `1`.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-137.
+
+### T-180 — Standard-library and package-security design records
+- Priority: P3 (design)
+- Status: DESIGN RECORD on 2026-11-29; commit `c46709e`; no runtime or package-manager behavior changed; CI not applicable
+- Description: The ecosystem had no documented standard-library layout and no package-manager threat model, so future work could have added downloads or implicit library lookup without a security boundary.
+- Acceptance: Record a modular layout that maps to existing builtins, names the core interface requests, and states what is not implemented. Record package assets, adversaries, threats, severities, required controls, and non-negotiable preconditions before any registry, download, lockfile, cache, or workspace work.
+- Dependencies: ADR-0015, T-173, T-175.
+- Implementation: `docs/stdlib.md` proposes a `std/` layout, maps each area to existing builtins, lists namespace/visibility/re-export/constant/clock/Option interface requests for the core owner, and keeps net/process out until a capability design exists. `docs/package-security.md` records 14 threats (P-01–P-14), ten preconditions, a lockfile sketch, safe first steps, and explicit non-claims. README links both.
+- Tests: Not applicable; both files are design records with no executable behavior. The documentation link checker covers their relative links.
+- Verification: 2026-11-29 — reviewed against `src/checker.rs::BUILTINS`, `src/module.rs` limits and import rules, `docs/projects.md`, and `docs/security.md`; link checker passed.
+- Scope limits: No standard-library file, registry, resolver, lockfile, cache, signature, download command, workspace, or package command exists. The proposals require core-owner coordination and an accepted ADR before implementation.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-138.
+
+### T-181 — File-based test runner
+- Priority: P1 (developer experience)
+- Status: VERIFIED locally on 2026-11-29; commit `a7f0263`; CI pending
+- Description: Vantyx had no `vantyx test` command and no project-level way to run Vantyx programs as tests. A test framework or test attributes would require core language changes, and running tests in-process would leak globals and output and could not kill a hang.
+- Acceptance: `vantyx test [path]` discovers `.vtx` files under a project's `tests/` directory, an explicit tests directory, or one explicit file. Tests run in byte-sorted order in separate `vantyx run` processes with the project directory as the working directory. A test passes when it exits `0`. Passing output is captured and discarded; failing output is printed with a 64 KiB per-stream cap. `--filter <text>` selects by relative path, `--list` prints without running, and `--timeout <seconds>` bounds each test with `0` disabling the limit. Hidden entries and symbolic links are skipped; the walk is capped at 10,000 files and depth 64. No dependency or network access.
+- Dependencies: ADR-0062, ADR-0064, T-173.
+- Implementation: `src/test_runner.rs` adds discovery, bounded stream capture, child execution with a timeout, and a 12-test unit module. `src/main.rs` adds the `test` command, option parsing, path resolution, failure rendering, and summary output; `src/lib.rs` exports the module. `docs/testing.md` and ADR-0064 document the convention and limits; `docs/projects.md`, README, and ROADMAP link it.
+- Tests: `cargo test --lib test_runner::` = 12 passed. `cargo test --test tooling` = 28 passed, including 9 new tests for pass/fail reporting, output isolation, sorted order, filtering, listing, explicit files, missing tests and manifests, usage errors, and timeout killing.
+- Verification: 2026-11-29 — full `VANTYX_CC=clang cargo test` with a short `VANTYX_TEST_TMPDIR` = 1000 passed (577 library unit + 18 CLI unit + 63 AI integration + 145 end-to-end + 3 LSP integration + 166 native + 28 tooling); clippy and rustfmt clean. A manual project run reported `1 passed; 1 failed; 2 total` and exit `1`; `--list` and `--filter` behaved as documented.
+- Scope limits: A test is a whole program that exits `0`; there are no test attributes, expected-failure syntax, per-function discovery, setup/teardown hooks, fixtures convention, snapshots, coverage, watch mode, retries, caching, parallel scheduling, argument passing, or per-test environment control. `--filter` is a case-sensitive substring match. Tests are not sandboxed and run with the user's privileges. The runner captures output instead of streaming it.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-139.
+
+### T-182 — Safe project build cleaning
+- Priority: P2 (developer experience)
+- Status: VERIFIED locally on 2026-11-29; commit `a7f0263`; CI pending
+- Description: Project builds write `target/<name>`, but there was no command to remove that output, and deleting a path named `target` without checks would be unsafe around symbolic links and regular files.
+- Acceptance: `vantyx clean [dir]` removes `target/` only from a directory containing `vantyx.toml`. It refuses a `target` that is a symbolic link or a regular file, leaves it untouched, and exits `1`. A missing `target` is reported and exits `0`. It has no dry-run, confirmation, trash, or selective artifact removal.
+- Dependencies: ADR-0062, ADR-0064, T-173.
+- Implementation: `src/test_runner.rs::clean_target` canonicalizes the project directory, validates the manifest, uses `symlink_metadata` to reject links and non-directories, and removes only a real directory. `src/main.rs` adds the `clean` command and help; `docs/testing.md` and `docs/projects.md` document the behavior.
+- Tests: `src/test_runner.rs` covers removal, a missing target, a missing manifest, a regular-file target, and a symbolic-link target. `tests/tooling.rs` covers end-to-end removal, a repeated clean, a missing manifest, a regular-file target, and a symlinked target preserving the outside directory.
+- Verification: 2026-11-29 — `cargo test --lib test_runner::` = 12 passed; `cargo test --test tooling` = 28 passed; the full 1000-test gate, clippy, and rustfmt passed. Manual `vantyx clean` removed a target and then reported `nothing to clean`.
+- Scope limits: Removes the whole `target/` directory only; no dry-run, confirmation, rollback, trash, or artifact selection. A project directory is resolved through `fs::canonicalize`, so the reported path is canonical.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-140.
+
+### T-183 — Lexically resolved LSP references and rename
+- Priority: P2 (editor integration)
+- Status: VERIFIED locally on 2026-11-29; commit `e51c2a5`; CI pending
+- Description: The single-buffer language server (T-179) had no references or rename. A text-only implementation would rewrite shadowed bindings, fields, and strings, so the feature needed lexical binding resolution rather than identifier search.
+- Acceptance: `textDocument/references` returns the declaration and uses of a resolved binding and honors `includeDeclaration`; `textDocument/prepareRename` returns the identifier range and placeholder or `null`; `textDocument/rename` returns one `WorkspaceEdit` with position-sorted edits. Resolution covers functions, structs, enums, variants, parameters, `let`/`var` bindings, `for` variables, and pattern bindings; shadowed bindings stay separate. Rename refuses keywords, builtin functions, reserved type names, invalid identifiers, and any name used by another binding or unresolved identifier in the file, so it cannot shadow an import. Go-to-definition uses the same resolver so locals and shadowed names navigate correctly. No dependency or network access.
+- Dependencies: T-179, ADR-0063, ADR-0037, ADR-0061.
+- Implementation: `src/lsp_resolve.rs` walks the parsed AST with a scope stack and records bindings and occurrences, resolving type positions only against top-level struct/enum declarations and pattern variants globally. `src/lsp.rs` adds the three request handlers, capabilities (`referencesProvider`, `renameProvider.prepareProvider`), position-sorted `WorkspaceEdit` construction, and resolver-backed `definition`. `docs/lsp.md` and ADR-0065 document the scope and conservative rename rule; README, AGENTS, PROJECT_STATUS, and the roadmaps link them.
+- Tests: `src/lsp_resolve.rs` has 10 unit tests for functions, parameters, locals, shadowing, `for`/`match` bindings, struct annotations and constructors, enum variants, declaration exclusion, cursor lookup, and identifier validation. `src/lsp.rs` has 25 unit tests, including references, prepare-rename, rename with shadowing, refusal of keywords/builtins/reserved types/collisions/invalid names, and refusal to shadow an imported name, struct-type rename, server dispatch, and resolver-backed definition. `tests/lsp.rs` has 4 tests, including one that drives references, prepare-rename, successful rename, and refused rename over the real stdio server.
+- Verification: 2026-11-29 — `cargo test --lib lsp` = 35 passed (25 server and 10 resolver); `cargo test --test lsp` = 4 passed; full `VANTYX_CC=clang cargo test` = 1020 passed (596 library + 18 CLI + 63 AI + 145 e2e + 4 LSP + 166 native + 28 tooling); clippy `-D warnings` and `cargo fmt --check --all` clean.
+- Scope limits: Single-buffer only. Cross-file references and rename, imported names, struct fields, named argument labels, semantic tokens, incremental sync, workspace folders, and editor extensions remain unsupported. Rename refuses some names that would be safe in a disjoint scope, and unresolved names return `null` rather than a guess. The resolver is a tooling approximation, not the semantic oracle.
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-141.
+
+### T-187 — Confine tooling outputs and make capability fixtures portable
+- Priority: P1 (security hardening and cross-platform verification)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; cross-platform CI pending
+- Description: Sonar flagged custom executable paths in `benchmarks/tooling.py`, while review found that `--out-prefix` could actually escape `benchmarks/results`. The Windows CI capability test also hardcoded `/tmp`, which is absent on Windows.
+- Acceptance: Every subprocess uses an argument vector with `shell=False`; output prefixes are confined to `benchmarks/results` and reject absolute/relative escapes and platform separators; capability tests use a real host temp directory and retain the same capability assertions.
+- Dependencies: T-176, T-177, integrated tooling matrix.
+- Implementation: `benchmarks/tooling.py` adds `result_path` validation and explicit no-shell arguments. `benchmarks/test_tooling.py` adds four tests for valid output, traversal/absolute rejection, suffix rejection, and no-shell execution. `src/ai/tools.rs` uses `std::env::temp_dir()` for the capability root.
+- Tests: Four Python security tests pass; a three-run tooling benchmark completes with idempotent formatting and type checking; `../escape` exits 1 without writing outside results; the capability test passes on Linux and is queued for Windows CI.
+- Verification: Full integrated Rust suite and Clippy pending final run; GitHub Actions cross-platform and SonarCloud results pending after push. Raw tooling evidence: `benchmarks/results/2026-12-11-tooling.{json,md}` and `benchmarks/test_tooling.py`.
+- Scope limits: A custom `--binary` remains an explicitly trusted executable, not shell syntax. No performance claim is based on the three-run smoke benchmark. Windows support is not declared until CI passes.
+
+### T-188 — Reject non-Unix native builds with `E0401`
+- Priority: P1 (platform honesty and no silent miscompilation)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; Windows CI pending
+- Description: `project_build_uses_the_target_directory` reached the C compiler on Windows and failed because generated C includes POSIX `dirent.h`. That is a platform boundary, not a fixture path issue.
+- Acceptance: Non-Unix native builds stop before C emission with `E0401` and a concrete help message; no executable is produced. Unix native builds and interpreter/tooling behavior remain unchanged, and tests cover both outcomes rather than skipping the Windows case.
+- Dependencies: T-187, native POSIX backend and cross-platform matrix.
+- Implementation: `src/main.rs::build_file` adds a non-Unix early rejection; `tests/tooling.rs` keeps the Unix success test and adds a non-Unix rejection test; the language specification and security notes document the boundary.
+- Tests: Linux tooling suite and Clippy pass. GitHub Actions Windows build/library/tooling/LSP results are required before the task is marked verified on Windows.
+- Verification: Full integrated suite pending final run; Windows CI and SonarCloud pending after push.
+- Scope limits: Windows remains interpreter/tooling-only. No Windows native binary, complete Windows support, POSIX compatibility layer, or new backend is claimed.
+
+### T-189 — Restrict benchmark executables to trusted in-tree Vantyx build outputs
+- Priority: P1 (benchmark process trust boundary)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; SonarCloud re-evaluation pending
+- Description: Sonar continued to flag `--binary` as a command-injection risk even though all process calls used argument vectors with `shell=False`. An arbitrary external executable is unnecessary for the supported benchmark workflow.
+- Acceptance: `--binary` accepts only an in-tree `target/release` or `target/debug` executable named `vantyx` or `vantyx.exe`; external paths and other names are rejected before any process starts. Argument vectors and output confinement remain unchanged.
+- Dependencies: T-187.
+- Implementation: `benchmarks/tooling.py` adds `trusted_binary` with canonical path/name checks, and `benchmarks/test_tooling.py` adds path-policy tests without requiring an existing binary.
+- Tests: Default release/debug paths are accepted; `/tmp/vantyx` and `target/release/not-vantyx` are rejected. Existing four no-shell/output tests and the three-run tooling benchmark still pass.
+- Verification: Full Rust and Python suites pass; SonarCloud result pending after push.
+- Scope limits: Custom out-of-tree compilers are no longer accepted by this benchmark. Users can still place any explicitly trusted Vantyx build in `target/release` or `target/debug`. This is not a claim that an in-tree binary is inherently safe.
+
+### T-191 — Decompose `lower_stmt` without changing IR semantics
+- Priority: P2 (compiler maintainability)
+- Status: VERIFIED on 2026-12-11; commit `80503e2` and integration merge; CI pending on the integrated tip
+- Description: Sonar reported `src/ir.rs::lower_stmt` cognitive complexity 36 versus the allowed 30. The function also had a stale header claiming all maps were rejected, although statically typed maps are supported.
+- Acceptance: Extract small coherent helpers while preserving statement order, IR types, diagnostics, ownership, evaluation order, tuple destructuring, `?`, globals, local scopes, early returns, and the `E0401` boundary. Correct the header without changing semantics.
+- Dependencies: Integrated core tuple and result-propagation behavior.
+- Implementation: `src/ir.rs` adds `lower_try_init`, `resolve_binding_type`, and `lower_return`, and clarifies statically typed `Map[K,V]` versus `Map[Any,*]` in the header. No other source file changes.
+- Tests: Existing IR and native differential suites plus deterministic fuzzing cover equivalence; no snapshot infrastructure was added.
+- Verification: `cargo test --lib ir` = 31 focused tests passed; `cargo test --test native` = 250 passed; Clippy and formatting clean; 100/100 differential cases on seed 1. Draft PR #5 checks and SonarCloud passed. Full integrated suite and integrated PR CI are pending on the merge tip.
+- Scope limits: This is a behavior-preserving decomposition, not an IR redesign, new optimization, or new language feature. The first misplaced local edit was restored; only cloud verification is accepted.
+
+### T-192 — Preserve output guards and stabilize early-exit stdin tests
+- Priority: P1 (diagnostic compatibility and test reliability)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; Windows CI pending
+- Description: The first non-Unix `E0401` guard ran before output-path validation, changing directory/symlink errors from exit 64 to exit 1. A separate tooling test exposed a `BrokenPipe` race when an expected usage-error command exits before its parent finishes writing stdin.
+- Acceptance: Directory and symlink output guards retain exit 64; a valid non-Unix build still rejects with `E0401` before C emission. The test helper tolerates only `BrokenPipe` while retaining exit-code/stderr assertions and rejecting every other stdin error.
+- Dependencies: T-188, T-189.
+- Implementation: Move the non-Unix check to just before `codegen_c::emit_with_sources`; update the specification. Change `tests/tooling.rs` to assert `BrokenPipe` explicitly instead of panicking on that expected early-close race.
+- Tests: Full integrated suite = 1287 passed; tooling suite and Clippy pass. Windows CI is required to verify the non-Unix rejection and both output guards.
+- Verification: Full gate and integrated PR CI pending after push.
+- Scope limits: This does not add Windows native support or hide other stdin errors. It preserves diagnostic behavior and makes the existing test deterministic.
+
+### T-190 — Add NVIDIA NIM configuration and an independent connect timeout
+- Priority: P1 (provider interoperability and transport control)
+- Status: VERIFIED offline on 2026-12-11; merge `e3dec6f`; live NIM verification BLOCKED by absent credentials; CI pending
+- Description: The generic OpenAI-compatible provider could configure base URL, model, key variable, total timeout, retries, token limits, and streaming, but HTTPS connect timeout was fixed at `min(total timeout, 10s)` and had no independent knob.
+- Acceptance: Add `VANTYX_AI_CONNECT_TIMEOUT_MS` and `--connect-timeout-ms`, clamped to 1 ms–1 hour, with the historical default preserved. Both buffered and streaming curl paths use it, and the effective connect phase never exceeds the request's total timeout. No hardcoded key, model, or capability assumption is introduced.
+- Dependencies: T-168 and the generic OpenAI-compatible provider.
+- Implementation: `src/ai/config.rs`, `src/ai/http.rs`, `src/ai_cli.rs`, `tests/ai.rs`, `docs/ai/NIM.md`, and `examples/ai/README.md`. Loopback behavior and provider abstractions are unchanged.
+- Tests: 7 config tests, 37 HTTP tests including argv checks, 71 AI integration tests including four new connect-timeout tests, and the full 1296-test suite. Formatting and Clippy are clean.
+- Verification: Offline and loopback verification complete. Live NIM model listing/chat/streaming/extraction/embeddings remain **BLOCKED — no API key or GitHub secret is available**, and no live call was attempted.
+- Scope limits: Timeout values are stored at millisecond precision but curl uses whole-second arguments with a one-second floor. A connect timeout cannot extend the request's total timeout. This is configuration support, not live compatibility evidence.
+
+### T-184 — Add secure CI/CD, benchmark, and release-rehearsal workflows
+- Priority: P1 (software supply chain and cloud verification)
+- Status: CI and Security VERIFIED on 2026-12-11; corrected Security run 48748437714 and T-193 run 48750093057 green; Performance/Release rehearsal pending
+- Description: Existing CI covered core tests and a limited platform matrix but lacked dedicated security, performance, release-artifact, SBOM, and provenance stages. Add them without adding project dependencies or publishing anything.
+- Acceptance: PR CI adds documentation links and tooling security tests; dedicated security runs RustSec, license/source policy, dependency review, and CodeQL; scheduled performance uploads raw evidence without noisy PR failures; release rehearsal runs the full gate, builds artifacts, generates checksums and an SPDX SBOM, and attests them without creating a release.
+- Dependencies: T-176, T-187, T-189.
+- Implementation: `.github/workflows/{ci,security,performance,release}.yml`, `deny.toml`, `.github/attestation-policy.json`, `tools/sbom.py`, `tools/test_sbom.py`, and `docs/security/CI_CD.md`. Every action is pinned to a full commit SHA verified through the official API; attestation permissions are isolated.
+- Tests: All workflow YAML parses; action-SHA lint passes; both SBOM tests pass; cargo-audit@0.23.0 finds no vulnerability; cargo-deny@0.22.3 license/source checks pass with expected zero-dependency unused-license warnings. GitHub run 48746121271 passed Actions CodeQL but failed Rust initialization because CodeQL 2.27.6 accepts only build mode `none`, and dependency review because the Dependency graph was disabled. Rust now uses buildless extraction and the graph was enabled without automatic update PRs; the corrected run remains required.
+- Verification: Corrected Security run 48748437714 passed RustSec, license/source policy, dependency review, and Rust/Python/Actions CodeQL. Full CI runs 48748437667 and 48750092955 also passed. Performance and Release rehearsal are not manually dispatchable from this branch because their workflow files are not on the default branch; no main merge will be used to bypass that limitation. Release publication remains disabled.
+- Scope limits: The SBOM describes Cargo metadata only, not vulnerability status or reproducibility. The `release` environment still needs owner configuration for a protected release. No OSV/Gitleaks/Semgrep redundancy was added; existing secret scanning and push protection remain the secret controls.
+
+### T-193 — Remove the SBOM output-path traversal sink
+- Priority: P1 (release tooling security and Sonar quality gate)
+- Status: VERIFIED on 2026-12-11; commit `709a62a`; CI run 48750092955, Security run 48750093057, and SonarCloud quality gate green
+- Description: SonarCloud `pythonsecurity:S8707` identified `tools/sbom.py --output` as a path-traversal flow from CLI input to `Path.write_text`. A release helper does not need to choose an arbitrary output destination itself.
+- Acceptance: The generator emits SPDX JSON only to stdout and accepts no output-path argument. The release workflow uses stdout redirection. Tests cover generation, file redirection, and rejection of `--output` without creating the requested file.
+- Dependencies: T-184.
+- Implementation: Remove `--output` and its filesystem writes from `tools/sbom.py`; update `tools/test_sbom.py`, `.github/workflows/release.yml`, and `docs/security/CI_CD.md`.
+- Tests: `python3 tools/test_sbom.py` = 3 passed; release workflow YAML and relative documentation links validated. The full integrated CI and a fresh SonarCloud analysis are required after push.
+- Verification: GitHub CI and Security runs are green, and SonarCloud reports zero open vulnerabilities with security rating 1 after the change. CodeQL separately reported the T-195 tooling-record path flow.
+- Scope limits: The caller still controls its own shell redirection and filesystem permissions. This change removes the generator's path sink; it is not a sandbox and does not make an untrusted shell safe.
+
+### T-195 — Omit executable paths from tooling benchmark records
+- Priority: P1 (CodeQL security gate and evidence privacy)
+- Status: VERIFIED on 2026-12-11; commit `ff2c754`; CI run 48752503914, Security run 48752504130, CodeQL PR check, and SonarCloud green
+- Description: CodeQL `py/clear-text-storage-sensitive-data` traced CLI `args.binary` through the trusted-path check into the persisted JSON `binary` field. Absolute build paths are unnecessary benchmark metadata and can disclose local usernames or directory layouts.
+- Acceptance: Persisted tooling JSON retains compiler version, platform, repetitions, source/formatted digests, and measurements but does not contain the executable path. Benchmark behavior and existing path trust checks remain unchanged.
+- Dependencies: T-177, T-189.
+- Implementation: Remove the `binary` field from the JSON record in `benchmarks/tooling.py`; document the metadata policy in `docs/security/CI_CD.md`.
+- Tests: `python3 benchmarks/test_tooling.py` = 6 passed. An actual cloud tooling benchmark completed and its JSON was parsed to verify that `binary` is absent while version and source digest remain. Raw validation output is under the cloud evidence directory.
+- Verification: Fresh CI and Security runs are green, the external CodeQL PR check passes, and the open-alert query for `refs/pull/4/merge` returns no alerts.
+- Scope limits: This is metadata minimization, not encryption or a general secret scanner. The benchmark still executes only the trusted in-tree binary and prints its version in Markdown.
+
+### T-196 — Preserve benchmark baselines and identify run-specific evidence
+- Priority: P2 (performance evidence integrity)
+- Status: VERIFIED on 2026-12-11; commit `2f828d1`; CI run 48754549383 and Security run 48754549613 green; scheduled GitHub execution awaits default-branch registration
+- Description: The performance workflow invoked `benchmarks/run.py` with date-based output names. A same-day run could overwrite the checked-in baseline, and the summary selected an arbitrary `2*-*.json` instead of the current report.
+- Acceptance: Existing benchmark files remain byte-identical, language JSON/Markdown reports receive run-ID-specific names, and the summary reads the exact current JSON. The tooling report already has a confined `--out-prefix`.
+- Dependencies: T-176, T-177, T-184, T-195.
+- Implementation: `.github/workflows/performance.yml` snapshots and restores existing results, copies the newly generated language report to `<run-id>-language.{json,md}`, and reads that exact file. The CI/CD policy documents the evidence boundary.
+- Tests: Release build; nine-workload benchmark with five repetitions and one warm-up; all implementations produced identical stdout; six tooling tests; tooling benchmark with five repetitions and 5,000 lines; every pre-run baseline SHA-256 passed after restoration; workflow YAML and documentation links validated.
+- Verification: Raw methodology and results are in `benchmarks/results/2026-12-11-t196-workflow.{json,md}` and `2026-12-11-t196-workflow-tooling.{json,md}`. This is a Codespace workflow-equivalent run, not a claimed GitHub scheduled-run result.
+- Scope limits: The workflow remains reporting-only. No universal performance target or regression verdict is added. GitHub does not register the Performance workflow for manual dispatch until its file exists on the default branch.
+
+### T-194 — Decompose CLI commands and clear Sonar maintainability findings
+- Priority: P2 (CLI maintainability)
+- Status: VERIFIED by the full cloud gate and independent review on 2026-12-11; commit pending; GitHub and SonarCloud reanalysis pending
+- Description: SonarCloud reported `test_command` cognitive complexity 54, `fmt_files` complexity 38, and seven redundant closures. The command bodies combined parsing, path resolution, discovery, selection, execution, and formatting.
+- Acceptance: Use coherent helpers while preserving exact stdout/stderr, exit codes, option ordering, `--`, help and missing-value behavior, path handling, discovery/filter/list/empty behavior, timeouts, stdin formatting, error precedence, and build/output guards. Replace closures with method references without new dependencies.
+- Dependencies: T-170 through T-183 and T-192.
+- Implementation: `src/main.rs` adds `TestOptions`/`parse_test_options`, `resolve_test_root`, `select_tests`, `run_selected_tests`, and `FmtOptions`/`parse_fmt_options`; `src/fmt.rs`, `src/test_runner.rs`, `src/project.rs`, and `src/main.rs` use standard-library method references for seven closures.
+- Tests: Full suite = 1296 passed; GCC native = 250; clang ASan/UBSan native = 250; 100/100 differential cases; 9 fuzzer self-tests; fuzz and streaming smoke; formatter/examples; 6 tooling tests; 3 SBOM tests; 13 skills; 165 links in 276 Markdown files; all five interpreter/native examples identical. Formatting, debug/release builds, and Clippy pass.
+- Verification: Independent compiler-architect review returned ACCEPT after inspecting exact baseline/current artifacts and checking behavior and error precedence. Raw gate logs and the review verdict are under cloud evidence `integration/t194/`.
+- Scope limits: This is behavior preservation, not a CLI redesign or language change. A fresh SonarCloud analysis must confirm closure of the nine findings; no suppression was added.

@@ -128,3 +128,93 @@ Revisit this decision when any of the following becomes a goal:
   tracking), so the "depth-limited" equality note above is historical.
 - A native call-depth guard (`R0012`, limit 256) now exists.
 - `List[Any]` remains rejected with `E0401`.
+
+## Update (T-135, 2026-11-28)
+
+Adds positional list mutation without changing the representation:
+
+- `insert(list, index, value)` inserts before `index`; `index == len` appends.
+  The native helper calls `vantyx_list_reserve`, shifts the tail with
+  `memmove`, and copies the caller-local value, so a reallocation cannot
+  invalidate the inserted value.
+- `remove_at(list, index)` copies the element to the caller's output slot
+  before compacting the tail with `memmove`.
+- Both check `0 <= index <= len` (insert) or `0 <= index < len` (remove_at)
+  and report `R0003` with the same "index N is out of bounds for a list of
+  length M" wording as indexing. A direct empty list literal passed to
+  `insert` takes its element type from the value, as `push` does.
+- The interpreter checks the list's element contract before inserting, so a
+  wrong-typed value through an `Any` alias raises `R0005`; `remove_at` cannot
+  add a wrong-typed element. Native `List[Any]` remains rejected with `E0401`.
+- Both operations preserve aliasing and element order, do not shrink capacity,
+  and leak removed elements like every other v0.1 native value.
+
+## Update (T-136, 2026-11-28)
+
+Adds half-open `slice` for lists and strings:
+
+- `vantyx_list_slice` validates `0 <= start <= end <= len` before allocating,
+  creates a list with the source's element size and descriptor, reserves
+  exactly `end - start` slots, and `memcpy`s the range. The result is a new
+  list; the source is unchanged and elements are shallow-copied.
+- `vantyx_text_slice` counts Unicode scalar values, maps both scalar bounds to
+  byte offsets, and allocates a new NUL-terminated string. `end == len` maps to
+  the terminator, so an empty range yields `""` without reading past the
+  string and multi-byte characters are never split.
+- Both raise `R0003` with "slice range A..B is out of bounds for a list/string
+  of length N" before allocating. `slice([], 0, 0)` keeps `List[Any]` and is
+  rejected with `E0401`, like other untyped empty-list uses.
+- The interpreter returns a new list that keeps the source's element contract;
+  native lists carry the same descriptor. `slice` cannot introduce or observe a
+  wrong-typed element, so it needs no runtime contract check.
+
+## Update (T-137, 2026-11-28)
+
+Adds bulk append:
+
+- `extend(list, values)` appends every element of `values` in order. The native
+  helper captures `source->len` before growth, checks `count > INT64_MAX -
+  list->len`, reserves through the checked path, and `memcpy`s the snapshotted
+  range. When both arguments are the same list, the reserve may reallocate the
+  shared buffer; the destination offset is computed afterwards and the ranges
+  are adjacent, so the copy is non-overlapping.
+- The interpreter snapshots the source values, validates each against the
+  destination's element contract, and only then appends, so a contract failure
+  leaves the destination unchanged.
+- `extend([], values)` adopts the element type of `values`, and
+  `extend(list, [])` lets the empty literal adopt the destination element type.
+  A bare `extend([], [])` stays `List[Any]` and is rejected with `E0401`.
+- Both engines require the same static element type. Native `Any` targets and
+  sources are rejected with `E0401`; the interpreter dispatches dynamically and
+  raises `R0005` for a non-list argument or a wrong-typed element.
+
+## Update (T-138, 2026-11-28)
+
+Extends `index_of` to lists:
+
+- `index_of(list, value)` returns the first structurally equal element index or
+  `-1`, using the same descriptor equality helper as `contains(list, value)`.
+  It is a read-only O(n) scan with no allocation.
+- Native lowering requires a statically typed list and an element assignable to
+  its element type; `List[Any]` and `Any` arguments are rejected with `E0401`.
+- The interpreter dispatches on the runtime value: a `Str` target keeps the
+  scalar-index string behavior, a `List` target scans structurally, and any
+  other target raises `R0005` naming `index_of`.
+- A direct empty list literal takes its element type from the value, matching
+  `contains`; `index_of([], 1)` builds natively as `List[Int]`.
+
+## Update (T-139, 2026-11-28)
+
+Adds in-place list swapping:
+
+- `swap(list, first, second)` checks both indexes in argument order against
+  `0 <= index < len(list)` and raises `R0003` with the offending index and the
+  list length. Equal indexes are a no-op.
+- Native lowering requires a statically typed list and two `Int` indexes;
+  `Any` and `List[Any]` arguments are rejected with `E0401`.
+- The native helper exchanges the two elements byte by byte, so it works for
+  any element size and allocates no temporary buffer.
+- The interpreter borrows the list mutably only after both indexes are
+  validated and uses `Vec::swap`, so a failed call leaves the list unchanged.
+- Swapping moves already validated elements within one list and does not
+  change the element contract or its strength.

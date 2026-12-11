@@ -568,7 +568,17 @@ impl InstalledModel {
                 metadata.len()
             )));
         }
-        let text = fs::read_to_string(&path).map_err(|error| io_error("read", &path, error))?;
+        let text = super::bounded_io::read_to_string_bounded(
+            &path,
+            usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX),
+        )
+        .map_err(|error| io_error("read", &path, error))?
+        .ok_or_else(|| {
+            installed_error(format!(
+                "`{}` exceeds the {MAX_MANIFEST_BYTES} byte limit",
+                path.display()
+            ))
+        })?;
         let value = json::parse(&text).map_err(|error| {
             AiError::new(
                 AI_E_JSON,
@@ -877,7 +887,20 @@ fn load_manifest(path: &Path) -> Result<(ModelManifest, String), AiError> {
             ),
         ));
     }
-    let text = fs::read_to_string(path).map_err(|error| io_error("read", path, error))?;
+    let text = super::bounded_io::read_to_string_bounded(
+        path,
+        usize::try_from(MAX_MANIFEST_BYTES).unwrap_or(usize::MAX),
+    )
+    .map_err(|error| io_error("read", path, error))?
+    .ok_or_else(|| {
+        AiError::new(
+            AI_E_CONFIG,
+            format!(
+                "manifest `{}` exceeds the {MAX_MANIFEST_BYTES} byte limit",
+                path.display()
+            ),
+        )
+    })?;
     let value = json::parse(&text).map_err(|error| {
         AiError::new(
             AI_E_JSON,
