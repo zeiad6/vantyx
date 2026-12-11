@@ -40,6 +40,24 @@ RESULTS = ROOT / "benchmarks" / "results"
 RESULT_PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
+def trusted_binary(path: Path) -> Path:
+    """Restrict benchmark execution to in-tree Vantyx build outputs."""
+    resolved = path.resolve()
+    allowed_parents = {
+        (ROOT / "target" / "release").resolve(),
+        (ROOT / "target" / "debug").resolve(),
+    }
+    if resolved.parent not in allowed_parents or resolved.name not in {
+        "vantyx",
+        "vantyx.exe",
+    }:
+        raise SystemExit(
+            "error: --binary must be an in-tree target/release or target/debug "
+            "executable named vantyx or vantyx.exe"
+        )
+    return resolved
+
+
 def result_path(prefix: str, suffix: str) -> Path:
     """Returns a result path confined to benchmarks/results.
 
@@ -144,7 +162,7 @@ def main() -> int:
     if args.lines < 100:
         raise SystemExit("error: --lines must be at least 100")
 
-    binary = Path(args.binary)
+    binary = trusted_binary(Path(args.binary))
     if not binary.is_file():
         raise SystemExit(f"error: vantyx binary not found at {binary}")
 

@@ -1917,3 +1917,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: Linux tooling suite and Clippy pass. GitHub Actions Windows build/library/tooling/LSP results are required before the task is marked verified on Windows.
 - Verification: Full integrated suite pending final run; Windows CI and SonarCloud pending after push.
 - Scope limits: Windows remains interpreter/tooling-only. No Windows native binary, complete Windows support, POSIX compatibility layer, or new backend is claimed.
+
+### T-189 — Restrict benchmark executables to trusted in-tree Vantyx build outputs
+- Priority: P1 (benchmark process trust boundary)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; SonarCloud re-evaluation pending
+- Description: Sonar continued to flag `--binary` as a command-injection risk even though all process calls used argument vectors with `shell=False`. An arbitrary external executable is unnecessary for the supported benchmark workflow.
+- Acceptance: `--binary` accepts only an in-tree `target/release` or `target/debug` executable named `vantyx` or `vantyx.exe`; external paths and other names are rejected before any process starts. Argument vectors and output confinement remain unchanged.
+- Dependencies: T-187.
+- Implementation: `benchmarks/tooling.py` adds `trusted_binary` with canonical path/name checks, and `benchmarks/test_tooling.py` adds path-policy tests without requiring an existing binary.
+- Tests: Default release/debug paths are accepted; `/tmp/vantyx` and `target/release/not-vantyx` are rejected. Existing four no-shell/output tests and the three-run tooling benchmark still pass.
+- Verification: Full Rust and Python suites pass; SonarCloud result pending after push.
+- Scope limits: Custom out-of-tree compilers are no longer accepted by this benchmark. Users can still place any explicitly trusted Vantyx build in `target/release` or `target/debug`. This is not a claim that an in-tree binary is inherently safe.
