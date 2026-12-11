@@ -1,7 +1,9 @@
 # ADR-0059: Structural tuple types, destructuring, and tuple patterns
 
-- Status: Accepted; implemented for the interpreter. The native backend rejects
-  every tuple construct with `E0401`, so no native code generation changed.
+- Status: Accepted; interpreter and native backend Stage 1 through Stage 5
+  implemented. Native supports tuple types, literals, field access, local and
+  top-level `let`/`var` destructuring, parameter destructuring, `for` binding
+  destructuring, tuple patterns, display, equality, and nesting.
 - Date: 2026-11-28
 - Related: ADR-0003 (gradual typing), ADR-0019 (nested patterns), ADR-0037
   (lints), ADR-0057 (container element contracts)
@@ -59,9 +61,13 @@ zero-element tuple value exists. This keeps the existing `Unit` semantics for
   non-negative integer literal. To make chained access lex without spaces, the
   lexer treats digits immediately after `.` as an integer token; ordinary float
   literals such as `1.5` are unchanged.
-- `let`/`var` destructuring: `let (a, (b, c)) = init`, `var (x, _) = init`.
-  The pattern grammar is a separate `LetPattern` so existing `let name = ...`
-  checking, linting, and REPL completion paths stay intact.
+- `let`/`var` destructuring: `let (a, (b, c)) = init`, `var (x, _) = init`,
+  at local or file scope. The pattern grammar is a separate `LetPattern` so
+  existing `let name = ...` checking, linting, and REPL completion paths stay
+  intact.
+- `for` binding destructuring: `for (key, value) in pairs:` and nested forms
+  use the same `LetPattern` grammar in place of the single loop variable.
+  A plain name keeps the existing form and behavior.
 - Match patterns: `(pattern, ...)` may nest literals, ranges, variants, tuple
   patterns, bindings, and `_`. A one-element tuple pattern needs the trailing
   comma.
@@ -93,18 +99,68 @@ zero-element tuple value exists. This keeps the existing `Unit` semantics for
 
 ### Lints and tooling
 
-Destructured names are declared like ordinary bindings, so `L0001` (unused
-binding) and `L0002` (`var` never reassigned) apply. Tuple expressions and
-patterns are traversed for the existing lints. REPL completion collects
-destructured names.
+Destructured `let`/`var` names are declared like ordinary bindings, so `L0001`
+(unused binding) and `L0002` (`var` never reassigned) apply. `for` binding
+names are not reported, matching the existing loop-variable policy. Tuple
+expressions and patterns are traversed for the existing lints. REPL completion
+collects destructured names.
 
 ### Native backend
 
-`src/ir.rs` lowers `Type::Tuple`, `ExprKind::Tuple`, `Pattern::Tuple`, and
-`StmtKind::LetPattern` to `E0401` with a concrete message naming the tuple
-construct and pointing at `vantyx run`. No C code is generated for them. The
-native differential suite asserts the rejection, so a future backend
-implementation must replace that test with behavioral parity tests.
+Stage 1 (T-143) implements tuple types, literals, field access, local
+`let`/`var` destructuring, display, structural equality, `type`, and nesting in
+structs, enums, lists, and maps. Each tuple type is a heap-allocated C struct
+with positional fields named from its descriptor index; construction evaluates
+elements left to right, and tuple values are intentionally leaked like other
+native aggregates. Tuples use a distinct `VANTYX_T_TUPLE` descriptor kind so
+equality is elementwise even for the same pointer: a tuple containing NaN is not
+equal to itself, matching the interpreter. Tuple display does not track tuple
+identity, matching the interpreter's display cycle rule.
+
+Stage 2 (T-144) lowers tuple patterns in `match` as `IrPattern::Tuple`, with
+positional field tests and binding paths that mix enum payload steps and tuple
+indexes. Literal, nested, range, enum, guard, and top-level or-pattern
+combinations match the interpreter. An irrefutable tuple pattern with a guard
+declares its bindings inside the guard condition, so the guard can read them
+without changing arm scope.
+
+Stage 3 (T-145) lowers top-level destructuring by registering every bound name
+as a global in pattern order, evaluating the initializer once into a local
+temporary in the top-level entry, and emitting ordered `GlobalInit` statements
+from the temporary's fields. A `Unit` binding is still `E0401` like any other
+`Unit` global, while a `Unit` wildcard position is allowed because it binds
+nothing. This preserves declaration order and `R0009` for reads of globals that
+are not initialized yet. Local destructuring lowers to one temporary plus
+per-element reads, so evaluation order and wildcard behavior match the
+interpreter. The native differential suite exercises construction, field
+access, local and top-level destructuring, tuple patterns, guards, display,
+equality, runtime errors, evaluation order, and nesting; the rejection tests
+cover the remaining boundaries.
+
+Stage 4 (T-146) adds tuple patterns to `for` bindings in both engines. The
+checker resolves the iterable element type and checks the pattern against it;
+the interpreter collects the pattern bindings for each iterated value and
+reports a non-tuple or wrong-arity element as `R0005`. The native backend keeps
+the existing `ForRange`/`ForList`/`ForStr`/`ForMap` statements and lowers a
+non-name pattern to a hidden loop temporary followed by the existing local
+destructuring statements at the start of the body. A plain name takes the
+original single-variable path, so existing native output is unchanged. Loop
+bindings remain immutable, and `for _ in ...` binds nothing.
+
+Stage 5 (T-147) accepts the same `LetPattern` grammar in function parameters.
+A parameter is still one positional argument of its annotated type; the
+pattern only changes the names bound inside the callee. The checker walks every
+pattern name for builtin-shadow and duplicate checks, then declares each name
+with its element type. An annotated non-tuple parameter or an arity mismatch is
+`E0301`; an unannotated parameter has type `Any` and is shape-checked at
+runtime with `R0005` before any name is bound. Bound names are immutable and
+are reported individually by `L0004` when unread. Function calls remain
+positional, so a destructured parameter has no named-argument form. The
+interpreter validates the argument once and reuses `collect_let_bindings`. The
+native backend keeps the single C parameter under a hidden local name and
+prepends the existing ordered field reads at function entry; a plain-name
+parameter keeps its original C name, so the ABI and existing output are
+unchanged. `main` still takes no parameters.
 
 ## Alternatives considered
 
@@ -133,16 +189,21 @@ implementation must replace that test with behavioral parity tests.
   equality, conformance, and lint traversal. Every exhaustive match over `Type`
   must handle `Tuple`; the compiler enforces this, which is why the change is
   larger than the syntax suggests.
-- Tuple programs are interpreter-only until the native backend grows a layout.
-  This is visible in the diagnostics, documented in the specification, and
-  covered by tests rather than silently compiled.
+- Tuple programs now build natively for the Stage 1 through Stage 5 subsets,
+  including tuple patterns, top-level destructuring, parameter destructuring,
+  and `for` binding destructuring. A named `Unit` file-scope binding remains a
+  visible `E0401` boundary shared with ordinary globals, documented in the
+  specification and covered by tests rather than silently compiled.
 - The lexer change (digits after `.` lex as an integer) is observable only in
   expressions that previously failed to lex or parsed as floats. `1.5` and
   `1.0` still lex as floats because the dot is followed by a digit at the start
   of a numeric literal; the new rule applies to a dot that follows a completed
   expression.
-- No reclamation change: tuple values are interpreter `Value`s, and native
-  allocation behavior is untouched.
+- No reclamation change: interpreter tuple values use `Value::Tuple`, and native
+  tuple values are heap-allocated aggregates that are intentionally leaked like
+  other native aggregates. A destructured parameter reuses the argument's
+  existing tuple value and only reads its fields; no new allocation, copy, or
+  ownership transfer is introduced. No new reclamation path is introduced.
 
 ## Reversibility
 
@@ -152,8 +213,7 @@ and checker paths are additive. Keeping the syntax while changing representation
 
 ## Reconsideration criteria
 
-Revisit if tuple mutation, named tuple fields, or tuple destructuring in
-parameters and `for` bindings becomes a common request; if the native backend
-gains a tuple layout; or if generics make variadic tuples tractable. Any native
-implementation must keep the interpreter as the oracle and replace the `E0401`
-tests with differential behavior tests.
+Revisit if tuple mutation, named tuple fields, or tuple reclamation becomes a
+common request; if native `Unit` global bindings become representable; or if
+generics make variadic tuples tractable. Any further native implementation must
+keep the interpreter as the oracle and extend the differential behavior tests.

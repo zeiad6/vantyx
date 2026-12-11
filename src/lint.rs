@@ -80,7 +80,7 @@ impl Linter {
                     } => self.declare(name, *name_span, *mutable, true, false),
                     StmtKind::LetPattern {
                         mutable, pattern, ..
-                    } => self.declare_let_pattern(pattern, *mutable),
+                    } => self.declare_let_pattern(pattern, *mutable, true),
                     _ => {}
                 }
             }
@@ -203,8 +203,12 @@ impl Linter {
         for parameter in &function.params {
             // Parameters are reported as `L0004` when unused, distinct from
             // unused locals so callers can tell an interface gap from a dead
-            // binding. A leading underscore still marks intent.
-            self.declare(&parameter.name, parameter.name_span, false, true, true);
+            // binding. A leading underscore still marks intent. Destructured
+            // parameter names are reported individually so an unused tuple
+            // element can be replaced by `_`.
+            for (name, span) in parameter.pattern.names() {
+                self.declare(name, span, false, true, true);
+            }
         }
         self.block(&function.body);
         self.pop_scope();
@@ -249,7 +253,7 @@ impl Linter {
                 ..
             } => {
                 self.expr(init);
-                self.declare_let_pattern(pattern, *mutable);
+                self.declare_let_pattern(pattern, *mutable, true);
             }
             StmtKind::Assign { target, op, value } => {
                 self.assign_target(target, op.is_some());
@@ -277,15 +281,14 @@ impl Linter {
                 self.block(body);
             }
             StmtKind::For {
-                name,
-                name_span,
+                pattern,
                 iter,
                 body,
             } => {
                 self.expr(iter);
                 self.push_scope();
-                // Loop variables are intentionally not reported in this pass.
-                self.declare(name, *name_span, false, false, false);
+                // Loop bindings are intentionally not reported in this pass.
+                self.declare_let_pattern(pattern, false, false);
                 self.block(body);
                 self.pop_scope();
             }
@@ -403,17 +406,19 @@ impl Linter {
         }
     }
 
-    /// Declares every name bound by an irrefutable `let` pattern. Wildcards
-    /// are skipped, and tuple elements share the binding's mutability.
-    fn declare_let_pattern(&mut self, pattern: &LetPattern, mutable: bool) {
+    /// Declares every name bound by an irrefutable binding pattern. Wildcards
+    /// are skipped, tuple elements share the binding's mutability, and
+    /// `tracked` controls whether unused bindings are reported. Loop bindings
+    /// are intentionally untracked, matching the previous single-name path.
+    fn declare_let_pattern(&mut self, pattern: &LetPattern, mutable: bool, tracked: bool) {
         match pattern {
             LetPattern::Name { name, name_span } => {
-                self.declare(name, *name_span, mutable, true, false);
+                self.declare(name, *name_span, mutable, tracked, false);
             }
             LetPattern::Wildcard { .. } => {}
             LetPattern::Tuple { elements, .. } => {
                 for element in elements {
-                    self.declare_let_pattern(element, mutable);
+                    self.declare_let_pattern(element, mutable, tracked);
                 }
             }
         }

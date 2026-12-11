@@ -84,6 +84,17 @@ fn constant(value: Int) -> Int: # L0004
     return 1
 ```
 
+A tuple-pattern parameter is reported per bound name, so an unused element can
+be replaced by `_` without changing the call site:
+
+```vtx
+fn first((value, _ignored): (Int, Int)) -> Int: # no warning for `_ignored`
+    return value
+
+fn second((value, other): (Int, Int)) -> Int: # L0004 on `other`
+    return value
+```
+
 A parameter named with a leading underscore (`_value`) is treated as
 intentionally unused. Reading the parameter anywhere in the function, including
 a guard, a nested block, or a match arm block, suppresses the warning. Because

@@ -117,3 +117,20 @@ where `T` is `Int`, `Float`, `Str`, or `Bool`.
   stdout and exit codes on the shared scalar contract.
 - The language specification and README list the builtin and its ordering
   rules.
+
+## Update (T-141, 2026-11-28)
+
+Adds an in-place variant:
+
+- `sort(list)` uses the same homogeneous scalar element types, stable merge
+  sort, `-0.0`/`0.0` tie rule, and `NaN` ordering as `sorted`, but mutates the
+  list and returns `Unit`.
+- The interpreter validates every element before sorting, so a failed call
+  leaves the list unchanged; mutations are visible through every alias.
+- Native lowering requires a statically typed list of `Int`, `Float`, `Str`, or
+  `Bool`; `Any` and `List[Any]` arguments are rejected with `E0401`.
+- The native helper allocates a temporary merge buffer of `len * elem_size`,
+  sorts the list's own buffer, and frees the temporary before returning. The
+  list buffer keeps its allocation, matching the v0.1 intentional-leak
+  behavior.
+- `sorted` remains the allocating, input-preserving variant.

@@ -117,3 +117,21 @@ runtime API.
   `map_of_lists_and_struct_fields_match`, `cyclic_structural_equality_matches`,
   plus `E0401` rejection tests for untyped/`Any` maps.
 - Allocation growth checks `INT64_MAX` and `SIZE_MAX` before `realloc`.
+
+## Update (T-140, 2026-11-28)
+
+Adds checked map lookup with a fallback:
+
+- `get_or(map, key, default)` returns the stored value for the first
+  structurally equal key, or `default` when the key is absent. It is a
+  read-only O(n) lookup that does not insert the missing key.
+- All three arguments are evaluated once, left to right; the default is
+  evaluated even when the key is present, matching ordinary call evaluation.
+- Native lowering requires a statically typed `Map[K, V]`, a key assignable to
+  `K`, and a default assignable to `V`; `Any` and `Map[Any, Any]` are rejected
+  with `E0401`.
+- The native helper `vantyx_map_get_or` reuses `vantyx_map_find` and copies the
+  stored value or the caller's default into a local result, so it allocates no
+  memory.
+- A direct empty map literal adopts the key type from the key argument and the
+  value type from the default argument.

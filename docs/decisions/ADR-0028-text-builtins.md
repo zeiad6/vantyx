@@ -108,3 +108,168 @@ Negative:
 - The native text tests pass under `-fsanitize=address,undefined` with leak
   detection disabled for intentional v0.1 leaks.
 - Full gate and test counts are recorded in `TASKS.md` and `PROJECT_STATUS.md`.
+
+## Amendment (T-129, 2026-11-28)
+
+Adds two builtins to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `trim_start` | `(Str) -> Str` | Remove leading Unicode `White_Space` only |
+| `trim_end` | `(Str) -> Str` | Remove trailing Unicode `White_Space` only |
+
+- They remove exactly the same Unicode `White_Space` set as `trim`, from only
+  the leading or trailing end. Neither removes zero-width or format
+  characters. `trim(text)` produces the same result as
+  `trim_end(trim_start(text))`; both new builtins produce text identical to
+  the input when there is nothing to remove.
+- They are implemented in the checker builtin table, typed IR lowering
+  (`Str` required, otherwise `E0401`), the interpreter, and native C helpers
+  that share the existing explicit whitespace table. There is no new syntax,
+  dependency, error code, or size limit.
+- The native helpers avoid allocating when no characters are removed; otherwise
+  they allocate one result proportional to the retained text, like `trim`.
+- Verification extends the text round trip in `tests/e2e.rs` and
+  `tests/native.rs` with leading/trailing Unicode whitespace, mixed ASCII and
+  Unicode whitespace, zero-width characters, all-whitespace, and empty strings,
+  plus static and dynamic non-`Str` argument diagnostics for both names.
+
+## Amendment (T-132, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `repeat` | `(Str, Int) -> Str` | Concatenate `count` copies of the text |
+
+- `count <= 0` and an empty text produce `""`. A count of `1` produces text
+  identical to the input.
+- The result is checked before allocation: when the byte length of the result
+  cannot be represented in a native `size_t` or a Rust `usize`, the call raises
+  `R0016` with the message `` `repeat` result is too large `` instead of
+  overflowing or hitting the generic allocation-overflow diagnostic. Results
+  are otherwise bounded by available memory, like `split`, `join`, and
+  `replace`.
+- The checker requires `Str` and `Int` arguments and reports `E0301` with the
+  argument role; wrong arity is `E0302`; a dynamically typed `Any` value of the
+  wrong type raises `R0005` at runtime. The native backend requires statically
+  known `Str` and `Int` arguments and rejects `Any` with `E0401`.
+- Arguments are evaluated once, left to right; the native lowering binds the
+  text and count into typed temporaries before calling the helper.
+- The native helper returns the input pointer for a count of `1` and a shared
+  empty string for a non-positive count or empty input, and otherwise allocates
+  one result of `length * count` bytes.
+- Verification adds interpreter boundary, overflow, static type/arity, and
+  dynamic `Any` tests; native differential boundary and overflow tests; a
+  native `E0401` rejection test; and `repeat` coverage in the left-to-right
+  argument-evaluation differential test.
+
+## Amendment (T-133, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `lines` | `(Str) -> List[Str]` | Split text into lines using Rust `str::lines` rules |
+
+- Lines end at `\n` or `\r\n`: one `\r` immediately before a `\n` is removed.
+  A lone `\r` is not a terminator and stays in the line.
+- A trailing newline does not add a final empty element. An empty input yields
+  `[]`; `"\n"` yields `[""]`; `"a\n\n"` yields `["a", ""]`; and `"a\r\nb"`
+  yields `["a", "b"]`. `lines(text)` is not the same as `split(text, "\n")`,
+  which preserves every empty field.
+- The checker requires one `Str` argument and returns `List[Str]`; a static
+  non-`Str` argument is `E0301`, wrong arity is `E0302`, a dynamically typed
+  `Any` value of the wrong type raises `R0005`, and the native backend rejects
+  a non-`Str` or `Any` argument with `E0401`.
+- The interpreter uses `str::lines`; the native helper scans with `memchr`,
+  strips the optional `\r`, copies each line, and builds a `List[Str]` with the
+  standard list runtime. Both engines preserve arbitrary UTF-8 content.
+- The result allocates one list plus one copied string per line, proportional
+  to the input size. There is no streaming API or output cap; native allocation
+  failure terminates with exit 2.
+- Verification adds interpreter boundary, static type, and dynamic `Any`
+  tests; native differential boundary and `E0401` tests; and `lines` coverage
+  in the differential fuzz text generator.
+
+## Amendment (T-134, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `index_of` | `(Str, Str) -> Int` | Zero-based Unicode scalar index of the first occurrence, or `-1` |
+
+- An empty needle matches at index `0`. A needle longer than the text, or one
+  that does not occur, returns `-1`.
+- The result is a Unicode scalar index, consistent with `len(Str)` and `s[i]`,
+  not a byte offset. The search is byte-exact and performs no normalization.
+- The checker requires two `Str` arguments and returns `Int`; static non-`Str`
+  arguments are `E0301` with the text/needle role, wrong arity is `E0302`, a
+  dynamically typed `Any` value of the wrong type raises `R0005`, and the
+  native backend rejects non-`Str` or `Any` arguments with `E0401`.
+- The interpreter uses `str::find` and counts the Unicode scalars before the
+  byte match. The native helper uses `strstr` and the shared UTF-8 scalar
+  length table; a valid UTF-8 needle can only match at a scalar boundary.
+- The builtin allocates no result string and adds no error code. Arguments are
+  evaluated once, left to right.
+- Verification adds interpreter boundary, static type, and dynamic `Any`
+  tests; native differential boundary and `E0401` tests; and `index_of`
+  coverage in the differential fuzz text generator and string program.
+
+## Amendment (T-142, 2026-11-28)
+
+Adds one builtin to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `split_whitespace` | `(Str) -> List[Str]` | Split on runs of Unicode `White_Space` |
+
+- It uses exactly the same explicit Unicode `White_Space` table as `trim`,
+  `trim_start`, and `trim_end`: U+0009–U+000D, U+0020, U+0085, U+00A0,
+  U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, and U+3000.
+  Zero-width and format characters such as U+200B stay inside their field.
+- Leading, trailing, and repeated whitespace produce no empty fields, so an
+  empty or all-whitespace input yields `[]` and `split_whitespace(" a  b ")`
+  yields `["a", "b"]`. This differs from `split(text, " ")`, which preserves
+  empty fields.
+- The checker requires one `Str` argument and returns `List[Str]`; a static
+  non-`Str` argument is `E0301`, wrong arity is `E0302`, a dynamically typed
+  `Any` value of the wrong type raises `R0005`, and the native backend rejects
+  `Any` or non-`Str` arguments with `E0401`.
+- The interpreter uses `str::split_whitespace`. The native helper scans with
+  the shared UTF-8 decoder and whitespace table and allocates one string per
+  field, proportional to the input size; it adds no error code or size limit.
+- Verification adds interpreter boundary, static type, and dynamic `Any`
+  tests; native differential boundary, evaluation-order, and `E0401` tests;
+  and `split_whitespace` coverage in the differential fuzz string program.
+
+## Amendment (T-148, 2026-11-28)
+
+Adds Unicode scalar conversion to the same family:
+
+| Builtin | Signature | Behavior |
+| --- | --- | --- |
+| `ord` | `(Str) -> Int` | Numeric value of a one-scalar string |
+| `chr` | `(Int) -> Str` | One-scalar string for a non-NUL Unicode scalar value |
+
+- `ord` requires exactly one Unicode scalar value. Empty text and text with two
+  or more scalar values raise `R0016` with the scalar count. It counts scalar
+  values, not bytes or grapheme clusters.
+- `chr` accepts `1..=0x10FFFF` excluding the surrogate range
+  `0xD800..=0xDFFF`. NUL, negative values, surrogates, and values above
+  `0x10FFFF` raise `R0016`. NUL is rejected because native strings are
+  NUL-terminated and the language has no embedded-NUL representation.
+- `chr(ord(text)) == text` and `ord(chr(code)) == code` for every accepted
+  value. There is no `char` type; a one-scalar value is still a `Str`.
+- The checker types the two calls as `Str -> Int` and `Int -> Str`; a static
+  type mismatch is `E0301`, wrong arity is `E0302`, and a dynamic `Any` value
+  of the wrong type raises `R0005`. The native backend rejects `Any` or
+  non-`Str`/non-`Int` arguments with `E0401`.
+- The interpreter uses Rust `char` guarantees for both directions. Native
+  helpers count decoded scalar values and encode through the shared UTF-8
+  encoder; `ord` allocates nothing and `chr` allocates one string.
+- Verification adds interpreter round-trip, domain-error, static-type, and
+  dynamic-`Any` tests; native differential round-trip and domain-error tests;
+  an `Any`/`E0401` boundary test; and `ord`/`chr` coverage in the differential
+  fuzz string program.

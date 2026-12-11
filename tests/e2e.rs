@@ -2570,6 +2570,16 @@ fn text_builtins_round_trip() {
          \x20   print(trim(\" \\t\\n\u{a0}héllo\u{3000} \"))\n\
          \x20   print(len(trim(\"\u{200b}x\u{200b}\")))\n\
          \x20   print(len(trim(\"\u{1c}z\u{1f}\")))\n\
+         \x20   print(trim_start(\" \\t\u{a0}héllo\u{3000} \"))\n\
+         \x20   print(len(trim_end(\" \\t\u{a0}héllo\u{3000} \")))\n\
+         \x20   print(trim_start(\"  abc  \"))\n\
+         \x20   print(trim_end(\"  abc  \"))\n\
+         \x20   print(len(trim_start(\"\u{200b}x \")))\n\
+         \x20   print(len(trim_end(\" \u{200b}x\")))\n\
+         \x20   print(len(trim_start(\" \\t\u{a0}\")))\n\
+         \x20   print(len(trim_end(\" \\t\u{a0}\")))\n\
+         \x20   print(len(trim_start(\"\")))\n\
+         \x20   print(len(trim_end(\"\")))\n\
          \x20   print(starts_with(\"hello\", \"he\"))\n\
          \x20   print(starts_with(\"hello\", \"lo\"))\n\
          \x20   print(ends_with(\"hello\", \"lo\"))\n\
@@ -2592,6 +2602,16 @@ fn text_builtins_round_trip() {
          héllo\n\
          3\n\
          3\n\
+         héllo\u{3000} \n\
+         8\n\
+         abc  \n\
+         \x20\x20abc\n\
+         3\n\
+         3\n\
+         0\n\
+         0\n\
+         0\n\
+         0\n\
          true\n\
          false\n\
          true\n\
@@ -2603,6 +2623,1382 @@ fn text_builtins_round_trip() {
          [\"\"]\n\
          true\n\
          true\n"
+    );
+}
+
+#[test]
+fn trim_start_and_trim_end_boundaries() {
+    let run = run_file(
+        "trim-boundaries",
+        "fn main():\n\
+         \x20   print(len(trim_start(\" \\t\u{a0}\")))\n\
+         \x20   print(len(trim_end(\" \\t\u{a0}\")))\n\
+         \x20   print(len(trim_start(\"\")))\n\
+         \x20   print(len(trim_end(\"\")))\n\
+         \x20   print(len(trim_start(\"\u{200b} x \")))\n\
+         \x20   print(len(trim_end(\" x \u{200b}\")))\n\
+         \x20   print(len(trim_start(\" \u{200b}x\")))\n\
+         \x20   print(len(trim_end(\"x\u{200b} \")))\n\
+         \x20   print(trim_start(\"  abc  \"))\n\
+         \x20   print(trim_end(\"  abc  \"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "0\n0\n0\n0\n4\n4\n2\n2\nabc  \n\x20\x20abc\n");
+}
+
+#[test]
+fn text_repeat_boundaries() {
+    let run = run_file(
+        "text-repeat",
+        "fn main():\n\
+         \x20   print(repeat(\"ab\", 3))\n\
+         \x20   print(repeat(\"é\", 2))\n\
+         \x20   print(len(repeat(\"é\", 2)))\n\
+         \x20   print(len(repeat(\"ab\", 0)))\n\
+         \x20   print(len(repeat(\"ab\", -5)))\n\
+         \x20   print(len(repeat(\"\", 100)))\n\
+         \x20   print(repeat(\"a\", 1))\n\
+         \x20   print(len(repeat(\"a\", 1)))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "ababab\néé\n2\n0\n0\n0\na\n1\n");
+}
+
+#[test]
+fn text_repeat_rejects_unrepresentable_result() {
+    let run = run_file(
+        "text-repeat-overflow",
+        "fn main():\n    print(repeat(\"abc\", 9223372036854775807))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("error[R0016]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`repeat` result is too large"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_repeat_dynamic_arguments_fail_at_runtime() {
+    let run = run_file(
+        "text-repeat-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(repeat(echo(\"ab\"), 2))\n\
+         \x20   print(repeat(echo(\"ab\"), echo(\"2\")))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "abab\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the count for `repeat`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_repeat_rejects_static_type_and_arity_errors() {
+    let run = check_file(
+        "text-repeat-types",
+        "fn main():\n\
+         \x20   print(repeat(1, 2))\n\
+         \x20   print(repeat(\"a\", \"b\"))\n\
+         \x20   print(repeat(\"a\"))\n\
+         \x20   print(repeat(\"a\", 1, 2))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `repeat`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the count for `repeat`"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+}
+
+#[test]
+fn text_ord_chr_round_trip() {
+    let run = run_file(
+        "text-ord-chr",
+        "fn mark(text: Str) -> Str:\n\
+         \x20   print(\"mark\")\n\
+         \x20   return text\n\
+         \n\
+         fn main():\n\
+         \x20   print(ord(\"A\"))\n\
+         \x20   print(ord(\"é\"))\n\
+         \x20   print(ord(\"€\"))\n\
+         \x20   print(ord(\"😀\"))\n\
+         \x20   print(chr(65))\n\
+         \x20   print(chr(233))\n\
+         \x20   print(chr(8364))\n\
+         \x20   print(chr(128512))\n\
+         \x20   print(chr(ord(\"é\")))\n\
+         \x20   print(len(chr(128512)))\n\
+         \x20   print(ord(mark(\"z\")))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "65\n233\n8364\n128512\nA\né\n€\n😀\né\n1\nmark\n122\n"
+    );
+}
+
+#[test]
+fn text_ord_chr_domain_errors_are_runtime_errors() {
+    for (name, source, message) in [
+        (
+            "text-ord-empty",
+            "fn main():\n    print(ord(\"\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 0",
+        ),
+        (
+            "text-ord-multiple",
+            "fn main():\n    print(ord(\"ab\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 2",
+        ),
+        (
+            "text-ord-multibyte-multiple",
+            "fn main():\n    print(ord(\"éé\"))\n",
+            "`ord` requires exactly one Unicode scalar value, found 2",
+        ),
+        (
+            "text-chr-negative",
+            "fn main():\n    print(chr(-1))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found -1",
+        ),
+        (
+            "text-chr-nul",
+            "fn main():\n    print(chr(0))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 0",
+        ),
+        (
+            "text-chr-too-large",
+            "fn main():\n    print(chr(1114112))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 1114112",
+        ),
+        (
+            "text-chr-surrogate",
+            "fn main():\n    print(chr(55296))\n",
+            "`chr` requires a non-NUL Unicode scalar value, found 55296",
+        ),
+    ] {
+        let run = run_file(name, source);
+        assert_eq!(run.code, 2, "{name}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{name}: {}", run.stdout);
+        assert!(
+            run.stderr.contains("error[R0016]"),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn text_ord_chr_reject_static_type_and_arity_errors() {
+    let run = check_file(
+        "text-ord-chr-types",
+        "fn main():\n\
+         \x20   print(ord(1))\n\
+         \x20   print(chr(\"a\"))\n\
+         \x20   print(ord())\n\
+         \x20   print(chr(1, 2))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("for `ord`"), "{}", run.stderr);
+    assert!(run.stderr.contains("for `chr`"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+}
+
+#[test]
+fn text_ord_chr_dynamic_arguments_use_runtime_type_checks() {
+    let run = run_file(
+        "text-ord-chr-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(ord(echo(\"x\")))\n\
+         \x20   print(chr(echo(65)))\n\
+         \x20   print(ord(echo(65)))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "120\nA\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(run.stderr.contains("in `ord`"), "{}", run.stderr);
+}
+
+#[test]
+fn text_lines_boundaries() {
+    let run = run_file(
+        "text-lines",
+        "fn main():\n\
+         \x20   print(lines(\"\"))\n\
+         \x20   print(lines(\"\\n\"))\n\
+         \x20   print(lines(\"a\\n\"))\n\
+         \x20   print(lines(\"a\\n\\n\"))\n\
+         \x20   print(lines(\"a\\r\\nb\"))\n\
+         \x20   print(lines(\"a\\r\"))\n\
+         \x20   print(lines(\"\\r\\n\"))\n\
+         \x20   print(lines(\"\\r\"))\n\
+         \x20   print(lines(\"a\\n\\r\\nb\"))\n\
+         \x20   print(lines(\"a\\r\\nb\\r\\n\"))\n\
+         \x20   print(lines(\"a\\n\\r\"))\n\
+         \x20   print(lines(\"héllo\\n世界\"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[]\n\
+         [\"\"]\n\
+         [\"a\"]\n\
+         [\"a\", \"\"]\n\
+         [\"a\", \"b\"]\n\
+         [\"a\\r\"]\n\
+         [\"\"]\n\
+         [\"\\r\"]\n\
+         [\"a\", \"\", \"b\"]\n\
+         [\"a\", \"b\"]\n\
+         [\"a\", \"\\r\"]\n\
+         [\"héllo\", \"世界\"]\n"
+    );
+}
+
+#[test]
+fn text_lines_rejects_non_str_arguments() {
+    let run = check_file("text-lines-types", "fn main():\n    print(lines(1))\n");
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `lines`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_lines_dynamic_arguments_fail_at_runtime() {
+    let run = run_file(
+        "text-lines-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(lines(echo(\"a\\nb\")))\n\
+         \x20   print(lines(echo(1)))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "[\"a\", \"b\"]\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `lines`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_index_of_boundaries() {
+    let run = run_file(
+        "text-index-of",
+        "fn main():\n\
+         \x20   print(index_of(\"banana\", \"na\"))\n\
+         \x20   print(index_of(\"banana\", \"x\"))\n\
+         \x20   print(index_of(\"\", \"\"))\n\
+         \x20   print(index_of(\"abc\", \"\"))\n\
+         \x20   print(index_of(\"\", \"a\"))\n\
+         \x20   print(index_of(\"héllo\", \"llo\"))\n\
+         \x20   print(index_of(\"héllo\", \"é\"))\n\
+         \x20   print(index_of(\"世界x\", \"x\"))\n\
+         \x20   print(index_of(\"aaa\", \"aa\"))\n\
+         \x20   print(index_of(\"abc\", \"abcd\"))\n\
+         \x20   print(index_of(\"abc\", \"c\"))\n\
+         \x20   print(index_of(\"a\\nb\", \"b\"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "2\n-1\n0\n0\n-1\n2\n1\n2\n0\n-1\n2\n2\n");
+}
+
+#[test]
+fn text_index_of_rejects_non_str_arguments() {
+    let run = check_file(
+        "text-index-of-types",
+        "fn main():\n\
+         \x20   print(index_of(1, \"a\"))\n\
+         \x20   print(index_of(\"a\", 1))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the target for `index_of`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn text_index_of_dynamic_arguments_fail_at_runtime() {
+    let run = run_file(
+        "text-index-of-dynamic",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(index_of(echo(\"banana\"), echo(\"na\")))\n\
+         \x20   print(index_of(echo(\"a\"), echo(1)))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "2\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_boundaries() {
+    let run = run_file(
+        "list-insert-remove-at",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   insert(xs, 0, 1)\n\
+         \x20   print(xs)\n\
+         \x20   insert(xs, 0, 0)\n\
+         \x20   print(xs)\n\
+         \x20   insert(xs, 2, 2)\n\
+         \x20   print(xs)\n\
+         \x20   insert(xs, 3, 3)\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 0))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 2))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(xs, 1))\n\
+         \x20   print(xs)\n\
+         \x20   let ys: List[Str] = [\"b\", \"d\"]\n\
+         \x20   insert(ys, 1, \"c\")\n\
+         \x20   insert(ys, 0, \"a\")\n\
+         \x20   insert(ys, 4, \"e\")\n\
+         \x20   print(ys)\n\
+         \x20   print(remove_at(ys, 4))\n\
+         \x20   print(ys)\n\
+         \x20   let nested: List[List[Int]] = [[1], [3]]\n\
+         \x20   insert(nested, 1, [2])\n\
+         \x20   print(nested)\n\
+         \x20   print(remove_at(nested, 1))\n\
+         \x20   print(nested)\n\
+         \x20   let alias = xs\n\
+         \x20   insert(alias, 0, 9)\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(alias, 0))\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[1]\n\
+         [0, 1]\n\
+         [0, 1, 2]\n\
+         [0, 1, 2, 3]\n\
+         0\n\
+         [1, 2, 3]\n\
+         3\n\
+         [1, 2]\n\
+         2\n\
+         [1]\n\
+         [\"a\", \"b\", \"c\", \"d\", \"e\"]\n\
+         e\n\
+         [\"a\", \"b\", \"c\", \"d\"]\n\
+         [[1], [2], [3]]\n\
+         [2]\n\
+         [[1], [3]]\n\
+         [9, 1]\n\
+         9\n\
+         [1]\n"
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_reject_static_errors() {
+    let run = check_file(
+        "list-insert-remove-at-static",
+        "fn main():\n\
+         \x20   insert(1, 0, 2)\n\
+         \x20   insert([1], \"0\", 2)\n\
+         \x20   insert([1], 0, \"x\")\n\
+         \x20   insert([1], 0)\n\
+         \x20   remove_at(1, 0)\n\
+         \x20   remove_at([1], \"0\")\n\
+         \x20   remove_at([1])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`insert` expects a List"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the index for `insert`"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("for `insert`"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`remove_at` expects a List"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the index for `remove_at`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_dynamic_values_fail_at_runtime() {
+    let ok = run_file(
+        "list-insert-remove-at-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(insert(alias, 1, echo(3)))\n\
+         \x20   print(xs)\n\
+         \x20   print(remove_at(echo(xs), echo(1)))\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "()\n[1, 3, 2]\n3\n[1, 2]\n");
+
+    let bad_value = run_file(
+        "list-insert-remove-at-bad-value",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   insert(alias, 1, echo(\"x\"))\n",
+    );
+    assert_eq!(bad_value.code, 2, "stderr: {}", bad_value.stderr);
+    assert!(
+        bad_value.stderr.contains("error[R0005]"),
+        "{}",
+        bad_value.stderr
+    );
+    assert!(
+        bad_value.stderr.contains(" in `insert`"),
+        "{}",
+        bad_value.stderr
+    );
+
+    let bad_index = run_file(
+        "list-insert-remove-at-bad-index",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(remove_at(alias, echo(\"0\")))\n",
+    );
+    assert_eq!(bad_index.code, 2, "stderr: {}", bad_index.stderr);
+    assert!(
+        bad_index.stderr.contains("error[R0005]"),
+        "{}",
+        bad_index.stderr
+    );
+    assert!(
+        bad_index.stderr.contains("as the index for `remove_at`"),
+        "{}",
+        bad_index.stderr
+    );
+}
+
+#[test]
+fn list_insert_and_remove_at_out_of_range() {
+    let insert = run_file(
+        "list-insert-out-of-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   insert(xs, 2, 3)\n",
+    );
+    assert_eq!(insert.code, 2, "stderr: {}", insert.stderr);
+    assert!(insert.stderr.contains("error[R0003]"), "{}", insert.stderr);
+    assert!(
+        insert
+            .stderr
+            .contains("index 2 is out of bounds for a list of length 1"),
+        "{}",
+        insert.stderr
+    );
+
+    let insert_negative = run_file(
+        "list-insert-negative",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   insert(xs, -1, 0)\n",
+    );
+    assert_eq!(
+        insert_negative.code, 2,
+        "stderr: {}",
+        insert_negative.stderr
+    );
+    assert!(
+        insert_negative
+            .stderr
+            .contains("index -1 is out of bounds for a list of length 1"),
+        "{}",
+        insert_negative.stderr
+    );
+
+    let remove = run_file(
+        "list-remove-at-out-of-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   print(remove_at(xs, 1))\n",
+    );
+    assert_eq!(remove.code, 2, "stderr: {}", remove.stderr);
+    assert!(remove.stderr.contains("error[R0003]"), "{}", remove.stderr);
+    assert!(
+        remove
+            .stderr
+            .contains("index 1 is out of bounds for a list of length 1"),
+        "{}",
+        remove.stderr
+    );
+
+    let remove_empty = run_file(
+        "list-remove-at-empty",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   print(remove_at(xs, 0))\n",
+    );
+    assert_eq!(remove_empty.code, 2, "stderr: {}", remove_empty.stderr);
+    assert!(
+        remove_empty
+            .stderr
+            .contains("index 0 is out of bounds for a list of length 0"),
+        "{}",
+        remove_empty.stderr
+    );
+}
+
+#[test]
+fn slice_list_and_string_boundaries() {
+    let run = run_file(
+        "slice-boundaries",
+        "fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   print(slice(xs, 0, 4))\n\
+         \x20   print(slice(xs, 1, 3))\n\
+         \x20   print(slice(xs, 0, 0))\n\
+         \x20   print(slice(xs, 4, 4))\n\
+         \x20   print(slice(xs, 2, 2))\n\
+         \x20   xs[0] = 9\n\
+         \x20   print(slice(xs, 0, 2))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3], []]\n\
+         \x20   let part = slice(nested, 1, 3)\n\
+         \x20   print(part)\n\
+         \x20   insert(part, 0, [0])\n\
+         \x20   print(part)\n\
+         \x20   print(nested)\n\
+         \x20   let text = \"h\u{e9}llo\u{1F44B}\"\n\
+         \x20   print(slice(text, 0, 6))\n\
+         \x20   print(slice(text, 1, 3))\n\
+         \x20   print(slice(text, 0, 0))\n\
+         \x20   print(slice(text, 6, 6))\n\
+         \x20   print(len(slice(text, 1, 4)))\n\
+         \x20   print(slice(\"\", 0, 0))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[1, 2, 3, 4]\n\
+         [2, 3]\n\
+         []\n\
+         []\n\
+         []\n\
+         [9, 2]\n\
+         [[2, 3], []]\n\
+         [[0], [2, 3], []]\n\
+         [[1], [2, 3], []]\n\
+         h\u{e9}llo\u{1F44B}\n\
+         \u{e9}l\n\
+         \n\
+         \n\
+         3\n\
+         \n"
+    );
+}
+
+#[test]
+fn slice_rejects_static_errors() {
+    let run = check_file(
+        "slice-static",
+        "fn main():\n\
+         \x20   slice(1, 0, 1)\n\
+         \x20   slice([1], \"0\", 1)\n\
+         \x20   slice([1], 0, \"1\")\n\
+         \x20   slice(\"abc\", 0)\n\
+         \x20   slice([1], 0, 1, 2)\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`slice` expects a List or Str"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the start index for `slice`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the end index for `slice`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn slice_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "slice-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2, 3]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(slice(alias, 1, 3))\n\
+         \x20   let text: Any = \"abcd\"\n\
+         \x20   print(slice(text, 1, 3))\n\
+         \x20   print(slice(echo(\"abcd\"), echo(0), echo(2)))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[2, 3]\nbc\nab\n");
+
+    let bad_start = run_file(
+        "slice-dynamic-bad-start",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(slice(alias, echo(\"1\"), 2))\n",
+    );
+    assert_eq!(bad_start.code, 2, "stderr: {}", bad_start.stderr);
+    assert!(
+        bad_start.stderr.contains("error[R0005]"),
+        "{}",
+        bad_start.stderr
+    );
+    assert!(
+        bad_start.stderr.contains("as the start index for `slice`"),
+        "{}",
+        bad_start.stderr
+    );
+
+    let bad_end = run_file(
+        "slice-dynamic-bad-end",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(slice(alias, 0, echo(\"2\")))\n",
+    );
+    assert_eq!(bad_end.code, 2, "stderr: {}", bad_end.stderr);
+    assert!(
+        bad_end.stderr.contains("error[R0005]"),
+        "{}",
+        bad_end.stderr
+    );
+    assert!(
+        bad_end.stderr.contains("as the end index for `slice`"),
+        "{}",
+        bad_end.stderr
+    );
+
+    let bad_target = run_file(
+        "slice-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   print(slice(bad, 0, 1))\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `slice`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
+fn slice_out_of_range_reports_the_range() {
+    let cases = [
+        (
+            "slice-list-start-past-end",
+            "fn main():\n    print(slice([1, 2], 3, 3))\n",
+            "slice range 3..3 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-list-end-past-len",
+            "fn main():\n    print(slice([1, 2], 1, 3))\n",
+            "slice range 1..3 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-list-reversed-bounds",
+            "fn main():\n    print(slice([1, 2], 2, 1))\n",
+            "slice range 2..1 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-list-negative-start",
+            "fn main():\n    print(slice([1, 2], -1, 1))\n",
+            "slice range -1..1 is out of bounds for a list of length 2",
+        ),
+        (
+            "slice-string-end-past-len",
+            "fn main():\n    print(slice(\"abc\", 0, 4))\n",
+            "slice range 0..4 is out of bounds for a string of length 3",
+        ),
+        (
+            "slice-string-reversed-bounds",
+            "fn main():\n    print(slice(\"abc\", 2, 1))\n",
+            "slice range 2..1 is out of bounds for a string of length 3",
+        ),
+    ];
+    for (name, source, message) in cases {
+        let run = run_file(name, source);
+        assert_eq!(run.code, 2, "{name} stderr: {}", run.stderr);
+        assert!(
+            run.stderr.contains("error[R0003]"),
+            "{name} stderr: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(message),
+            "{name} stderr: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn extend_appends_in_order_and_aliases() {
+    let run = run_file(
+        "extend-boundaries",
+        "fn main():\n\
+         \x20   let xs: List[Int] = []\n\
+         \x20   extend(xs, [1, 2])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [3])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, [])\n\
+         \x20   print(xs)\n\
+         \x20   extend(xs, xs)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   extend(alias, [9])\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\"]\n\
+         \x20   extend(words, [\"b\", \"c\"])\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1]]\n\
+         \x20   extend(nested, [[2], []])\n\
+         \x20   print(nested)\n\
+         \x20   let extra = nested\n\
+         \x20   extend(nested, extra)\n\
+         \x20   print(nested)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[1, 2]\n\
+         [1, 2, 3]\n\
+         [1, 2, 3]\n\
+         [1, 2, 3, 1, 2, 3]\n\
+         [1, 2, 3, 1, 2, 3, 9]\n\
+         [\"a\", \"b\", \"c\"]\n\
+         [[1], [2], []]\n\
+         [[1], [2], [], [1], [2], []]\n"
+    );
+}
+
+#[test]
+fn extend_rejects_static_errors() {
+    let run = check_file(
+        "extend-static",
+        "fn main():\n\
+         \x20   extend(1, [2])\n\
+         \x20   extend([1], 2)\n\
+         \x20   let words: List[Str] = [\"a\"]\n\
+         \x20   extend([1], words)\n\
+         \x20   extend([1])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("`extend` expects a List as its first argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("`extend` expects a List as its second argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("for `extend`"), "{}", run.stderr);
+}
+
+#[test]
+fn extend_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "extend-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   extend(alias, echo([2, 3]))\n\
+         \x20   print(xs)\n\
+         \x20   let source: Any = [4]\n\
+         \x20   extend(xs, source)\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[1, 2, 3]\n[1, 2, 3, 4]\n");
+
+    let bad_value = run_file(
+        "extend-dynamic-bad-value",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   extend(alias, echo([\"x\"]))\n",
+    );
+    assert_eq!(bad_value.code, 2, "stderr: {}", bad_value.stderr);
+    assert!(
+        bad_value.stderr.contains("error[R0005]"),
+        "{}",
+        bad_value.stderr
+    );
+    assert!(
+        bad_value.stderr.contains(" in `extend`"),
+        "{}",
+        bad_value.stderr
+    );
+
+    let bad_source = run_file(
+        "extend-dynamic-bad-source",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   extend(alias, echo(1))\n",
+    );
+    assert_eq!(bad_source.code, 2, "stderr: {}", bad_source.stderr);
+    assert!(
+        bad_source.stderr.contains("error[R0005]"),
+        "{}",
+        bad_source.stderr
+    );
+    assert!(
+        bad_source
+            .stderr
+            .contains("as the second argument for `extend`"),
+        "{}",
+        bad_source.stderr
+    );
+
+    let bad_target = run_file(
+        "extend-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   extend(bad, [2])\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `extend`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
+fn list_index_of_uses_structural_equality() {
+    let run = run_file(
+        "list-index-of",
+        "fn main():\n\
+         \x20   let xs = [10, 20, 30, 20]\n\
+         \x20   print(index_of(xs, 10))\n\
+         \x20   print(index_of(xs, 20))\n\
+         \x20   print(index_of(xs, 30))\n\
+         \x20   print(index_of(xs, 40))\n\
+         \x20   print(index_of([], 1))\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"a\"]\n\
+         \x20   print(index_of(words, \"a\"))\n\
+         \x20   print(index_of(words, \"b\"))\n\
+         \x20   print(index_of(words, \"c\"))\n\
+         \x20   let nested: List[List[Int]] = [[1], [2, 3]]\n\
+         \x20   print(index_of(nested, [2, 3]))\n\
+         \x20   print(index_of(nested, [3]))\n\
+         \x20   print(index_of(nested, []))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "0\n1\n2\n-1\n-1\n0\n1\n-1\n1\n-1\n-1\n");
+}
+
+#[test]
+fn list_index_of_rejects_static_errors() {
+    let run = check_file(
+        "list-index-of-static",
+        "fn main():\n\
+         \x20   index_of(1, 2)\n\
+         \x20   index_of(\"abc\", 1)\n\
+         \x20   index_of([1], \"a\")\n\
+         \x20   index_of([1])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the target for `index_of`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("type mismatch for `index_of`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn list_index_of_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "list-index-of-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2, 1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   print(index_of(alias, 1))\n\
+         \x20   let text: Any = \"banana\"\n\
+         \x20   print(index_of(text, \"na\"))\n\
+         \x20   print(index_of(echo([1, 2]), echo(2)))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "0\n2\n1\n");
+
+    let bad_needle = run_file(
+        "list-index-of-dynamic-bad-needle",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let text: Any = \"banana\"\n\
+         \x20   print(index_of(text, echo(1)))\n",
+    );
+    assert_eq!(bad_needle.code, 2, "stderr: {}", bad_needle.stderr);
+    assert!(
+        bad_needle.stderr.contains("error[R0005]"),
+        "{}",
+        bad_needle.stderr
+    );
+    assert!(
+        bad_needle.stderr.contains("as the needle for `index_of`"),
+        "{}",
+        bad_needle.stderr
+    );
+
+    let bad_target = run_file(
+        "list-index-of-dynamic-bad-target",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(index_of(echo(1), 2))\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `index_of`"),
+        "{}",
+        bad_target.stderr
+    );
+}
+
+#[test]
+fn swap_reorders_elements_in_place() {
+    let run = run_file(
+        "swap-boundaries",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn main():\n\
+         \x20   let xs = [1, 2, 3, 4]\n\
+         \x20   swap(xs, 0, 3)\n\
+         \x20   print(xs)\n\
+         \x20   swap(xs, 1, 1)\n\
+         \x20   print(xs)\n\
+         \x20   let alias = xs\n\
+         \x20   swap(alias, 0, 2)\n\
+         \x20   print(xs)\n\
+         \x20   let words: List[Str] = [\"a\", \"b\", \"c\"]\n\
+         \x20   swap(words, 0, 2)\n\
+         \x20   print(words)\n\
+         \x20   let nested: List[List[Int]] = [[1], [2], [3]]\n\
+         \x20   swap(nested, 0, 1)\n\
+         \x20   print(nested)\n\
+         \x20   let ps = [Point(1, 1), Point(2, 2), Point(3, 3)]\n\
+         \x20   swap(ps, 0, 2)\n\
+         \x20   print(ps)\n\
+         \x20   let single: List[Int] = [7]\n\
+         \x20   swap(single, 0, 0)\n\
+         \x20   print(single)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[4, 2, 3, 1]\n\
+         [4, 2, 3, 1]\n\
+         [3, 2, 4, 1]\n\
+         [\"c\", \"b\", \"a\"]\n\
+         [[2], [1], [3]]\n\
+         [Point(x=3, y=3), Point(x=2, y=2), Point(x=1, y=1)]\n\
+         [7]\n"
+    );
+}
+
+#[test]
+fn swap_rejects_static_errors() {
+    let run = check_file(
+        "swap-static",
+        "fn main():\n\
+         \x20   swap(1, 0, 0)\n\
+         \x20   swap([1], \"a\", 0)\n\
+         \x20   swap([1], 0, \"b\")\n\
+         \x20   swap([1], 0)\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("`swap` expects a List as its first argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the first index for `swap`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the second index for `swap`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn swap_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "swap-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2, 3]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   swap(alias, 0, 2)\n\
+         \x20   print(xs)\n\
+         \x20   swap(xs, echo(0), echo(1))\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[3, 2, 1]\n[2, 3, 1]\n");
+
+    let bad_target = run_file(
+        "swap-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   swap(bad, 0, 0)\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `swap`"),
+        "{}",
+        bad_target.stderr
+    );
+
+    let bad_first = run_file(
+        "swap-dynamic-bad-first",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, echo(\"x\"), 0)\n",
+    );
+    assert_eq!(bad_first.code, 2, "stderr: {}", bad_first.stderr);
+    assert!(
+        bad_first.stderr.contains("error[R0005]"),
+        "{}",
+        bad_first.stderr
+    );
+    assert!(
+        bad_first.stderr.contains("as the first index for `swap`"),
+        "{}",
+        bad_first.stderr
+    );
+
+    let bad_second = run_file(
+        "swap-dynamic-bad-second",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 0, echo(\"x\"))\n",
+    );
+    assert_eq!(bad_second.code, 2, "stderr: {}", bad_second.stderr);
+    assert!(
+        bad_second.stderr.contains("error[R0005]"),
+        "{}",
+        bad_second.stderr
+    );
+    assert!(
+        bad_second.stderr.contains("as the second index for `swap`"),
+        "{}",
+        bad_second.stderr
+    );
+
+    let first_out_of_range = run_file(
+        "swap-dynamic-first-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 2, 0)\n",
+    );
+    assert_eq!(
+        first_out_of_range.code, 2,
+        "stderr: {}",
+        first_out_of_range.stderr
+    );
+    assert!(
+        first_out_of_range.stderr.contains("error[R0003]"),
+        "{}",
+        first_out_of_range.stderr
+    );
+    assert!(
+        first_out_of_range
+            .stderr
+            .contains("index 2 is out of bounds for a list of length 2"),
+        "{}",
+        first_out_of_range.stderr
+    );
+
+    let second_out_of_range = run_file(
+        "swap-dynamic-second-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 0, -1)\n",
+    );
+    assert_eq!(
+        second_out_of_range.code, 2,
+        "stderr: {}",
+        second_out_of_range.stderr
+    );
+    assert!(
+        second_out_of_range.stderr.contains("error[R0003]"),
+        "{}",
+        second_out_of_range.stderr
+    );
+    assert!(
+        second_out_of_range
+            .stderr
+            .contains("index -1 is out of bounds for a list of length 2"),
+        "{}",
+        second_out_of_range.stderr
+    );
+
+    let both_out_of_range = run_file(
+        "swap-dynamic-both-range",
+        "fn main():\n\
+         \x20   let xs: List[Int] = [1, 2]\n\
+         \x20   swap(xs, 5, 5)\n",
+    );
+    assert_eq!(
+        both_out_of_range.code, 2,
+        "stderr: {}",
+        both_out_of_range.stderr
+    );
+    assert!(
+        both_out_of_range
+            .stderr
+            .contains("index 5 is out of bounds for a list of length 2"),
+        "{}",
+        both_out_of_range.stderr
+    );
+}
+
+#[test]
+fn get_or_reads_present_and_missing_keys() {
+    let run = run_file(
+        "get-or-boundaries",
+        "fn note() -> Int:\n\
+         \x20   print(\"default\")\n\
+         \x20   return -1\n\
+         \n\
+         fn main():\n\
+         \x20   let scores: Map[Str, Int] = {\"a\": 1, \"b\": 2}\n\
+         \x20   print(get_or(scores, \"a\", 0))\n\
+         \x20   print(get_or(scores, \"b\", 0))\n\
+         \x20   print(get_or(scores, \"missing\", -1))\n\
+         \x20   print(get_or({}, \"x\", 7))\n\
+         \x20   print(get_or({}, true, \"v\"))\n\
+         \x20   let nested: Map[Str, List[Int]] = {\"xs\": [1, 2]}\n\
+         \x20   print(get_or(nested, \"xs\", []))\n\
+         \x20   print(get_or(nested, \"missing\", [9]))\n\
+         \x20   let by_key: Map[List[Int], Str] = {[1, 2]: \"pair\"}\n\
+         \x20   print(get_or(by_key, [1, 2], \"none\"))\n\
+         \x20   print(get_or(by_key, [2], \"none\"))\n\
+         \x20   print(get_or(scores, \"a\", note()))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "1\n2\n-1\n7\nv\n[1, 2]\n[9]\npair\nnone\ndefault\n1\n"
+    );
+}
+
+#[test]
+fn get_or_rejects_static_errors() {
+    let run = check_file(
+        "get-or-static",
+        "fn main():\n\
+         \x20   get_or(1, \"a\", 0)\n\
+         \x20   get_or({\"a\": 1}, 1, 0)\n\
+         \x20   get_or({\"a\": 1}, \"a\", \"x\")\n\
+         \x20   get_or({\"a\": 1}, \"a\")\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("`get_or` expects a Map as its first argument"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the key for `get_or`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("as the default for `get_or`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn get_or_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "get-or-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let scores: Map[Str, Int] = {\"a\": 1}\n\
+         \x20   let alias: Any = scores\n\
+         \x20   print(get_or(alias, \"a\", 0))\n\
+         \x20   print(get_or(alias, echo(\"missing\"), echo(9)))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "1\n9\n");
+
+    let bad_target = run_file(
+        "get-or-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   get_or(bad, \"a\", 0)\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `get_or`"),
+        "{}",
+        bad_target.stderr
     );
 }
 
@@ -2631,6 +4027,8 @@ fn text_builtins_reject_non_str_arguments() {
          \x20   print(split(1, \",\"))\n\
          \x20   print(join([1, 2], \",\"))\n\
          \x20   print(trim(true))\n\
+         \x20   print(trim_start(1))\n\
+         \x20   print(trim_end(true))\n\
          \x20   print(starts_with(\"a\", 1))\n\
          \x20   print(ends_with(1, \"a\"))\n\
          \x20   print(replace(\"a\", \"b\", 1))\n",
@@ -2641,6 +4039,8 @@ fn text_builtins_reject_non_str_arguments() {
         "as the text for `split`",
         "`join` expects List[Str], found `List[Int]`",
         "as the text for `trim`",
+        "as the text for `trim_start`",
+        "as the text for `trim_end`",
         "as the affix for `starts_with`",
         "as the text for `ends_with`",
         "as the replacement for `replace`",
@@ -2658,6 +4058,80 @@ fn text_replace_rejects_empty_pattern() {
     assert_eq!(run.code, 2, "stderr: {}", run.stderr);
     assert!(run.stderr.contains("error[R0016]"), "{}", run.stderr);
     assert!(run.stderr.contains("non-empty pattern"), "{}", run.stderr);
+}
+
+#[test]
+fn split_whitespace_uses_unicode_white_space() {
+    let run = run_file(
+        "split-whitespace",
+        "fn main():\n\
+         \x20   print(split_whitespace(\"  alpha\\tbeta\\n gamma  \"))\n\
+         \x20   print(split_whitespace(\"\"))\n\
+         \x20   print(split_whitespace(\"   \\t\\n\"))\n\
+         \x20   print(split_whitespace(\"one\"))\n\
+         \x20   print(split_whitespace(\"a\u{a0}b\u{2003}c\"))\n\
+         \x20   print(split_whitespace(\"a\u{200b}b\"))\n\
+         \x20   print(split_whitespace(\"é 👋\"))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[\"alpha\", \"beta\", \"gamma\"]\n\
+         []\n\
+         []\n\
+         [\"one\"]\n\
+         [\"a\", \"b\", \"c\"]\n\
+         [\"a\u{200b}b\"]\n\
+         [\"é\", \"👋\"]\n"
+    );
+}
+
+#[test]
+fn split_whitespace_rejects_non_str_arguments() {
+    let run = check_file(
+        "split-whitespace-types",
+        "fn main():\n\
+         \x20   print(split_whitespace(1))\n\
+         \x20   print(split_whitespace(\"a\", \"b\"))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("as the text for `split_whitespace`"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn split_whitespace_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "split-whitespace-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(split_whitespace(echo(\" a  b \")))\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[\"a\", \"b\"]\n");
+
+    let bad = run_file(
+        "split-whitespace-dynamic-bad",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   print(split_whitespace(echo(1)))\n",
+    );
+    assert_eq!(bad.code, 2, "stderr: {}", bad.stderr);
+    assert!(bad.stderr.contains("error[R0005]"), "{}", bad.stderr);
+    assert!(
+        bad.stderr.contains("as the text for `split_whitespace`"),
+        "{}",
+        bad.stderr
+    );
 }
 
 #[test]
@@ -2702,6 +4176,132 @@ fn sorted_orders_scalar_lists_stably() {
          [\"only\"]\n\
          [0, 0, 1, 1, 2, 2]\n\
          [1, 2, 3]\n"
+    );
+}
+
+#[test]
+fn sort_orders_scalar_lists_in_place() {
+    let run = run_file(
+        "sort-boundaries",
+        "fn main():\n\
+         \x20   let ints = [3, -1, 2, 0, -1]\n\
+         \x20   sort(ints)\n\
+         \x20   print(ints)\n\
+         \x20   let alias = ints\n\
+         \x20   sort(alias)\n\
+         \x20   print(ints)\n\
+         \x20   let strings: List[Str] = [\"b\", \"a\", \"aa\", \"\", \"A\", \"z\", \"é\"]\n\
+         \x20   sort(strings)\n\
+         \x20   print(strings)\n\
+         \x20   let flags: List[Bool] = [true, false, true]\n\
+         \x20   sort(flags)\n\
+         \x20   print(flags)\n\
+         \x20   let floats: List[Float] = [2.5, -0.0, 0.0, 1.5, float(\"NaN\"), -1.0, float(\"NaN\")]\n\
+         \x20   sort(floats)\n\
+         \x20   print(floats)\n\
+         \x20   let zeros: List[Float] = [0.0, -0.0]\n\
+         \x20   sort(zeros)\n\
+         \x20   print(zeros)\n\
+         \x20   let empty: List[Int] = []\n\
+         \x20   sort(empty)\n\
+         \x20   print(empty)\n\
+         \x20   let one: List[Int] = [7]\n\
+         \x20   sort(one)\n\
+         \x20   print(one)\n\
+         \x20   print(sort(one))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[-1, -1, 0, 2, 3]\n\
+         [-1, -1, 0, 2, 3]\n\
+         [\"\", \"A\", \"a\", \"aa\", \"b\", \"z\", \"é\"]\n\
+         [false, true, true]\n\
+         [-1.0, -0.0, 0.0, 1.5, 2.5, NaN, NaN]\n\
+         [0.0, -0.0]\n\
+         []\n\
+         [7]\n\
+         ()\n"
+    );
+}
+
+#[test]
+fn sort_rejects_non_scalar_lists_and_wrong_arity() {
+    let run = check_file(
+        "sort-types",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \n\
+         fn main():\n\
+         \x20   sort(3)\n\
+         \x20   sort()\n\
+         \x20   sort([[1, 2]])\n\
+         \x20   sort([Point(1)])\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(run.stderr.contains("error[E0302]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`sort` expects a List"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr
+            .contains("`sort` requires a List of Int, Float, Str, or Bool"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn sort_dynamic_values_work_or_fail_at_runtime() {
+    let ok = run_file(
+        "sort-dynamic-ok",
+        "fn echo(value: Any) -> Any:\n\
+         \x20   return value\n\
+         \n\
+         fn main():\n\
+         \x20   let xs: List[Int] = [2, 1]\n\
+         \x20   let alias: Any = xs\n\
+         \x20   sort(alias)\n\
+         \x20   print(xs)\n",
+    );
+    assert_eq!(ok.code, 0, "stderr: {}", ok.stderr);
+    assert_eq!(ok.stdout, "[1, 2]\n");
+
+    let bad_target = run_file(
+        "sort-dynamic-bad-target",
+        "fn main():\n\
+         \x20   let bad: Any = 1\n\
+         \x20   sort(bad)\n",
+    );
+    assert_eq!(bad_target.code, 2, "stderr: {}", bad_target.stderr);
+    assert!(
+        bad_target.stderr.contains("error[R0005]"),
+        "{}",
+        bad_target.stderr
+    );
+    assert!(
+        bad_target.stderr.contains(" in `sort`"),
+        "{}",
+        bad_target.stderr
+    );
+
+    let mixed = run_file(
+        "sort-dynamic-mixed",
+        "fn main():\n\
+         \x20   let mixed: Any = [1, \"a\"]\n\
+         \x20   sort(mixed)\n",
+    );
+    assert_eq!(mixed.code, 2, "stderr: {}", mixed.stderr);
+    assert!(mixed.stderr.contains("error[R0005]"), "{}", mixed.stderr);
+    assert!(
+        mixed
+            .stderr
+            .contains("homogeneous List of Int, Float, Str, or Bool"),
+        "{}",
+        mixed.stderr
     );
 }
 
@@ -3984,4 +5584,379 @@ fn tuple_match_expressions_and_or_patterns_work() {
     );
     assert_eq!(run.code, 0, "stderr: {}", run.stderr);
     assert_eq!(run.stdout, "axis 5\naxis 3\nother\n(4, 5)\n5\n");
+}
+
+#[test]
+fn for_loop_tuple_destructuring_works() {
+    let run = run_file(
+        "for-tuples",
+        "struct Pair:\n    left: Int\n    right: Str\n\n\
+         fn pairs() -> List[(Int, Str)]:\n\
+         \x20   print(\"source\")\n\
+         \x20   return [(1, \"a\"), (2, \"b\")]\n\n\
+         fn side() -> Unit:\n\
+         \x20   print(\"side\")\n\n\
+         fn main():\n\
+         \x20   var total = 0\n\
+         \x20   var text = \"\"\n\
+         \x20   for (n, s) in pairs():\n\
+         \x20       total = total + n\n\
+         \x20       text = text + s\n\
+         \x20   print(total, text)\n\
+         \x20   for (a, (b, c)) in [(1, (2, \"x\")), (3, (4, \"y\"))]:\n\
+         \x20       print(a, b, c)\n\
+         \x20   for (single,) in [(9,), (10,)]:\n\
+         \x20       print(single)\n\
+         \x20   for (_, v) in [(1, 2), (3, 4)]:\n\
+         \x20       print(v)\n\
+         \x20   for _ in range(2):\n\
+         \x20       print(\"tick\")\n\
+         \x20   let table: Map[(Int, Str), Bool] = {(1, \"a\"): true, (2, \"b\"): false}\n\
+         \x20   for (k, tag) in table:\n\
+         \x20       print(k, tag)\n\
+         \x20   let outer = 100\n\
+         \x20   for (outer, inner) in [(5, 6)]:\n\
+         \x20       print(outer, inner)\n\
+         \x20   print(outer)\n\
+         \x20   for (n, s) in [(1, \"skip\"), (2, \"keep\"), (3, \"stop\")]:\n\
+         \x20       if n == 1:\n\
+         \x20           continue\n\
+         \x20       if n == 3:\n\
+         \x20           break\n\
+         \x20       print(n, s)\n\
+         \x20   for (u, x) in [(side(), 7)]:\n\
+         \x20       print(u, x)\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "source\n3 ab\n1 2 x\n3 4 y\n9\n10\n2\n4\ntick\ntick\n1 a\n2 b\n5 6\n100\n2 keep\nside\n() 7\n"
+    );
+}
+
+#[test]
+fn enumerate_pairs_elements_with_indexes() {
+    let run = run_file(
+        "enumerate",
+        "fn main():\n\
+         \x20   let names = [\"a\", \"b\", \"c\"]\n\
+         \x20   let pairs = enumerate(names)\n\
+         \x20   print(pairs)\n\
+         \x20   print(pairs[1].0, pairs[1].1)\n\
+         \x20   for (index, name) in enumerate(names):\n\
+         \x20       print(index, name)\n\
+         \x20   print(enumerate([]))\n\
+         \x20   let nested = [[1], [2]]\n\
+         \x20   let enumerated = enumerate(nested)\n\
+         \x20   push(nested[0], 9)\n\
+         \x20   print(enumerated[0].1)\n\
+         \x20   print(len(nested), len(enumerated))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "[(0, \"a\"), (1, \"b\"), (2, \"c\")]\n1 b\n0 a\n1 b\n2 c\n[]\n[1, 9]\n2 2\n"
+    );
+}
+
+#[test]
+fn enumerate_rejects_non_lists() {
+    let run = check_file(
+        "enumerate-non-list",
+        "fn main():\n    print(enumerate(1))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("error[E0301]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("`enumerate` expects a List"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn enumerate_rejects_wrong_arity_and_non_lists() {
+    let run = check_file(
+        "enumerate-types",
+        "fn main():\n\
+         \x20   print(enumerate(3))\n\
+         \x20   print(enumerate(\"abc\"))\n\
+         \x20   print(enumerate())\n\
+         \x20   print(enumerate([1], [2]))\n",
+    );
+    assert_eq!(run.code, 1);
+    assert_eq!(
+        run.stderr.matches("error[E0301]").count(),
+        2,
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        run.stderr.matches("error[E0302]").count(),
+        2,
+        "{}",
+        run.stderr
+    );
+    for message in [
+        "`enumerate` expects a List, found `Int`",
+        "`enumerate` expects a List, found `Str`",
+        "`enumerate` expects 1 argument(s), found 0",
+        "`enumerate` expects 1 argument(s), found 2",
+    ] {
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn enumerate_dynamic_any_value_uses_runtime_type_checks() {
+    let run = run_file(
+        "enumerate-any",
+        "fn main():\n\
+         \x20   let list_value: Any = [\"x\", \"y\"]\n\
+         \x20   print(enumerate(list_value))\n\
+         \x20   let int_value: Any = 3\n\
+         \x20   print(enumerate(int_value))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "[(0, \"x\"), (1, \"y\")]\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(run.stderr.contains("in `enumerate`"), "{}", run.stderr);
+}
+
+#[test]
+fn for_loop_tuple_static_errors_are_rejected() {
+    for (name, source, code, message) in [
+        (
+            "for-tuple-element",
+            "fn main():\n    for (a, b) in [1, 2]:\n        print(a, b)\n",
+            "E0301",
+            "cannot destructure an iterated value of type `Int`",
+        ),
+        (
+            "for-tuple-arity",
+            "fn main():\n    for (a, b, c) in [(1, 2)]:\n        print(a)\n",
+            "E0301",
+            "binding pattern has 3 element(s), but each iterated value has type `(Int, Int)`",
+        ),
+        (
+            "for-tuple-assign",
+            "fn main():\n    for (a, b) in [(1, 2)]:\n        a = 5\n",
+            "E0203",
+            "cannot assign to immutable binding `a`",
+        ),
+    ] {
+        let run = check_file(name, source);
+        assert_eq!(run.code, 1, "{name}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&format!("error[{code}]")),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn for_loop_tuple_bindings_check_any_shapes_at_runtime() {
+    let run = run_file(
+        "for-tuples-any",
+        "fn main():\n\
+         \x20   let items: Any = [(1, \"a\"), (2, \"b\")]\n\
+         \x20   for (n, s) in items:\n\
+         \x20       print(n, s)\n\
+         \x20   let bad: Any = [1, 2]\n\
+         \x20   for (n, s) in bad:\n\
+         \x20       print(n, s)\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "1 a\n2 b\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("expected a 2-element tuple"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn for_loop_bindings_are_not_linted_as_unused() {
+    let run = lint_file(
+        "lint-for-bindings",
+        "fn main():\n\
+         \x20   for (unused_a, used_b) in [(1, 2)]:\n\
+         \x20       print(used_b)\n\
+         \x20   for unused_c in [3]:\n\
+         \x20       print(\"ok\")\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(!run.stderr.contains("unused binding"), "{}", run.stderr);
+}
+
+#[test]
+fn parameter_tuple_destructuring_works() {
+    let run = run_file(
+        "parameter-tuples",
+        "struct Point:\n\
+         \x20   x: Int\n\
+         \x20   y: Int\n\
+         \n\
+         fn add((a, b): (Int, Int)) -> Int:\n\
+         \x20   return a + b\n\
+         \n\
+         fn nested((a, (b, c)): (Int, (Str, Bool))) -> Str:\n\
+         \x20   if c:\n\
+         \x20       return b + str(a)\n\
+         \x20   return b\n\
+         \n\
+         fn one((x,): (Int,)) -> Int:\n\
+         \x20   return x\n\
+         \n\
+         fn ignore(_: Int, (_, value): (Int, Str)) -> Str:\n\
+         \x20   return value\n\
+         \n\
+         fn dynamic((a, b)):\n\
+         \x20   return str(a) + b\n\
+         \n\
+         fn pair_point((p, n): (Point, Int)) -> Int:\n\
+         \x20   return p.x + p.y + n\n\
+         \n\
+         fn recursive((n, acc): (Int, Int)) -> Int:\n\
+         \x20   if n == 0:\n\
+         \x20       return acc\n\
+         \x20   return recursive((n - 1, acc + n))\n\
+         \n\
+         fn main():\n\
+         \x20   print(add((2, 3)))\n\
+         \x20   print(nested((1, (\"x\", true))))\n\
+         \x20   print(nested((2, (\"y\", false))))\n\
+         \x20   print(one((9,)))\n\
+         \x20   print(ignore(0, (1, \"ok\")))\n\
+         \x20   print(dynamic((4, \"!\")))\n\
+         \x20   print(pair_point((Point(1, 2), 3)))\n\
+         \x20   print(recursive((5, 0)))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "5\nx1\ny\n9\nok\n4!\n6\n15\n");
+}
+
+#[test]
+fn parameter_tuple_static_errors_are_rejected() {
+    for (name, source, code, message) in [
+        (
+            "parameter-tuple-arity",
+            "fn f((a, b): (Int, Int, Int)) -> Int:\n    return a\n",
+            "E0301",
+            "parameter pattern has 2 element(s), but the parameter has type `(Int, Int, Int)`",
+        ),
+        (
+            "parameter-tuple-nontuple",
+            "fn f((a, b): Int) -> Int:\n    return a\n",
+            "E0301",
+            "cannot destructure a parameter of type `Int`",
+        ),
+        (
+            "parameter-tuple-duplicate",
+            "fn f((a, a): (Int, Int)) -> Int:\n    return a\n",
+            "E0202",
+            "duplicate parameter `a`",
+        ),
+        (
+            "parameter-tuple-cross-duplicate",
+            "fn f((a, b): (Int, Int), a: Int) -> Int:\n    return a\n",
+            "E0202",
+            "duplicate parameter `a`",
+        ),
+        (
+            "parameter-tuple-builtin",
+            "fn f((print, b): (Int, Int)) -> Int:\n    return b\n",
+            "E0202",
+            "cannot shadow built-in function `print`",
+        ),
+        (
+            "parameter-tuple-main",
+            "fn main((a, b): (Int, Int)):\n    print(a)\n",
+            "E0308",
+            "`main` must not take parameters",
+        ),
+        (
+            "parameter-tuple-immutable",
+            "fn f((a, b): (Int, Int)) -> Int:\n    a = 1\n    return a\n",
+            "E0203",
+            "cannot assign to immutable binding `a`",
+        ),
+    ] {
+        let run = check_file(name, source);
+        assert_eq!(run.code, 1, "{name}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&format!("error[{code}]")),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(message), "{name}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn parameter_tuple_shapes_are_checked_at_runtime() {
+    let run = run_file(
+        "parameter-tuples-any",
+        "fn pair((a, b)):\n\
+         \x20   print(a, b)\n\
+         \n\
+         fn main():\n\
+         \x20   pair((1, 2))\n\
+         \x20   pair((3, 4, 5))\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout, "1 2\n");
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("expected a 2-element tuple"),
+        "{}",
+        run.stderr
+    );
+
+    let run = run_file(
+        "parameter-tuples-any-nontuple",
+        "fn pair((a, b)):\n\
+         \x20   print(a, b)\n\
+         \n\
+         fn main():\n\
+         \x20   pair(7)\n",
+    );
+    assert_eq!(run.code, 2, "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("error[R0005]"), "{}", run.stderr);
+}
+
+#[test]
+fn parameter_tuple_bindings_are_linted_individually() {
+    let run = lint_file(
+        "lint-parameter-tuples",
+        "fn f((used, unused): (Int, Int), (_, ignored): (Int, Int)) -> Int:\n\
+         \x20   return used\n\
+         \n\
+         fn main():\n\
+         \x20   print(f((1, 2), (3, 4)))\n",
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    assert!(
+        run.stderr.contains("unused parameter `unused`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("unused parameter `ignored`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("unused parameter `used`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !run.stderr.contains("unused parameter `_`"),
+        "{}",
+        run.stderr
+    );
 }
