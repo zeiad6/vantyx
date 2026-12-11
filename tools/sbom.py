@@ -86,17 +86,13 @@ def build_document() -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", help="write SPDX JSON to this path instead of stdout")
-    args = parser.parse_args()
+    # Emit only to stdout. Accepting an output path here would let untrusted
+    # automation choose an arbitrary filesystem destination; callers that need
+    # a file can use their own redirection and error handling.
+    argparse.ArgumentParser(description=__doc__).parse_args()
     document = build_document()
     rendered = json.dumps(document, indent=2) + "\n"
-    if args.output:
-        output = Path(args.output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(rendered, encoding="utf-8")
-    else:
-        sys.stdout.write(rendered)
+    sys.stdout.write(rendered)
     return 0
 
 

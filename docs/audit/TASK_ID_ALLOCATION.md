@@ -70,8 +70,9 @@ The tooling branch's T-128–T-141 labels collide with core. Apply these canonic
 | T-190 | NVIDIA NIM configuration, independent connect timeout, and offline verification |
 | T-191 | Behavior-preserving `lower_stmt` decomposition and IR documentation correction |
 | T-192 | Preserve output-path guard ordering and make early-exit stdin tests race-tolerant |
+| T-193 | Remove SBOM output-path traversal by using stdout-only generation |
 
-New work after T-192 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
+New work after T-193 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
 
 ## ADR number allocation
 

@@ -38,18 +38,33 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(relationship["relationshipType"], "DESCRIBES")
         self.assertEqual(relationship["relatedSpdxElement"], package["SPDXID"])
 
-    def test_output_file_matches_stdout(self):
+    def test_stdout_redirection_matches_stdout(self):
         expected = generate()
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "sbom.spdx.json"
-            subprocess.check_call(
-                [sys.executable, str(SCRIPT), "--output", str(output)], cwd=ROOT
-            )
+            with output.open("w", encoding="utf-8") as stream:
+                subprocess.check_call(
+                    [sys.executable, str(SCRIPT)], cwd=ROOT, stdout=stream
+                )
             actual = json.loads(output.read_text())
         # The creation timestamp may legitimately advance by one second.
         for document in (expected, actual):
             document["creationInfo"].pop("created", None)
         self.assertEqual(actual, expected)
+
+    def test_output_path_option_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "escape.json"
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--output", str(output)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("unrecognized arguments: --output", result.stderr)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

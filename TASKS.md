@@ -1972,3 +1972,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: All workflow YAML parses; action-SHA lint passes; both SBOM tests pass; cargo-audit@0.23.0 finds no vulnerability; cargo-deny@0.22.3 license/source checks pass with expected zero-dependency unused-license warnings. GitHub run 48746121271 passed Actions CodeQL but failed Rust initialization because CodeQL 2.27.6 accepts only build mode `none`, and dependency review because the Dependency graph was disabled. Rust now uses buildless extraction and the graph was enabled without automatic update PRs; the corrected run remains required.
 - Verification: GitHub Actions execution is required after merge; no workflow success is claimed before those runs. Release publication remains disabled and requires separate owner approval.
 - Scope limits: The SBOM describes Cargo metadata only, not vulnerability status or reproducibility. The `release` environment still needs owner configuration for a protected release. No OSV/Gitleaks/Semgrep redundancy was added; existing secret scanning and push protection remain the secret controls.
+
+### T-193 — Remove the SBOM output-path traversal sink
+- Priority: P1 (release tooling security and Sonar quality gate)
+- Status: VERIFIED with cloud tool tests on 2026-12-11; commit pending; GitHub and SonarCloud verification pending
+- Description: SonarCloud `pythonsecurity:S8707` identified `tools/sbom.py --output` as a path-traversal flow from CLI input to `Path.write_text`. A release helper does not need to choose an arbitrary output destination itself.
+- Acceptance: The generator emits SPDX JSON only to stdout and accepts no output-path argument. The release workflow uses stdout redirection. Tests cover generation, file redirection, and rejection of `--output` without creating the requested file.
+- Dependencies: T-184.
+- Implementation: Remove `--output` and its filesystem writes from `tools/sbom.py`; update `tools/test_sbom.py`, `.github/workflows/release.yml`, and `docs/security/CI_CD.md`.
+- Tests: `python3 tools/test_sbom.py` = 3 passed; release workflow YAML and relative documentation links validated. The full integrated CI and a fresh SonarCloud analysis are required after push.
+- Verification: Cloud test execution completed on 2026-12-11. No Sonar pass is claimed until the new analysis completes.
+- Scope limits: The caller still controls its own shell redirection and filesystem permissions. This change removes the generator's path sink; it is not a sandbox and does not make an untrusted shell safe.

@@ -114,7 +114,7 @@ jobs:
           mkdir -p dist
           cp target/release/vantyx dist/
           cp LICENSE README.md dist/
-          python3 tools/sbom.py --output dist/sbom.spdx.json
+          python3 tools/sbom.py > dist/sbom.spdx.json
 
       - name: Generate checksums
         run: |
