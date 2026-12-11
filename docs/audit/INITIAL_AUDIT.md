@@ -303,7 +303,7 @@ The scoped AI review found the following additional baseline issues. Reproductio
 - **Location:** baseline `TASKS.md` ends at T-127; core `docs/core/INTEGRATION_TUPLES.md` and PR #2 claim T-128–T-150; AI proposals use T-129–T-135 and reuse T-132 for both grounded answers and model management; tooling uses T-136–T-141, which also collides with core.
 - **Explanation / impact:** independent branch-local numbering cannot be applied mechanically without duplicate identities, broken dependencies, and ambiguous verification history.
 - **Reproduction:** compare the integration-proposal headings with the core and tooling ranges; no runtime command is needed.
-- **Correction:** use the orchestrator-owned `docs/audit/TASK_ID_ALLOCATION.md`: core T-128–T-159 unchanged, AI T-160–T-169, tooling T-170–T-177, and mission follow-ups T-178–T-180.
+- **Correction:** use the orchestrator-owned `docs/audit/TASK_ID_ALLOCATION.md`: core T-128–T-159 unchanged, AI T-160–T-169, tooling T-170–T-183 (covering all fourteen tooling tasks T-128–T-141), and mission follow-ups T-184–T-186.
 - **Verification:** root `TASKS.md` has one definition per ID, every dependency resolves, and historical proposals retain an explicit old-to-canonical mapping.
 
 ### F-027 — Medium — Architectural decisions and AI security/help text contradict implementation (CONFIRMED)

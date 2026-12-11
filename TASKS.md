@@ -1906,3 +1906,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: Four Python security tests pass; a three-run tooling benchmark completes with idempotent formatting and type checking; `../escape` exits 1 without writing outside results; the capability test passes on Linux and is queued for Windows CI.
 - Verification: Full integrated Rust suite and Clippy pending final run; GitHub Actions cross-platform and SonarCloud results pending after push. Raw tooling evidence: `benchmarks/results/2026-12-11-tooling.{json,md}` and `benchmarks/test_tooling.py`.
 - Scope limits: A custom `--binary` remains an explicitly trusted executable, not shell syntax. No performance claim is based on the three-run smoke benchmark. Windows support is not declared until CI passes.
+
+### T-188 — Reject non-Unix native builds with `E0401`
+- Priority: P1 (platform honesty and no silent miscompilation)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; Windows CI pending
+- Description: `project_build_uses_the_target_directory` reached the C compiler on Windows and failed because generated C includes POSIX `dirent.h`. That is a platform boundary, not a fixture path issue.
+- Acceptance: Non-Unix native builds stop before IR lowering with `E0401` and a concrete help message; no executable is produced. Unix native builds and interpreter/tooling behavior remain unchanged, and tests cover both outcomes rather than skipping the Windows case.
+- Dependencies: T-187, native POSIX backend and cross-platform matrix.
+- Implementation: `src/main.rs::build_file` adds a non-Unix early rejection; `tests/tooling.rs` keeps the Unix success test and adds a non-Unix rejection test; the language specification and security notes document the boundary.
+- Tests: Linux tooling suite and Clippy pass. GitHub Actions Windows build/library/tooling/LSP results are required before the task is marked verified on Windows.
+- Verification: Full integrated suite pending final run; Windows CI and SonarCloud pending after push.
+- Scope limits: Windows remains interpreter/tooling-only. No Windows native binary, complete Windows support, POSIX compatibility layer, or new backend is claimed.

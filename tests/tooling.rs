@@ -471,6 +471,7 @@ fn project_manifest_rejects_escaping_entries_and_unknown_sections() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn project_build_uses_the_target_directory() {
     if Command::new("clang").arg("--version").output().is_err() {
@@ -492,6 +493,22 @@ fn project_build_uses_the_target_directory() {
         String::from_utf8(output.stdout).expect("stdout"),
         "hello from app\n"
     );
+}
+
+#[cfg(not(unix))]
+#[test]
+fn project_build_is_rejected_on_non_unix() {
+    let directory = workspace("project-build-non-unix");
+    let project = directory.join("app");
+    assert_eq!(
+        vantyx(&["init", project.to_str().expect("path")], None).code,
+        0
+    );
+    let build = vantyx(&["build", project.to_str().expect("path")], None);
+    assert_eq!(build.code, 1, "stderr: {}", build.stderr);
+    assert!(build.stderr.contains("error[E0401]"), "{}", build.stderr);
+    assert!(build.stderr.contains("POSIX"), "{}", build.stderr);
+    assert!(!project.join("target/app").exists());
 }
 
 #[test]

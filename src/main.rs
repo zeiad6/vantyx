@@ -947,6 +947,13 @@ fn new_project(name: &str) -> i32 {
 }
 
 fn build_file(path: &str, output: Option<&str>) -> i32 {
+    if !cfg!(unix) {
+        eprintln!("error[E0401]: the native backend is not supported on this host");
+        eprintln!(
+            "help: generated C currently requires POSIX headers and APIs; use `vantyx run` or build on a POSIX host"
+        );
+        return 1;
+    }
     let compiled = match compile_entry(path) {
         Ok(compiled) => compiled,
         Err(code) => return code,

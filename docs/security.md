@@ -48,6 +48,8 @@ The interpreter is written in safe Rust and uses `Rc<RefCell<...>>` for referenc
 
 ## Native backend safety
 
+- Non-Unix native builds are rejected with `E0401` rather than being allowed to fail later in the C compiler. The current generated C uses POSIX headers and APIs, so Windows native output is unsupported until a dedicated backend exists. This is an explicit platform boundary, not a skipped test or a portability claim.
+
 For the supported subset:
 
 - Integer arithmetic, division, and range construction are checked.

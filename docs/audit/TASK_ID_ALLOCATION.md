@@ -65,8 +65,9 @@ The tooling branch's T-128–T-141 labels collide with core. Apply these canonic
 | T-185 | Integrated documentation, diagrams, examples, agent skills, and release presentation |
 | T-186 | Independent integrated-system final audit |
 | T-187 | Tooling output confinement, explicit no-shell contract, and portable capability fixtures |
+| T-188 | Explicit `E0401` rejection for non-Unix native builds with platform-specific tests and documentation |
 
-New work after T-187 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
+New work after T-188 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
 
 ## ADR number allocation
 
