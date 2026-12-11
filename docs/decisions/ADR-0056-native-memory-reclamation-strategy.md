@@ -229,6 +229,22 @@ bindings, fields, indices, calls, and match results stay owned, so none of
 those is ever freed. This remains a per-expression, shallow rule: nested
 element, key, value, field, and payload storage is not reclaimed.
 
+T-160 is the tenth implemented slice: a consumer that already destroys a
+provably fresh literal container now also releases the payloads the same
+ownership facts prove fresh. `payload_destroys` reads each stored pointer back
+through the container's own layout — list `items`, map `keys`/`values`, tuple
+`vantyx_tN`, struct `vantyx_f_*`, variant `payload.vantyx_v_*` — releases each
+fresh element, key, value, field, or payload expression after the reader has
+finished, and recurses payload-first into a nested fresh container. Only direct
+literals and constructors qualify, because an always-fresh builtin result
+carries no element expression. The six aliasing builtins (`sorted`, `reverse`,
+`enumerate`, `slice`, `keys`, `values`) shallow-copy their argument's payloads
+into a new container, so their arguments keep the shallow-only rule through
+`destroy_borrowed_argument_shallow`; `for` loop iterables are excluded for the
+same class of reason, because the loop variable may alias an element. Every
+release runs after the reader, and every released payload is a distinct
+allocation for its single slot, so cleanup cannot dangle or double-free.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:
