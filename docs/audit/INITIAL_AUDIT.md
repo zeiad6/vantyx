@@ -151,7 +151,7 @@ No Critical code vulnerability was confirmed during Phase Zero. High-severity in
 - **Explanation:** Both GitHub CI jobs pass, but SonarCloud reports 3.5% duplication on new code against a 3% threshold. The external project still uses the old Auren identifier.
 - **Reproduction:** `gh pr checks 2`; inspect the check-run output API.
 - **Impact:** The branch is not integration-ready even though GitHub Actions is green; external analysis also needs ownership and naming reconciliation.
-- **Correction:** No test weakening or scanner suppression was used. The integrated remote-core tree reports 2.6% duplication, below the 3% threshold, with zero security hotspots. One non-blocking new issue remains for triage; the legacy `zeiad6_auren` project identity still needs owner-side reconciliation.
+- **Correction:** No test weakening or scanner suppression was used. The integrated remote-core tree reports 2.6% duplication, below the 3% threshold, with zero security hotspots. One non-blocking new issue remains for A1 to triage: Sonar reports `src/ir.rs::lower_stmt` at cognitive complexity 36 versus the allowed 30. Refactor only with behavior-preserving tests; the legacy `zeiad6_auren` project identity also needs owner-side reconciliation.
 - **Verification:** On merge `86bf53c`, GitHub Actions run 48718410504 and SonarCloud both succeeded. Recheck after each remaining integration stage and triage the residual issue before release.
 
 ### F-008 — Medium — Status and release documentation materially trail implementation (CONFIRMED)
@@ -169,8 +169,8 @@ No Critical code vulnerability was confirmed during Phase Zero. High-severity in
 - **Explanation:** Main has ownership facts (T-122) and only the T-121 Stage-2 slice plus nested display frees. General native allocations and interpreter `Rc` cycles still leak. Later T-151–T-159 work is not merged and needs independent ownership review rather than blind acceptance.
 - **Reproduction:** Inspect ADR-0056 and the exact main `ownership.rs`/print-owned code. Existing ASan/UBSan runs intentionally disable leak detection; therefore they do not prove leak freedom.
 - **Impact:** Long-running processes can exhaust memory; an unsafe later reclamation optimization could instead introduce use-after-free if aliases are misproved.
-- **Correction:** Integrate each later reclamation slice separately with generated-C ownership pins, differential tests, sanitizer evidence, and focused RSS measurements. Then design Stage 3; do not jump to refcount/GC without the required ADR and root/cycle design.
-- **Verification:** No UAF/double-free under ASan/UBSan, identical output/exit behavior, targeted leak checks where applicable, and raw memory measurements. Documentation continues to list all remaining leaks.
+- **Correction:** The later slices were integrated separately with generated-C ownership pins and differential tests. The independent memory-model review found no confirmed double-free/use-after-free and approved T-151–T-159. T-159 then passed comparison-focused Clang, GCC, and ASan/UBSan tests plus the full gate. Stage 3 remains future design work; do not jump to refcount/GC without the required ADR and root/cycle design.
+- **Verification:** The T-159 integrated suite has 250 native tests under each of Clang, GCC, and ASan/UBSan, with identical output/exit behavior and 100/100 differential cases. A corrected cloud-only before/after measurement (commit `11c1153` versus the T-159 tree, three alternating runs each) reports median peak RSS: list 189,312 → 18,304 KiB (−90.3%), map 532,992 → 18,304 KiB (−96.6%), struct 64,384 → 18,304 KiB (−71.6%). All outputs are byte-identical; raw runs, environment, and workload sources are in `benchmarks/results/2026-12-11-t159-comparison.*`. Documentation continues to list all remaining leaks.
 
 ### F-010 — Low — Scalar-key map hashing is deterministic and structural keys remain linear (CONFIRMED)
 

@@ -1117,6 +1117,155 @@ fn two_operand_string_concat_reclaims_fresh_operands_match() {
 }
 
 #[test]
+fn comparison_operands_reclaim_fresh_values_in_generated_c() {
+    // Comparisons only read their operands: `strcmp` for strings and
+    // structural equality for lists, maps, tuples, structs, and enums. A
+    // provably fresh operand is a temporary after the result is computed.
+    // Borrowed bindings and `str(Str)` must never be freed.
+    let source = r#"struct P:
+    x: Int
+
+enum E:
+    A(x: Int)
+    B
+
+fn main():
+    let s = "seed"
+    let xs = [1, 2]
+    let m = {"a": 1}
+    let p = P(x=1)
+
+    let q1 = str(1) == "1"
+    let q2 = "1" == str(1)
+    let q3 = str(1) != "2"
+    let q4 = str(1) < "2"
+    let q5 = "{1}" == "1"
+    let q6 = str(s) == s
+    let q7 = "a" + s == "aseed"
+
+    let r1 = [1, 2] == [1, 2]
+    let r2 = {"a": 1} == {"a": 1}
+    let r3 = (1, "a") == (1, "a")
+    let r4 = P(x=1) == P(x=1)
+    let r5 = A(1) == A(1)
+    let r6 = B() == B()
+    let r7 = xs == [1, 2]
+    let r8 = m == {"a": 1}
+    let r9 = p == P(x=1)
+    let r10 = [1] != [2]
+
+    print(q1, q2, q3, q4, q5, q6, q7)
+    print(r1, r2, r3, r4, r5, r6, r7, r8, r9, r10)
+    print(s, xs, m, p)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // String comparisons free a fresh left operand in q1, q3, q4, q5, and q7,
+    // and a fresh right operand only in q2. q6 uses a borrowed `str(Str)`.
+    // Aggregate comparisons add fresh left tuple/struct/enum operands in r3,
+    // r4, r5, and r6; fresh right operands appear in those four cases and in
+    // r9. r7 and r8 keep the borrowed left binding.
+    assert_eq!(count("free((void*)vantyx_lhs_"), 9);
+    assert_eq!(count("free((void*)vantyx_rhs_"), 6);
+
+    // Fresh list operands in r1, r7, and r10; fresh maps in r2 and r8.
+    assert_eq!(count("vantyx_list_destroy(vantyx_lhs_"), 2);
+    assert_eq!(count("vantyx_list_destroy(vantyx_rhs_"), 3);
+    assert_eq!(count("vantyx_map_destroy(vantyx_lhs_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_rhs_"), 2);
+
+    // Escaped bindings are never released.
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_xs"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_m"));
+    assert!(!c.contains("free((void*)vantyx_l_p"));
+}
+
+#[test]
+fn comparison_operands_reclaim_fresh_values_match() {
+    // Repeated fresh operands on both sides of every comparison operator
+    // exercise the cleanup in `if`, `while`, and `match` guards, while the
+    // final prints prove that escaped bindings and their nested values remain
+    // valid after the temporary operands are released.
+    assert_same(
+        "comparison-operand-reclamation",
+        r#"struct P:
+    x: Int
+
+enum E:
+    A(x: Int)
+    B
+
+fn main():
+    let s = "seed"
+    let xs = [1, 2]
+    let m = {"a": 1}
+    let p = P(x=1)
+    var total = 0
+    for i in range(0, 1000):
+        if str(i) == "x":
+            total = total + 1
+        if "x" == str(i):
+            total = total + 1
+        if str(i) != "x":
+            total = total + 1
+        if str(i) < "x":
+            total = total + 1
+        if "x" <= str(i):
+            total = total + 1
+        if str(i) > "x":
+            total = total + 1
+        if "x" >= str(i):
+            total = total + 1
+        if "{i}" == "{i}":
+            total = total + 1
+        if str(s) == s:
+            total = total + 1
+        if [i, i + 1] == [i, i + 1]:
+            total = total + 1
+        if [i] != [i + 1]:
+            total = total + 1
+        if {"k": i} == {"k": i}:
+            total = total + 1
+        if (i, "a") == (i, "a"):
+            total = total + 1
+        if P(x=i) == P(x=i):
+            total = total + 1
+        if A(i) == A(i):
+            total = total + 1
+        if B() == B():
+            total = total + 1
+        if xs == [i, i + 1]:
+            total = total + 1
+        if m == {"k": i}:
+            total = total + 1
+        if p == P(x=i):
+            total = total + 1
+        while str(i) == str(i):
+            total = total + 1
+            break
+        total = total + match i:
+            _ if str(i) == "500": 1
+            _: 0
+    print(total)
+    print(s, xs, m, p)
+    print(str(s) == s, xs == [1, 2], m == {"a": 1}, p == P(x=1))
+"#,
+    );
+}
+
+#[test]
 fn read_only_builtins_reclaim_fresh_arguments_match() {
     // Repeated fresh arguments to every read-only builtin exercise the
     // reclamation sites; the final borrowed prints and structural-key lookups

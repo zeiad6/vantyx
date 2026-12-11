@@ -2121,12 +2121,22 @@ impl<'a> Emitter<'a> {
             && matches!(result_ty, IrType::Str)
             && (crate::ownership::string_owned(lhs) || crate::ownership::string_owned(rhs));
 
+        // Comparisons only read their operands: `strcmp` for strings and
+        // structural equality for lists, maps, tuples, structs, and enums.
+        // A provably fresh operand is therefore a temporary after the result
+        // is computed, including an effect-free fresh interpolation.
+        let comparison_cleanup = matches!(
+            op,
+            BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
+        ) && (borrowed_argument_owned(lhs)
+            || borrowed_argument_owned(rhs));
+
         // Bind both operands whenever either one has effects. Semantically
         // both are always evaluated left to right, and some lowerings (Unit
         // equality) render a constant result and would otherwise drop an
         // effectful operand entirely. Hoisting both also guarantees the
         // source order regardless of the C compiler's argument order.
-        if has_effects(lhs) || has_effects(rhs) || concat_cleanup {
+        if has_effects(lhs) || has_effects(rhs) || concat_cleanup || comparison_cleanup {
             let left_name = self.fresh("lhs");
             let right_name = self.fresh("rhs");
             let left_value = self.expr(lhs);
@@ -2141,11 +2151,9 @@ impl<'a> Emitter<'a> {
                 span,
             );
             let mut cleanup = String::new();
-            if crate::ownership::string_owned(lhs) {
-                cleanup.push_str(&format!("free((void*){left_name}); "));
-            }
-            if crate::ownership::string_owned(rhs) {
-                cleanup.push_str(&format!("free((void*){right_name}); "));
+            if concat_cleanup || comparison_cleanup {
+                cleanup.push_str(&destroy_borrowed_argument(lhs, &left_name));
+                cleanup.push_str(&destroy_borrowed_argument(rhs, &right_name));
             }
             if cleanup.is_empty() {
                 format!(
@@ -2159,7 +2167,7 @@ impl<'a> Emitter<'a> {
                     body
                 )
             } else {
-                let result_name = self.fresh("concat_result");
+                let result_name = self.fresh("compare_result");
                 format!(
                     "({{ {} {} = {}; {} {} = {}; {} {} = {}; {cleanup}{result_name}; }})",
                     self.ctype(&lhs.ty),
@@ -3394,6 +3402,16 @@ fn destroy_display_source(kind: &str, name: &str) -> String {
 /// program. Every destroy is shallow: element, key, value, field, and payload
 /// pointers are never freed, so aliases that escaped into the result remain
 /// valid.
+/// Whether `destroy_borrowed_argument` would emit a shallow destroy for this
+/// expression. This is the same ownership fact used by read-only builtins,
+/// concatenation operands, and comparison operands.
+fn borrowed_argument_owned(value: &IrExpr) -> bool {
+    crate::ownership::list_owned(value)
+        || crate::ownership::map_owned(value)
+        || crate::ownership::aggregate_owned(value)
+        || crate::ownership::string_owned(value)
+}
+
 fn destroy_borrowed_argument(value: &IrExpr, name: &str) -> String {
     if crate::ownership::list_owned(value) {
         format!("vantyx_list_destroy({name}); ")

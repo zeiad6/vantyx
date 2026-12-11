@@ -79,7 +79,9 @@ Rust API while language-level integration remains blocked.
 | `ai/budget.rs` | Deterministic limits and errors | Silently truncate or overspend |
 | `ai/metrics.rs` | Opt-in JSONL metrics, redaction | Capture prompts by default |
 | `ai/retry.rs` | Provider-neutral bounded retries, `Retry-After`, streaming safety | Retry non-retryable errors or after emitted events |
-| `ai/config.rs` | Environment/file configuration and secret lookup | Write secrets to disk or logs |
+| `ai/config.rs` | Environment-only configuration and secret lookup | Write secrets to disk or logs |
+| `ai/schema.rs` | Bounded JSON Schema subset and instance validation | Treat schemas or model output as trusted |
+| `ai/redact.rs` | Secret and bearer-token redaction | Emit credentials in diagnostics or metrics |
 
 ## Core types (conceptual)
 
@@ -401,8 +403,8 @@ The whole dataset is held in memory under a 64 MiB input cap and a
 ## Cloud path
 
 - Explicit `--allow-network`.
-- API key from an environment variable or the OS keyring; never a project file.
-- Host allowlist and HTTPS-only for non-loopback endpoints.
+- API key from an explicitly named environment variable; never a project file. OS keyring storage is planned, not implemented.
+- HTTPS-only for non-loopback endpoints; the transport API supports host allowlists, while the CLI exposes the explicit remote-network opt-in.
 - Bounded timeout, response size, and retries with deterministic exponential
   backoff; `Retry-After` is honored in integer seconds up to a hard ceiling.
 - No prompt/response logging by default.

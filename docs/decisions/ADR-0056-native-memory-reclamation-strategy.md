@@ -213,6 +213,20 @@ freed, and the result is always a fresh allocation, so the cleanup cannot
 alias it. This remains a per-expression, shallow rule: nested element, key,
 value, field, and payload storage is not reclaimed.
 
+T-159 is the ninth implemented slice: comparison operands are reclaimed
+explicitly. String comparisons were already freed by the T-158 binding path
+whenever `string_owned` proved an operand fresh; T-159 gates that cleanup on
+the comparison operators and extends it to structural equality of lists, maps,
+tuples, structs, and enums through `list_owned`/`map_owned`/`aggregate_owned`.
+`strcmp` and `vantyx_ptr_equals` only read their operands, and the equality
+helper's cycle-detection frames are pushed and popped within the call, so no
+pointer to a freed operand is retained. The lowering binds both operands in
+source order, evaluates the comparison into a result temporary, applies the
+same shallow `destroy_borrowed_argument` used by T-157, and yields the
+temporary. Borrowed bindings, fields, indices, calls, and match results are
+never freed; nested element, key, value, field, and payload storage remains
+allocated.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:

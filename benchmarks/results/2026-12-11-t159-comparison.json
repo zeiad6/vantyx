@@ -1,0 +1,172 @@
+{
+  "generated_at": "2026-12-11T05:54:00Z",
+  "before_commit": "11c1153d2781be38f9a0af57ae301d5052edb567",
+  "after_commit": "working tree containing reviewed T-159",
+  "iterations": 1000000,
+  "runs_per_binary": 3,
+  "method": "Alternating before/after native runs; stdout to /dev/null; os.wait4 ru_maxrss; output verified byte-identical before timing.",
+  "workloads": {
+    "list": {
+      "output_sha256": "085c348f64a3b543e973a33749e90ba20847b99016a87e5228847597d61ce582",
+      "exit_code": 0,
+      "runs": {
+        "before": [
+          {
+            "run": 1,
+            "elapsed_ms": 205.8611699994799,
+            "maxrss_kib": 189312,
+            "exit_code": 0
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 207.23559399993974,
+            "maxrss_kib": 189312,
+            "exit_code": 0
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 210.61818300040613,
+            "maxrss_kib": 189312,
+            "exit_code": 0
+          }
+        ],
+        "after": [
+          {
+            "run": 1,
+            "elapsed_ms": 69.58547399881354,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 68.03437999951711,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 68.59140900087368,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          }
+        ]
+      },
+      "before_median_maxrss_kib": 189312,
+      "before_median_elapsed_ms": 207.23559399993974,
+      "after_median_maxrss_kib": 18304,
+      "after_median_elapsed_ms": 68.59140900087368,
+      "median_maxrss_delta_kib": 171008,
+      "median_maxrss_reduction_percent": 90.3313049357674
+    },
+    "map": {
+      "output_sha256": "085c348f64a3b543e973a33749e90ba20847b99016a87e5228847597d61ce582",
+      "exit_code": 0,
+      "runs": {
+        "before": [
+          {
+            "run": 1,
+            "elapsed_ms": 547.1884100006719,
+            "maxrss_kib": 532864,
+            "exit_code": 0
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 538.0895559992496,
+            "maxrss_kib": 532992,
+            "exit_code": 0
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 532.0470149999892,
+            "maxrss_kib": 533120,
+            "exit_code": 0
+          }
+        ],
+        "after": [
+          {
+            "run": 1,
+            "elapsed_ms": 162.59923599864123,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 161.21541500069725,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 167.04737300096895,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          }
+        ]
+      },
+      "before_median_maxrss_kib": 532992,
+      "before_median_elapsed_ms": 538.0895559992496,
+      "after_median_maxrss_kib": 18304,
+      "after_median_elapsed_ms": 162.59923599864123,
+      "median_maxrss_delta_kib": 514688,
+      "median_maxrss_reduction_percent": 96.56580211335255
+    },
+    "struct": {
+      "output_sha256": "085c348f64a3b543e973a33749e90ba20847b99016a87e5228847597d61ce582",
+      "exit_code": 0,
+      "runs": {
+        "before": [
+          {
+            "run": 1,
+            "elapsed_ms": 68.82492499971704,
+            "maxrss_kib": 64384,
+            "exit_code": 0
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 68.15718899997592,
+            "maxrss_kib": 64384,
+            "exit_code": 0
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 70.35474800068187,
+            "maxrss_kib": 64384,
+            "exit_code": 0
+          }
+        ],
+        "after": [
+          {
+            "run": 1,
+            "elapsed_ms": 24.408919000052265,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 24.166737000996363,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 23.296663999644807,
+            "maxrss_kib": 18304,
+            "exit_code": 0
+          }
+        ]
+      },
+      "before_median_maxrss_kib": 64384,
+      "before_median_elapsed_ms": 68.82492499971704,
+      "after_median_maxrss_kib": 18304,
+      "after_median_elapsed_ms": 24.166737000996363,
+      "median_maxrss_delta_kib": 46080,
+      "median_maxrss_reduction_percent": 71.57057654075547
+    }
+  },
+  "environment": "2026-12-11T05:53:59Z\nLinux codespaces-fabc55 6.8.0-1070-azure #78~22.04.1-Ubuntu SMP Thu Sep 24 18:46:45 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux\n2\nMemTotal:        8132872 kB\nrustc 1.100.0 (0ef1bc386 2026-11-09)\nUbuntu clang version 18.1.3 (1ubuntu1)\n3eee0e33573ea93d3e9b8cf7acadfe5226bf290b4308c91a2d15b060c8bfe7b5  /workspaces/vantyx-t159-memory-2026-12-11/before/target/release/vantyx\n5cd545ebbf4823f0a3ceadc97b7d332ebd4e59028ec4002bd18cbec6e1e6fe9e  /workspaces/vantyx-t159-memory-2026-12-11/after/target/release/vantyx\n",
+  "workload_sources": {
+    "list": "fn main():\n    var total = 0\n    for i in range(0, 1000000):\n        if [i] == [i]:\n            total = total + 1\n    print(total)\n",
+    "map": "fn main():\n    var total = 0\n    for i in range(0, 1000000):\n        if {\"k\": i} == {\"k\": i}:\n            total = total + 1\n    print(total)\n",
+    "struct": "struct P:\n    x: Int\n\nfn main():\n    var total = 0\n    for i in range(0, 1000000):\n        if P(x=i) == P(x=i):\n            total = total + 1\n    print(total)\n"
+  }
+}
