@@ -18,12 +18,18 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Default HTTPS connect timeout. The effective connect phase is
+/// `min(connect_timeout, request timeout)`, which preserves the historical
+/// `min(total timeout, 10 s)` derivation while the default is in effect.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Hard ceiling for one transport timeout. The CLI config clamps to the same
 /// value; the library constructor clamps here so `Instant + timeout` cannot
 /// overflow.
 pub const MAX_HTTP_TIMEOUT: Duration = Duration::from_secs(3600);
+/// Hard ceiling for one HTTPS connect timeout, matching `MAX_HTTP_TIMEOUT`.
+pub const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(3600);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_CHUNK_LINE_BYTES: usize = 1024;
@@ -317,6 +323,7 @@ pub trait Transport {
 pub struct HttpTransport {
     policy: NetworkPolicy,
     timeout: Duration,
+    connect_timeout: Duration,
     max_response_bytes: usize,
 }
 
@@ -325,12 +332,21 @@ impl HttpTransport {
         Self {
             policy,
             timeout: DEFAULT_TIMEOUT,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout.clamp(Duration::from_millis(1), MAX_HTTP_TIMEOUT);
+        self
+    }
+
+    /// Sets the HTTPS connect timeout, clamped to 1 ms..[`MAX_CONNECT_TIMEOUT`].
+    /// The effective connect phase is still capped by each request's total
+    /// timeout, so a connect timeout never extends a request.
+    pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout.clamp(Duration::from_millis(1), MAX_CONNECT_TIMEOUT);
         self
     }
 
@@ -542,7 +558,7 @@ impl HttpTransport {
     ) -> Result<HttpResponse, AiError> {
         let (stderr_path, stderr_file) = unique_temp_file()?;
         let seconds = timeout.as_secs().clamp(1, 3600).to_string();
-        let connect_seconds = timeout.as_secs().clamp(1, 10).to_string();
+        let connect_seconds = connect_timeout_arg(self.connect_timeout, timeout);
         let mut command = base_curl_command(method, &seconds, &connect_seconds);
         command.arg("--write-out").arg("\n%{http_code}");
         if !headers
@@ -660,7 +676,7 @@ impl HttpTransport {
         let url = format!("https://{}{}", parsed.host_header(), parsed.path);
         let (stderr_path, stderr_file) = unique_temp_file()?;
         let seconds = timeout.as_secs().clamp(1, 3600).to_string();
-        let connect_seconds = timeout.as_secs().clamp(1, 10).to_string();
+        let connect_seconds = connect_timeout_arg(self.connect_timeout, timeout);
         let mut command = base_curl_command(method, &seconds, &connect_seconds);
         command.arg("--no-buffer");
         if !headers
@@ -811,6 +827,18 @@ impl Transport for HttpTransport {
     ) -> Result<(), AiError> {
         self.stream_request(method, url, headers, body, timeout, handlers)
     }
+}
+
+/// Formats the `--connect-timeout` argument for one request. The connect
+/// phase never outlives the request's total timeout, so a configured connect
+/// timeout is capped by `timeout`; whole-second granularity matches
+/// `--max-time`.
+fn connect_timeout_arg(connect_timeout: Duration, timeout: Duration) -> String {
+    connect_timeout
+        .min(timeout)
+        .as_secs()
+        .clamp(1, 3600)
+        .to_string()
 }
 
 /// Builds the common HTTPS `curl` invocation.
@@ -1893,6 +1921,86 @@ mod tests {
         let transport =
             HttpTransport::new(NetworkPolicy::local_only()).with_timeout(Duration::ZERO);
         assert_eq!(transport.timeout, Duration::from_millis(1));
+    }
+
+    #[test]
+    fn connect_timeout_defaults_to_min_of_total_and_ten_seconds() {
+        let transport = HttpTransport::new(NetworkPolicy::local_only());
+        assert_eq!(transport.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
+        // The default reproduces the historical min(total, 10 s) derivation,
+        // including the one-second floor for sub-second totals.
+        assert_eq!(
+            connect_timeout_arg(transport.connect_timeout, Duration::from_secs(120)),
+            "10"
+        );
+        assert_eq!(
+            connect_timeout_arg(transport.connect_timeout, Duration::from_secs(5)),
+            "5"
+        );
+        assert_eq!(
+            connect_timeout_arg(transport.connect_timeout, Duration::from_millis(500)),
+            "1"
+        );
+    }
+
+    #[test]
+    fn connect_timeout_is_independently_configurable_and_clamped() {
+        let transport = HttpTransport::new(NetworkPolicy::local_only())
+            .with_connect_timeout(Duration::from_secs(30));
+        assert_eq!(transport.connect_timeout, Duration::from_secs(30));
+        // A custom connect timeout applies, but never extends past the
+        // request's total timeout.
+        assert_eq!(
+            connect_timeout_arg(transport.connect_timeout, Duration::from_secs(120)),
+            "30"
+        );
+        assert_eq!(
+            connect_timeout_arg(transport.connect_timeout, Duration::from_secs(10)),
+            "10"
+        );
+        let clamped = HttpTransport::new(NetworkPolicy::local_only())
+            .with_connect_timeout(Duration::from_secs(999_999));
+        assert_eq!(clamped.connect_timeout, MAX_CONNECT_TIMEOUT);
+        let floored =
+            HttpTransport::new(NetworkPolicy::local_only()).with_connect_timeout(Duration::ZERO);
+        assert_eq!(floored.connect_timeout, Duration::from_millis(1));
+    }
+
+    #[test]
+    fn curl_argv_carries_max_time_and_connect_timeout() {
+        // No network request is made: the argv is inspected directly.
+        let command = base_curl_command(
+            "POST",
+            "120",
+            &connect_timeout_arg(DEFAULT_CONNECT_TIMEOUT, Duration::from_secs(120)),
+        );
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            args.windows(2).any(|pair| pair == ["--max-time", "120"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--connect-timeout", "10"]),
+            "{args:?}"
+        );
+        let command = base_curl_command(
+            "POST",
+            "120",
+            &connect_timeout_arg(Duration::from_secs(30), Duration::from_secs(120)),
+        );
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--connect-timeout", "30"]),
+            "{args:?}"
+        );
     }
 
     #[test]
