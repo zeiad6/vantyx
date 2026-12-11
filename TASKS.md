@@ -1950,3 +1950,25 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: Full integrated suite = 1287 passed; tooling suite and Clippy pass. Windows CI is required to verify the non-Unix rejection and both output guards.
 - Verification: Full gate and integrated PR CI pending after push.
 - Scope limits: This does not add Windows native support or hide other stdin errors. It preserves diagnostic behavior and makes the existing test deterministic.
+
+### T-190 — Add NVIDIA NIM configuration and an independent connect timeout
+- Priority: P1 (provider interoperability and transport control)
+- Status: VERIFIED offline on 2026-12-11; merge `e3dec6f`; live NIM verification BLOCKED by absent credentials; CI pending
+- Description: The generic OpenAI-compatible provider could configure base URL, model, key variable, total timeout, retries, token limits, and streaming, but HTTPS connect timeout was fixed at `min(total timeout, 10s)` and had no independent knob.
+- Acceptance: Add `VANTYX_AI_CONNECT_TIMEOUT_MS` and `--connect-timeout-ms`, clamped to 1 ms–1 hour, with the historical default preserved. Both buffered and streaming curl paths use it, and the effective connect phase never exceeds the request's total timeout. No hardcoded key, model, or capability assumption is introduced.
+- Dependencies: T-168 and the generic OpenAI-compatible provider.
+- Implementation: `src/ai/config.rs`, `src/ai/http.rs`, `src/ai_cli.rs`, `tests/ai.rs`, `docs/ai/NIM.md`, and `examples/ai/README.md`. Loopback behavior and provider abstractions are unchanged.
+- Tests: 7 config tests, 37 HTTP tests including argv checks, 71 AI integration tests including four new connect-timeout tests, and the full 1296-test suite. Formatting and Clippy are clean.
+- Verification: Offline and loopback verification complete. Live NIM model listing/chat/streaming/extraction/embeddings remain **BLOCKED — no API key or GitHub secret is available**, and no live call was attempted.
+- Scope limits: Timeout values are stored at millisecond precision but curl uses whole-second arguments with a one-second floor. A connect timeout cannot extend the request's total timeout. This is configuration support, not live compatibility evidence.
+
+### T-184 — Add secure CI/CD, benchmark, and release-rehearsal workflows
+- Priority: P1 (software supply chain and cloud verification)
+- Status: IMPLEMENTED and statically/cloud-tool verified on 2026-12-11; merge `781c715`; GitHub workflow execution pending
+- Description: Existing CI covered core tests and a limited platform matrix but lacked dedicated security, performance, release-artifact, SBOM, and provenance stages. Add them without adding project dependencies or publishing anything.
+- Acceptance: PR CI adds documentation links and tooling security tests; dedicated security runs RustSec, license/source policy, dependency review, and CodeQL; scheduled performance uploads raw evidence without noisy PR failures; release rehearsal runs the full gate, builds artifacts, generates checksums and an SPDX SBOM, and attests them without creating a release.
+- Dependencies: T-176, T-187, T-189.
+- Implementation: `.github/workflows/{ci,security,performance,release}.yml`, `deny.toml`, `.github/attestation-policy.json`, `tools/sbom.py`, `tools/test_sbom.py`, and `docs/security/CI_CD.md`. Every action is pinned to a full commit SHA verified through the official API; attestation permissions are isolated.
+- Tests: All workflow YAML parses; action-SHA lint passes; both SBOM tests pass; cargo-audit@0.23.0 finds no vulnerability; cargo-deny@0.22.3 license/source checks pass with expected zero-dependency unused-license warnings.
+- Verification: GitHub Actions execution is required after merge; no workflow success is claimed before those runs. Release publication remains disabled and requires separate owner approval.
+- Scope limits: The SBOM describes Cargo metadata only, not vulnerability status or reproducibility. The `release` environment still needs owner configuration for a protected release. No OSV/Gitleaks/Semgrep redundancy was added; existing secret scanning and push protection remain the secret controls.
