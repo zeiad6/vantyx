@@ -1895,3 +1895,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Verification: 2026-11-29 — `cargo test --lib lsp` = 35 passed (25 server and 10 resolver); `cargo test --test lsp` = 4 passed; full `VANTYX_CC=clang cargo test` = 1020 passed (596 library + 18 CLI + 63 AI + 145 e2e + 4 LSP + 166 native + 28 tooling); clippy `-D warnings` and `cargo fmt --check --all` clean.
 - Scope limits: Single-buffer only. Cross-file references and rename, imported names, struct fields, named argument labels, semantic tokens, incremental sync, workspace folders, and editor extensions remain unsupported. Rename refuses some names that would be safe in a disjoint scope, and unresolved names return `null` rather than a guess. The resolver is a tooling approximation, not the semantic oracle.
 - Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-141.
+
+### T-187 — Confine tooling outputs and make capability fixtures portable
+- Priority: P1 (security hardening and cross-platform verification)
+- Status: VERIFIED locally in the cloud on 2026-12-11; commit pending; cross-platform CI pending
+- Description: Sonar flagged custom executable paths in `benchmarks/tooling.py`, while review found that `--out-prefix` could actually escape `benchmarks/results`. The Windows CI capability test also hardcoded `/tmp`, which is absent on Windows.
+- Acceptance: Every subprocess uses an argument vector with `shell=False`; output prefixes are confined to `benchmarks/results` and reject absolute/relative escapes and platform separators; capability tests use a real host temp directory and retain the same capability assertions.
+- Dependencies: T-176, T-177, integrated tooling matrix.
+- Implementation: `benchmarks/tooling.py` adds `result_path` validation and explicit no-shell arguments. `benchmarks/test_tooling.py` adds four tests for valid output, traversal/absolute rejection, suffix rejection, and no-shell execution. `src/ai/tools.rs` uses `std::env::temp_dir()` for the capability root.
+- Tests: Four Python security tests pass; a three-run tooling benchmark completes with idempotent formatting and type checking; `../escape` exits 1 without writing outside results; the capability test passes on Linux and is queued for Windows CI.
+- Verification: Full integrated Rust suite and Clippy pending final run; GitHub Actions cross-platform and SonarCloud results pending after push. Raw tooling evidence: `benchmarks/results/2026-12-11-tooling.{json,md}` and `benchmarks/test_tooling.py`.
+- Scope limits: A custom `--binary` remains an explicitly trusted executable, not shell syntax. No performance claim is based on the three-run smoke benchmark. Windows support is not declared until CI passes.

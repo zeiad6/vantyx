@@ -638,20 +638,23 @@ mod tests {
 
     #[test]
     fn registry_filters_tools_by_capability() {
+        // Use a real directory on every host: `/tmp` does not exist on the
+        // Windows CI runner, and capability roots must resolve consistently.
+        let root = std::env::temp_dir();
         let mut registry = ToolRegistry::new();
         registry
             .register(Box::new(EchoTool), ToolPolicy::auto(1))
             .unwrap();
         registry
             .register(
-                Box::new(ReadTextFileTool::new("/tmp", 1024)),
+                Box::new(ReadTextFileTool::new(&root, 1024)),
                 ToolPolicy::auto(1),
             )
             .unwrap();
         let empty = CapabilitySet::new();
         assert_eq!(registry.specs_for(&empty).len(), 1);
         let mut with_read = CapabilitySet::new();
-        with_read.allow(Capability::FsRead(PathBuf::from("/tmp")));
+        with_read.allow(Capability::FsRead(root));
         assert_eq!(registry.specs_for(&with_read).len(), 2);
     }
 

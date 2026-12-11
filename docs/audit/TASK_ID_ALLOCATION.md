@@ -38,28 +38,35 @@ The AI branch proposals conflict with core T-128+ and, in one case, with each ot
 
 ## Tooling canonical mapping
 
-The tooling branch's T-136–T-141 labels collide with core. Apply these canonical IDs during integration:
+The tooling branch's T-128–T-141 labels collide with core. Apply these canonical IDs during integration:
 
 | Canonical ID | Branch-local proposal | Scope |
 | --- | --- | --- |
-| T-170 | T-136 | Token-aware comment-preserving formatter (ADR-0061) |
-| T-171 | T-137 | Local project manifest and package security (ADR-0062) |
-| T-172 | T-138 | Dependency-free stdio LSP foundation (ADR-0063) |
-| T-173 | T-139 | File-based test runner (ADR-0064) |
-| T-174 | T-140 | Safe project cleaning |
-| T-175 | T-141 | Conservative LSP references and rename (ADR-0065) |
-| T-176 | Tooling CI follow-up | Immutable action pinning follow-up |
-| T-177 | Tooling CI follow-up | LSP tests on macOS and Windows |
+| T-170 | T-128 | Token-aware comment-preserving formatter (ADR-0061) |
+| T-171 | T-129 | Lint rules `L0005`–`L0008` |
+| T-172 | T-130 | REPL automatic block and bracket continuation |
+| T-173 | T-131 | Local project manifest, scaffolding, and directory commands (ADR-0062) |
+| T-174 | T-132 | Build-output symbolic-link and directory refusal |
+| T-175 | T-133 | Independent 2026-11-28 security audit |
+| T-176 | T-134 | Formatter gate, sanitized fuzz, action pinning, and cross-platform tooling matrix |
+| T-177 | T-135 | Reproducible tooling benchmark |
+| T-178 | T-136 | Cross-agent integration review |
+| T-179 | T-137 | Dependency-free stdio LSP foundation (ADR-0063) |
+| T-180 | T-138 | Standard-library and package-security design records |
+| T-181 | T-139 | File-based test runner (ADR-0064) |
+| T-182 | T-140 | Safe project build cleaning |
+| T-183 | T-141 | Conservative LSP references and rename (ADR-0065) |
 
 ## Reserved mission follow-ups
 
 | Canonical ID | Scope |
 | --- | --- |
-| T-178 | Secure PR, cross-platform, security, performance, and release workflow implementation |
-| T-179 | Integrated documentation, diagrams, examples, agent skills, and release presentation |
-| T-180 | Independent integrated-system final audit |
+| T-184 | Secure PR, cross-platform, security, performance, and release workflow implementation |
+| T-185 | Integrated documentation, diagrams, examples, agent skills, and release presentation |
+| T-186 | Independent integrated-system final audit |
+| T-187 | Tooling output confinement, explicit no-shell contract, and portable capability fixtures |
 
-New work after T-180 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
+New work after T-187 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
 
 ## ADR number allocation
 

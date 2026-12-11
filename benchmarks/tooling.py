@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import json
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -36,6 +37,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "benchmarks" / "results"
+RESULT_PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def result_path(prefix: str, suffix: str) -> Path:
+    """Returns a result path confined to benchmarks/results.
+
+    Prefixes are CLI input, so reject separators and platform-specific path
+    forms rather than allowing a relative escape from the result directory.
+    """
+    if not RESULT_PREFIX.fullmatch(prefix):
+        raise SystemExit(
+            "error: --out-prefix must be 1-128 characters of ASCII letters, "
+            "digits, dot, underscore, or hyphen, with no path separators"
+        )
+    if suffix not in {"json", "md"}:
+        raise ValueError("unsupported result suffix")
+    return RESULTS / f"{prefix}.{suffix}"
 
 
 def generate_source(lines: int, seed: int = 20261128) -> str:
@@ -66,6 +84,9 @@ def generate_source(lines: int, seed: int = 20261128) -> str:
 def run(command: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess:
     return subprocess.run(
         command,
+        # Argument vectors are used throughout. Never invoke a shell; a custom
+        # binary path is an explicitly trusted executable, not shell syntax.
+        shell=False,
         cwd=ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -136,6 +157,7 @@ def main() -> int:
 
         version = subprocess.run(
             [str(binary), "version"],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=30,
@@ -145,6 +167,7 @@ def main() -> int:
 
         unformatted_check = subprocess.run(
             [str(binary), "fmt", "--check", str(unformatted)],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=120,
@@ -156,6 +179,7 @@ def main() -> int:
 
         fmt = subprocess.run(
             [str(binary), "fmt", str(unformatted)],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=120,
@@ -167,6 +191,7 @@ def main() -> int:
 
         twice = subprocess.run(
             [str(binary), "fmt", str(formatted)],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=120,
@@ -176,6 +201,7 @@ def main() -> int:
 
         check = subprocess.run(
             [str(binary), "fmt", "--check", str(formatted)],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=120,
@@ -185,6 +211,7 @@ def main() -> int:
 
         checked = subprocess.run(
             [str(binary), "check", str(formatted)],
+            shell=False,
             capture_output=True,
             text=True,
             timeout=120,
@@ -239,8 +266,8 @@ def main() -> int:
     }
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    json_path = RESULTS / f"{args.out_prefix}.json"
-    md_path = RESULTS / f"{args.out_prefix}.md"
+    json_path = result_path(args.out_prefix, "json")
+    md_path = result_path(args.out_prefix, "md")
     json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
     rows = []
