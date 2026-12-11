@@ -2376,6 +2376,100 @@ fn remote_https_requires_an_explicit_flag() {
 }
 
 #[test]
+fn connect_timeout_ms_option_is_accepted_offline() {
+    let run = vantyx(
+        &[
+            "ai",
+            "chat",
+            "--provider",
+            "mock",
+            "--model",
+            "demo",
+            "--connect-timeout-ms",
+            "250",
+            "hello",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("[mock]"));
+}
+
+#[test]
+fn invalid_connect_timeout_ms_is_a_usage_error() {
+    for value in ["nope", "0", "-1"] {
+        let run = vantyx(
+            &[
+                "ai",
+                "chat",
+                "--provider",
+                "mock",
+                "--connect-timeout-ms",
+                value,
+                "hello",
+            ],
+            None,
+            &[],
+        );
+        assert_eq!(run.status, 64, "{value}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("--connect-timeout-ms"),
+            "{value}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn invalid_connect_timeout_env_keeps_the_default() {
+    let run = vantyx(
+        &[
+            "ai",
+            "chat",
+            "--provider",
+            "mock",
+            "--model",
+            "demo",
+            "hello",
+        ],
+        None,
+        &[("VANTYX_AI_CONNECT_TIMEOUT_MS", "nope")],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("[mock]"));
+}
+
+#[test]
+fn loopback_chat_works_with_a_custom_connect_timeout() {
+    let body = r#"{"model":"demo","choices":[{"message":{"role":"assistant","content":"loopback ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}"#;
+    let (endpoint, handle) = serve_openai_once(body);
+    let run = vantyx(
+        &[
+            "ai",
+            "chat",
+            "--provider",
+            "openai",
+            "--model",
+            "demo",
+            "--endpoint",
+            &endpoint,
+            "--connect-timeout-ms",
+            "5000",
+            "--timeout-ms",
+            "10000",
+            "hello",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert_eq!(run.stdout.trim(), "loopback ok");
+    let captured = handle.join().unwrap();
+    assert!(captured.starts_with("POST /v1/chat/completions HTTP/1.1"));
+}
+
+#[test]
 fn doctor_reports_mock_without_network() {
     let run = vantyx(&["ai", "doctor", "--provider", "mock"], None, &[]);
     assert_eq!(run.status, 0, "{}", run.stderr);

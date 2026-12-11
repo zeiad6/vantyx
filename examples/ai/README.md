@@ -2,6 +2,8 @@
 
 - `embeddings.md` — offline hash embeddings, stdin batches, a local
   OpenAI-compatible embedding server, and the bounded library cache.
+- NVIDIA NIM — an OpenAI-compatible cloud endpoint with a configurable model;
+  see `docs/ai/NIM.md` (no key is ever stored in this repository).
 - `train.jsonl` — a tiny JSONL dataset for `vantyx ai dataset`.
 - `train.schema.json` — the supported JSON Schema subset for that dataset.
 - The structured extraction walkthrough below.
@@ -85,6 +87,28 @@ ollama pull <model>
 Remote HTTPS endpoints additionally require `--allow-network`. API keys are read
 only from the environment variable named by `--api-key-env`
 (`VANTYX_AI_API_KEY_ENV` by default); they are never read from the project.
+
+## NVIDIA NIM
+
+`docs/ai/NIM.md` configures the NVIDIA NIM OpenAI-compatible endpoint
+`https://integrate.api.nvidia.com/v1` with a model you choose; nothing is
+hardcoded and no key or capability is assumed:
+
+```sh
+vantyx ai chat \
+  --provider openai \
+  --endpoint https://integrate.api.nvidia.com/v1 \
+  --model <nim-model> \
+  --api-key-env NVIDIA_API_KEY \
+  --allow-network \
+  "Summarize this file in one sentence."
+```
+
+The HTTPS connect phase is independently configurable with
+`--connect-timeout-ms` (or `VANTYX_AI_CONNECT_TIMEOUT_MS`); the default is
+min(request timeout, 10 s), clamped to 1 ms–1 h. Live NIM verification is
+currently blocked for lack of credentials; the offline and loopback checks in
+`docs/ai/NIM.md` run without any secret.
 
 ## Limits
 
