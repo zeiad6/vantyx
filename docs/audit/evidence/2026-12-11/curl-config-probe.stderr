@@ -1,0 +1,2 @@
+error: AI_E_CONNECT: curl failed for example.invalid: curl: (7) Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server 
+help: check that the local server is running, or set --endpoint to a reachable URL

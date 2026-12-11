@@ -1,0 +1,42 @@
+Baseline commit: fc159e4b10d90074ce7b008d896e2e13a741d950
+GitHub Actions run: 46195910135 (success)
+Cloud verification date: 2026-12-11 UTC
+
+Test result lines:
+test result: ok. 514 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 63 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.28s
+test result: ok. 145 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 52.16s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+GCC native:
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.18s
+
+Sanitized native:
+test result: ok. 166 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 103.41s
+
+Differential:
+100/100 differential cases agree (0 rejected by both engines)
+
+Fuzz smoke:
+OK: 9 depth/limit cases and 400 random/mutated inputs produced controlled diagnostics
+
+Streaming smoke:
+OK: http streamed 13 bytes; first delta at 0.00s, last at 1.20s
+OK: https streamed 13 bytes; first delta at 0.06s, last at 1.22s
+
+Skills:
+Validated 13 skill(s) under /workspaces/vantyx/.opencode/skills
+OK: frontmatter, required sections, size, and unique IDs are valid.
+
+Links:
+checked 138 relative links in 226 Markdown files
+OK: every relative link resolves
+
+Examples:
+examples/enums.vtx interpreter=0 build=0 native=0 diff=0
+examples/factorial.vtx interpreter=0 build=0 native=0 diff=0
+examples/fizzbuzz.vtx interpreter=0 build=0 native=0 diff=0
+examples/hello.vtx interpreter=0 build=0 native=0 diff=0
+examples/structs.vtx interpreter=0 build=0 native=0 diff=0

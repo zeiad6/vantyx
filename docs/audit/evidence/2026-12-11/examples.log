@@ -1,0 +1,5 @@
+examples/enums.vtx interpreter=0 build=0 native=0 diff=0
+examples/factorial.vtx interpreter=0 build=0 native=0 diff=0
+examples/fizzbuzz.vtx interpreter=0 build=0 native=0 diff=0
+examples/hello.vtx interpreter=0 build=0 native=0 diff=0
+examples/structs.vtx interpreter=0 build=0 native=0 diff=0

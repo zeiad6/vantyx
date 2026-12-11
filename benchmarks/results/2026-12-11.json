@@ -1,0 +1,780 @@
+{
+  "generated_at": "2026-12-11T02:23:11+00:00",
+  "repetitions": 5,
+  "warmup_runs": 1,
+  "environment": {
+    "platform": "Linux-6.8.0-1070-azure-x86_64-with-glibc2.39",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "cores": 2,
+    "memory": "8132872 kB",
+    "python": "3.14.2",
+    "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "vantyx": "vantyx 0.1.0"
+  },
+  "descriptions": {
+    "arith_loop": "1,000,000 checked Int loop iterations with multiply/modulo/add",
+    "enum_ops": "200,000 enum constructions and exhaustive payload matches",
+    "fib": "recursive fib(24), 46,368",
+    "list_ops": "150,000 list appends, indexed mutation, and sum",
+    "map_ops": "3,000 map inserts and 3,000 lookups (native/C/Rust/Python hash; interpreter linear)",
+    "struct_ops": "80,000 struct allocations, field mutations, and sum",
+    "string_ops": "15 string doublings (65,536 chars) and character scan",
+    "string_interp": "200,000 four-part string interpolations and length sums",
+    "display_ops": "10,000-int list display built and measured"
+  },
+  "results": {
+    "arith_loop": {
+      "vantyx-interp": {
+        "times_ms": [
+          580.401,
+          681.16,
+          569.205,
+          570.313,
+          576.835
+        ],
+        "median_ms": 576.835,
+        "min_ms": 569.205,
+        "max_ms": 681.16,
+        "peak_rss_mib": 3.62,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          1.923,
+          1.969,
+          2.1,
+          1.941,
+          1.968
+        ],
+        "median_ms": 1.968,
+        "min_ms": 1.923,
+        "max_ms": 2.1,
+        "peak_rss_mib": 1.88,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          229.085,
+          207.871,
+          217.683,
+          202.656,
+          204.073
+        ],
+        "median_ms": 207.871,
+        "min_ms": 202.656,
+        "max_ms": 229.085,
+        "peak_rss_mib": 9.75,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          2.039,
+          2.021,
+          2.186,
+          2.097,
+          2.039
+        ],
+        "median_ms": 2.039,
+        "min_ms": 2.021,
+        "max_ms": 2.186,
+        "peak_rss_mib": 1.5,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          2.449,
+          2.403,
+          2.42,
+          2.444,
+          2.393
+        ],
+        "median_ms": 2.42,
+        "min_ms": 2.393,
+        "max_ms": 2.449,
+        "peak_rss_mib": 2.0,
+        "exit_code": 0
+      }
+    },
+    "enum_ops": {
+      "vantyx-interp": {
+        "times_ms": [
+          674.845,
+          673.766,
+          671.385,
+          692.722,
+          667.125
+        ],
+        "median_ms": 673.766,
+        "min_ms": 667.125,
+        "max_ms": 692.722,
+        "peak_rss_mib": 3.75,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          3.022,
+          3.103,
+          3.006,
+          3.026,
+          3.137
+        ],
+        "median_ms": 3.026,
+        "min_ms": 3.006,
+        "max_ms": 3.137,
+        "peak_rss_mib": 1.75,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          144.099,
+          140.692,
+          141.084,
+          169.278,
+          137.858
+        ],
+        "median_ms": 141.084,
+        "min_ms": 137.858,
+        "max_ms": 169.278,
+        "peak_rss_mib": 10.12,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          3.538,
+          3.405,
+          3.573,
+          3.502,
+          3.682
+        ],
+        "median_ms": 3.538,
+        "min_ms": 3.405,
+        "max_ms": 3.682,
+        "peak_rss_mib": 1.5,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          3.601,
+          3.846,
+          3.888,
+          3.761,
+          3.824
+        ],
+        "median_ms": 3.824,
+        "min_ms": 3.601,
+        "max_ms": 3.888,
+        "peak_rss_mib": 2.0,
+        "exit_code": 0
+      }
+    },
+    "fib": {
+      "vantyx-interp": {
+        "times_ms": [
+          95.518,
+          94.181,
+          93.411,
+          102.338,
+          92.941
+        ],
+        "median_ms": 94.181,
+        "min_ms": 92.941,
+        "max_ms": 102.338,
+        "peak_rss_mib": 3.75,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          1.367,
+          1.328,
+          1.31,
+          1.412,
+          1.342
+        ],
+        "median_ms": 1.342,
+        "min_ms": 1.31,
+        "max_ms": 1.412,
+        "peak_rss_mib": 1.75,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          19.58,
+          19.536,
+          19.886,
+          19.801,
+          19.882
+        ],
+        "median_ms": 19.801,
+        "min_ms": 19.536,
+        "max_ms": 19.886,
+        "peak_rss_mib": 9.88,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          0.937,
+          0.921,
+          0.901,
+          0.91,
+          0.953
+        ],
+        "median_ms": 0.921,
+        "min_ms": 0.901,
+        "max_ms": 0.953,
+        "peak_rss_mib": 1.5,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          1.106,
+          1.111,
+          1.114,
+          1.113,
+          1.19
+        ],
+        "median_ms": 1.113,
+        "min_ms": 1.106,
+        "max_ms": 1.19,
+        "peak_rss_mib": 2.0,
+        "exit_code": 0
+      }
+    },
+    "list_ops": {
+      "vantyx-interp": {
+        "times_ms": [
+          226.296,
+          229.095,
+          246.573,
+          295.606,
+          220.352
+        ],
+        "median_ms": 229.095,
+        "min_ms": 220.352,
+        "max_ms": 295.606,
+        "peak_rss_mib": 13.75,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          1.774,
+          1.796,
+          1.962,
+          1.89,
+          1.831
+        ],
+        "median_ms": 1.831,
+        "min_ms": 1.774,
+        "max_ms": 1.962,
+        "peak_rss_mib": 3.25,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          80.827,
+          89.021,
+          80.721,
+          84.956,
+          82.225
+        ],
+        "median_ms": 82.225,
+        "min_ms": 80.721,
+        "max_ms": 89.021,
+        "peak_rss_mib": 15.75,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          1.696,
+          1.689,
+          1.66,
+          1.736,
+          1.695
+        ],
+        "median_ms": 1.695,
+        "min_ms": 1.66,
+        "max_ms": 1.736,
+        "peak_rss_mib": 2.62,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          1.885,
+          1.926,
+          1.894,
+          1.923,
+          2.1
+        ],
+        "median_ms": 1.923,
+        "min_ms": 1.885,
+        "max_ms": 2.1,
+        "peak_rss_mib": 3.12,
+        "exit_code": 0
+      }
+    },
+    "map_ops": {
+      "vantyx-interp": {
+        "times_ms": [
+          48.387,
+          48.535,
+          48.245,
+          54.41,
+          48.543
+        ],
+        "median_ms": 48.535,
+        "min_ms": 48.245,
+        "max_ms": 54.41,
+        "peak_rss_mib": 3.88,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          1.138,
+          1.115,
+          1.109,
+          1.115,
+          1.204
+        ],
+        "median_ms": 1.115,
+        "min_ms": 1.109,
+        "max_ms": 1.204,
+        "peak_rss_mib": 2.12,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          15.327,
+          16.183,
+          15.498,
+          15.461,
+          17.957
+        ],
+        "median_ms": 15.498,
+        "min_ms": 15.327,
+        "max_ms": 17.957,
+        "peak_rss_mib": 10.25,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          0.895,
+          0.879,
+          0.891,
+          0.881,
+          0.879
+        ],
+        "median_ms": 0.881,
+        "min_ms": 0.879,
+        "max_ms": 0.895,
+        "peak_rss_mib": 1.62,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          1.227,
+          1.172,
+          1.174,
+          1.199,
+          1.275
+        ],
+        "median_ms": 1.199,
+        "min_ms": 1.172,
+        "max_ms": 1.275,
+        "peak_rss_mib": 2.25,
+        "exit_code": 0
+      }
+    },
+    "struct_ops": {
+      "vantyx-interp": {
+        "times_ms": [
+          268.492,
+          262.979,
+          279.092,
+          256.674,
+          270.806
+        ],
+        "median_ms": 268.492,
+        "min_ms": 256.674,
+        "max_ms": 279.092,
+        "peak_rss_mib": 43.12,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          4.103,
+          4.127,
+          4.139,
+          4.352,
+          4.205
+        ],
+        "median_ms": 4.139,
+        "min_ms": 4.103,
+        "max_ms": 4.352,
+        "peak_rss_mib": 4.88,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          81.847,
+          83.445,
+          83.936,
+          90.038,
+          82.898
+        ],
+        "median_ms": 83.445,
+        "min_ms": 81.847,
+        "max_ms": 90.038,
+        "peak_rss_mib": 19.25,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          4.622,
+          4.462,
+          5.49,
+          4.525,
+          4.639
+        ],
+        "median_ms": 4.622,
+        "min_ms": 4.462,
+        "max_ms": 5.49,
+        "peak_rss_mib": 4.5,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          5.028,
+          4.831,
+          5.029,
+          4.961,
+          4.886
+        ],
+        "median_ms": 4.961,
+        "min_ms": 4.831,
+        "max_ms": 5.029,
+        "peak_rss_mib": 5.0,
+        "exit_code": 0
+      }
+    },
+    "string_ops": {
+      "vantyx-interp": {
+        "times_ms": [
+          33.643,
+          33.55,
+          34.186,
+          34.056,
+          33.073
+        ],
+        "median_ms": 33.643,
+        "min_ms": 33.073,
+        "max_ms": 34.186,
+        "peak_rss_mib": 10.0,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          1.386,
+          1.345,
+          1.362,
+          1.58,
+          1.398
+        ],
+        "median_ms": 1.386,
+        "min_ms": 1.345,
+        "max_ms": 1.58,
+        "peak_rss_mib": 1.88,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          18.471,
+          18.466,
+          18.437,
+          18.904,
+          19.41
+        ],
+        "median_ms": 18.471,
+        "min_ms": 18.437,
+        "max_ms": 19.41,
+        "peak_rss_mib": 9.88,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          0.853,
+          0.84,
+          0.872,
+          0.818,
+          0.831
+        ],
+        "median_ms": 0.84,
+        "min_ms": 0.818,
+        "max_ms": 0.872,
+        "peak_rss_mib": 1.5,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          1.159,
+          1.15,
+          1.207,
+          1.186,
+          1.509
+        ],
+        "median_ms": 1.186,
+        "min_ms": 1.15,
+        "max_ms": 1.509,
+        "peak_rss_mib": 2.12,
+        "exit_code": 0
+      }
+    },
+    "string_interp": {
+      "vantyx-interp": {
+        "times_ms": [
+          224.78,
+          229.943,
+          224.32,
+          226.187,
+          227.823
+        ],
+        "median_ms": 226.187,
+        "min_ms": 224.32,
+        "max_ms": 229.943,
+        "peak_rss_mib": 3.75,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          40.732,
+          42.885,
+          43.612,
+          40.67,
+          41.598
+        ],
+        "median_ms": 41.598,
+        "min_ms": 40.67,
+        "max_ms": 43.612,
+        "peak_rss_mib": 17.12,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          71.791,
+          72.646,
+          70.935,
+          71.881,
+          71.264
+        ],
+        "median_ms": 71.791,
+        "min_ms": 70.935,
+        "max_ms": 72.646,
+        "peak_rss_mib": 9.75,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          17.813,
+          17.788,
+          17.849,
+          17.812,
+          17.743
+        ],
+        "median_ms": 17.812,
+        "min_ms": 17.743,
+        "max_ms": 17.849,
+        "peak_rss_mib": 1.5,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          16.886,
+          16.877,
+          17.055,
+          16.924,
+          16.909
+        ],
+        "median_ms": 16.909,
+        "min_ms": 16.877,
+        "max_ms": 17.055,
+        "peak_rss_mib": 2.0,
+        "exit_code": 0
+      }
+    },
+    "display_ops": {
+      "vantyx-interp": {
+        "times_ms": [
+          6.996,
+          6.968,
+          6.842,
+          7.111,
+          6.98
+        ],
+        "median_ms": 6.98,
+        "min_ms": 6.842,
+        "max_ms": 7.111,
+        "peak_rss_mib": 4.12,
+        "exit_code": 0
+      },
+      "vantyx-native": {
+        "times_ms": [
+          2.055,
+          1.93,
+          1.927,
+          1.939,
+          2.028
+        ],
+        "median_ms": 1.939,
+        "min_ms": 1.927,
+        "max_ms": 2.055,
+        "peak_rss_mib": 2.0,
+        "exit_code": 0
+      },
+      "python": {
+        "times_ms": [
+          14.795,
+          15.032,
+          15.009,
+          14.873,
+          15.023
+        ],
+        "median_ms": 15.009,
+        "min_ms": 14.795,
+        "max_ms": 15.032,
+        "peak_rss_mib": 10.25,
+        "exit_code": 0
+      },
+      "c": {
+        "times_ms": [
+          1.356,
+          1.316,
+          1.312,
+          1.423,
+          1.356
+        ],
+        "median_ms": 1.356,
+        "min_ms": 1.312,
+        "max_ms": 1.423,
+        "peak_rss_mib": 1.62,
+        "exit_code": 0
+      },
+      "rust": {
+        "times_ms": [
+          1.297,
+          1.302,
+          1.535,
+          1.3,
+          1.275
+        ],
+        "median_ms": 1.3,
+        "min_ms": 1.275,
+        "max_ms": 1.535,
+        "peak_rss_mib": 2.25,
+        "exit_code": 0
+      }
+    }
+  },
+  "builds": {
+    "arith_loop": {
+      "vantyx-native": 0.16029873500019676,
+      "c": 0.07651525800019954,
+      "rust": 0.09320199399962803
+    },
+    "enum_ops": {
+      "vantyx-native": 0.17030210699977033,
+      "c": 0.07944892100022116,
+      "rust": 0.09773341399977653
+    },
+    "fib": {
+      "vantyx-native": 0.16579919800005882,
+      "c": 0.07692932100007965,
+      "rust": 0.08825984599980075
+    },
+    "list_ops": {
+      "vantyx-native": 0.1696733389999281,
+      "c": 0.08049517299969011,
+      "rust": 0.10683377099985591
+    },
+    "map_ops": {
+      "vantyx-native": 0.31243245099994965,
+      "c": 0.08832180099989273,
+      "rust": 0.22615117800023654
+    },
+    "struct_ops": {
+      "vantyx-native": 0.18161093499975323,
+      "c": 0.08134316499990746,
+      "rust": 0.11214366700005485
+    },
+    "string_ops": {
+      "vantyx-native": 0.17571021999992809,
+      "c": 0.08317606300033731,
+      "rust": 0.11295736200008832
+    },
+    "string_interp": {
+      "vantyx-native": 0.17454872700000124,
+      "c": 0.0730439940002725,
+      "rust": 0.10183301000006395
+    },
+    "display_ops": {
+      "vantyx-native": 0.24157182099997954,
+      "c": 0.07771714999989854,
+      "rust": 0.1222278320001351
+    }
+  },
+  "sizes": {
+    "arith_loop": {
+      "vantyx-source": 147,
+      "vantyx-native": 17176,
+      "c": 16016,
+      "rust": 4493248
+    },
+    "enum_ops": {
+      "vantyx-source": 652,
+      "vantyx-native": 17304,
+      "c": 16016,
+      "rust": 4493256
+    },
+    "fib": {
+      "vantyx-source": 120,
+      "vantyx-native": 17304,
+      "c": 16040,
+      "rust": 4493104
+    },
+    "list_ops": {
+      "vantyx-source": 263,
+      "vantyx-native": 17272,
+      "c": 16168,
+      "rust": 4494328
+    },
+    "map_ops": {
+      "vantyx-source": 234,
+      "vantyx-native": 22200,
+      "c": 16264,
+      "rust": 4516272
+    },
+    "struct_ops": {
+      "vantyx-source": 363,
+      "vantyx-native": 17272,
+      "c": 16168,
+      "rust": 4494720
+    },
+    "string_ops": {
+      "vantyx-source": 224,
+      "vantyx-native": 17368,
+      "c": 16216,
+      "rust": 4494072
+    },
+    "string_interp": {
+      "vantyx-source": 187,
+      "vantyx-native": 17280,
+      "c": 16056,
+      "rust": 4495560
+    },
+    "display_ops": {
+      "vantyx-source": 140,
+      "vantyx-native": 21840,
+      "c": 16152,
+      "rust": 4497200
+    }
+  },
+  "verification": "all implementations produced identical stdout"
+}
