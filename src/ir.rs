@@ -2,8 +2,9 @@
 //!
 //! The IR is deliberately small: it covers the statically typed subset of
 //! Vantyx that the C backend can lower without a dynamic value representation.
-//! `List[T]` is supported for statically known `T`; `Any` and `Map` are
-//! rejected with `E0401` instead of being silently miscompiled.
+//! `List[T]` and statically typed `Map[K,V]` are supported; `Any` (including
+//! dynamic maps such as `Map[Any, *]`) is rejected with `E0401` instead of
+//! being silently miscompiled.
 //!
 //! The interpreter remains the semantic oracle. Differential tests compare
 //! native output against interpreter output for the supported subset.
@@ -1168,36 +1169,65 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Lowers a `let`/`var` initializer. When it is `operand?`, emits a `Try`
+    /// statement that binds the payload to a fresh temporary and returns that
+    /// temporary; otherwise lowers the expression directly. Any emitted `Try`
+    /// statement is appended to `prelude` so statement order is preserved.
+    fn lower_try_init(
+        &mut self,
+        init: &Expr,
+        prelude: &mut Vec<IrStmt>,
+    ) -> Result<IrExpr, IrError> {
+        let init = match &init.kind {
+            ExprKind::Try { expr: operand } => {
+                let (try_stmt, binding) = self.lower_try(operand, init.span, true)?;
+                let (temp, temp_ty) = binding.expect("a `?` binding always requests a payload");
+                prelude.push(try_stmt);
+                IrExpr {
+                    kind: IrExprKind::Var(temp),
+                    ty: temp_ty,
+                    span: init.span,
+                }
+            }
+            _ => self.lower_expr(init)?,
+        };
+        Ok(init)
+    }
+
+    /// Resolves the declared type of a binding, falling back to the
+    /// initializer's inferred type, and checks that the initializer is
+    /// assignable to it. `stmt_span` locates type-resolution errors and
+    /// `init_span` locates the assignability check, matching the source
+    /// locations the checker reported.
+    fn resolve_binding_type(
+        &self,
+        ty: &Option<TypeExpr>,
+        init_ty: &IrType,
+        stmt_span: Span,
+        init_span: Span,
+        context: &str,
+    ) -> Result<IrType, IrError> {
+        let declared = match ty {
+            Some(expr) => Some(self.resolve_type(expr)?),
+            None => None,
+        };
+        match declared {
+            Some(ty) => {
+                let expected = self.native_type(&ty, stmt_span, context)?;
+                self.expect_assignable(init_ty, &expected, init_span)?;
+                Ok(expected)
+            }
+            None => Ok(init_ty.clone()),
+        }
+    }
+
     fn lower_stmt(&mut self, stmt: &Stmt, top_level: bool) -> Result<Vec<IrStmt>, IrError> {
         match &stmt.kind {
             StmtKind::Let { name, ty, init, .. } => {
                 let mut prelude = Vec::new();
-                let init = match &init.kind {
-                    ExprKind::Try { expr: operand } => {
-                        let (try_stmt, binding) = self.lower_try(operand, init.span, true)?;
-                        let (temp, temp_ty) =
-                            binding.expect("a `?` binding always requests a payload");
-                        prelude.push(try_stmt);
-                        IrExpr {
-                            kind: IrExprKind::Var(temp),
-                            ty: temp_ty,
-                            span: init.span,
-                        }
-                    }
-                    _ => self.lower_expr(init)?,
-                };
-                let declared = match ty {
-                    Some(expr) => Some(self.resolve_type(expr)?),
-                    None => None,
-                };
-                let ty = match declared {
-                    Some(ty) => {
-                        let expected = self.native_type(&ty, stmt.span, "binding")?;
-                        self.expect_assignable(&init.ty, &expected, init.span)?;
-                        expected
-                    }
-                    None => init.ty.clone(),
-                };
+                let init = self.lower_try_init(init, &mut prelude)?;
+                let ty =
+                    self.resolve_binding_type(ty, &init.ty, stmt.span, init.span, "binding")?;
                 if top_level && self.local_scopes.is_empty() {
                     // Top-level bindings are file-scope globals. Their
                     // declaration is the only write allowed before the global
@@ -1227,32 +1257,9 @@ impl<'a> Builder<'a> {
                 pattern, ty, init, ..
             } => {
                 let mut prelude = Vec::new();
-                let init = match &init.kind {
-                    ExprKind::Try { expr: operand } => {
-                        let (try_stmt, binding) = self.lower_try(operand, init.span, true)?;
-                        let (temp, temp_ty) =
-                            binding.expect("a `?` binding always requests a payload");
-                        prelude.push(try_stmt);
-                        IrExpr {
-                            kind: IrExprKind::Var(temp),
-                            ty: temp_ty,
-                            span: init.span,
-                        }
-                    }
-                    _ => self.lower_expr(init)?,
-                };
-                let declared = match ty {
-                    Some(expr) => Some(self.resolve_type(expr)?),
-                    None => None,
-                };
-                let value_ty = match declared {
-                    Some(ty) => {
-                        let expected = self.native_type(&ty, stmt.span, "binding")?;
-                        self.expect_assignable(&init.ty, &expected, init.span)?;
-                        expected
-                    }
-                    None => init.ty.clone(),
-                };
+                let init = self.lower_try_init(init, &mut prelude)?;
+                let value_ty =
+                    self.resolve_binding_type(ty, &init.ty, stmt.span, init.span, "binding")?;
                 let temp = self.fresh_temp();
                 prelude.push(IrStmt {
                     kind: IrStmtKind::Let {
@@ -1330,44 +1337,7 @@ impl<'a> Builder<'a> {
                 body,
                 ..
             } => self.lower_for(stmt.span, pattern, iter, body),
-            StmtKind::Return(value) => {
-                let value = match value {
-                    Some(expr) => Some(self.lower_expr(expr)?),
-                    None => None,
-                };
-                match (&self.current_return, &value) {
-                    (IrType::Unit, None) => {}
-                    (IrType::Unit, Some(_)) => {
-                        return Err(IrError::unsupported(
-                            "returning a value from a Unit function",
-                            stmt.span,
-                            "use a bare `return` in a Unit function",
-                        ));
-                    }
-                    (_, None) => {
-                        return Err(IrError::internal(
-                            "missing return value in a function with a non-Unit return type",
-                            stmt.span,
-                        ));
-                    }
-                    (_, Some(value)) => {
-                        if value.ty != self.current_return {
-                            return Err(IrError::internal(
-                                format!(
-                                    "return type mismatch: expected `{}`, found `{}`",
-                                    self.current_return.name(),
-                                    value.ty.name()
-                                ),
-                                stmt.span,
-                            ));
-                        }
-                    }
-                }
-                Ok(vec![IrStmt {
-                    kind: IrStmtKind::Return(value),
-                    span: stmt.span,
-                }])
-            }
+            StmtKind::Return(value) => self.lower_return(value, stmt.span),
             StmtKind::Break => Ok(vec![IrStmt {
                 kind: IrStmtKind::Break,
                 span: stmt.span,
@@ -1384,6 +1354,47 @@ impl<'a> Builder<'a> {
                 }])
             }
         }
+    }
+
+    /// Lowers a `return` statement, checking the value against the enclosing
+    /// function's return type and producing `IrStmtKind::Return`.
+    fn lower_return(&mut self, value: &Option<Expr>, span: Span) -> Result<Vec<IrStmt>, IrError> {
+        let value = match value {
+            Some(expr) => Some(self.lower_expr(expr)?),
+            None => None,
+        };
+        match (&self.current_return, &value) {
+            (IrType::Unit, None) => {}
+            (IrType::Unit, Some(_)) => {
+                return Err(IrError::unsupported(
+                    "returning a value from a Unit function",
+                    span,
+                    "use a bare `return` in a Unit function",
+                ));
+            }
+            (_, None) => {
+                return Err(IrError::internal(
+                    "missing return value in a function with a non-Unit return type",
+                    span,
+                ));
+            }
+            (_, Some(value)) => {
+                if value.ty != self.current_return {
+                    return Err(IrError::internal(
+                        format!(
+                            "return type mismatch: expected `{}`, found `{}`",
+                            self.current_return.name(),
+                            value.ty.name()
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(vec![IrStmt {
+            kind: IrStmtKind::Return(value),
+            span,
+        }])
     }
 
     fn declare_global_use(&mut self, _name: &str) {
