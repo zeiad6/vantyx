@@ -1,0 +1,14 @@
+fmt	0
+build	0
+test	0
+fuzzer-self-tests	0
+fuzz-smoke	0
+skill-validation	0
+differential-fuzz	0
+streaming-smoke	0
+clippy	0
+release-build	0
+gcc-native	0
+sanitized-native	0
+links	0
+curl-config-regression	0

@@ -113,3 +113,14 @@ Negative:
   approved cloud endpoint is available.
 - Consider SSE `event:`/`id:` fields only if a provider requires them; the
   current adapter consumes `data:` frames and comments.
+
+## Amendment — bounded streamed tool calls and cancellation (2026-12-11)
+
+The original decision above deliberately rejected tool calls in streamed responses. That boundary was subsequently lifted by canonical tasks T-160 and T-161, not removed silently:
+
+- `src/ai/stream.rs` assembles a bounded number of tool calls and fragments, requires unique non-empty identifiers and names, and validates complete JSON arguments before any tool executes. Missing, duplicate, malformed, incomplete, or oversized calls fail closed.
+- `src/ai/openai.rs` validates buffered and streamed tool responses and rejects incomplete terminal streams instead of treating them as final answers.
+- A shared cancellation token is checked around provider calls and between stream frames. Cancellation stops retries and further tools, but does not roll back a completed tool or promise partial token accounting. Interactive CLI cancellation remains unimplemented.
+- Loopback tests and the full integrated cloud suite cover these paths. The independent AI security review accepted the implementation with the separate bounded-stdin follow-up recorded as T-169.
+
+The original rejection remains the historical decision context; current behavior is bounded assembly with explicit validation, not unrestricted streamed tool execution.

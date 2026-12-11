@@ -1290,3 +1290,96 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: No new assertions; the existing e2e and native suites are the regression. Direct runs of the built test binaries with `TMPDIR=/proc TMP=/proc TEMP=/proc` passed 137/137 e2e and 165/165 native.
 - Verification: 2026-11-28 — `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check --all` clean; `cargo build --release` succeeded; the targeted `utf8_bom` and `build_refuses_to_overwrite_a_source_file` tests passed; direct e2e binary with `/proc` temp variables = 137 passed; direct native binary with `/proc` temp variables = 165 passed; full `cargo test` = 789 passed (425 library unit + 15 CLI unit + 47 AI integration + 137 e2e + 165 native, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 165 passed; sanitized native (ASan + UBSan, leak detection disabled) = 165 passed; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; fuzz smoke passed; 13 skills; 132 links in 209 Markdown files.
 - Scope limits: Only test-spawned processes are controlled. `cargo test` itself still uses the ambient temp directory for its own bookkeeping, and a manual `rustc` build without Cargo falls back to the process temp directory. The private root is removed at process start, not at process exit, so completed runs leave artifacts under the target directory.
+
+### T-160 — Stream bounded tool-call assembly
+- Priority: P1 (AI streaming correctness)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-129 proposal
+- Description: Assemble provider tool-call fragments into complete, validated calls instead of rejecting or dropping streamed tool calls.
+- Acceptance: Unique non-empty identifiers/names, bounded fragments and totals, strict JSON arguments at completion, malformed or incomplete calls rejected, and no execution of partial batches.
+- Implementation: `src/ai/stream.rs`, `src/ai/openai.rs`, `src/ai/agent.rs`, and loopback coverage in `tests/ai.rs`.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed and independent security review accepted with follow-ups. Original main evidence was 904 tests before integration.
+- Scope limits: Provider/library capability only; no interactive cancellation keybinding or live NIM evidence.
+
+### T-161 — Add cancellable streaming and streamed agent turns
+- Priority: P2 (AI execution control)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-130 proposal
+- Description: Add a shared cancellation token and opt-in streamed agent events with complete tool-call assembly before execution.
+- Acceptance: Cancellation is checked before/after calls and between frames, stops retries and further tools, and does not claim rollback of completed tools or partial token accounting.
+- Implementation: `src/ai/stream.rs`, `src/ai/openai.rs`, `src/ai/agent.rs`, and cancellation tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Interactive CLI cancellation is absent; cancellation is cooperative.
+
+### T-162 — Add structured retrieval filters
+- Priority: P2 (retrieval control)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-131 proposal
+- Description: Add bounded source-prefix, exclusion-prefix, and extension selectors to local retrieval.
+- Acceptance: Filters are validated and applied before top-k with deterministic results and no path-authorization claim.
+- Implementation: `src/ai/rag.rs`, `src/ai_cli.rs`, and retrieval integration tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Metadata selectors only, not access control or arbitrary metadata queries.
+
+### T-163 — Verify grounded answers with citations and exact quotes
+- Priority: P1 (grounded AI output)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the grounded-answer branch-local T-132 proposal
+- Description: Generate bounded answers from retrieved sources and verify citation identifiers and exact supporting quotes.
+- Acceptance: Missing/incomplete sources, invalid citations, and unsupported exact quotes are rejected or reported without claiming semantic entailment.
+- Implementation: `src/ai/grounded.rs`, `src/ai_cli.rs` `ask`, and offline fixtures.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Citation bookkeeping only; no semantic truth, confidence, or answer-quality proof.
+
+### T-164 — Add exact-text retrieval deduplication
+- Priority: P2 (retrieval quality)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-133 proposal
+- Description: Add opt-in exact-text result deduplication after complete ranking, preserving the highest-ranked copy.
+- Acceptance: Deduplication never truncates the candidate ranking to a per-mode prefix, remains deterministic, and composes correctly with hybrid search and MMR.
+- Implementation: `src/ai/rag.rs`, `src/ai_cli.rs`, and retrieval tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Exact normalized text only; no canonicalization or near-duplicate detection.
+
+### T-165 — Report binary NDCG in retrieval evaluation
+- Priority: P3 (retrieval evaluation)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-134 proposal
+- Description: Add binary normalized discounted cumulative gain alongside recall, precision, MRR, and per-query hits.
+- Acceptance: Deterministic NDCG@k over the documented binary relevance fixture with no claim of graded human relevance or answer quality.
+- Implementation: `src/ai/rag.rs` and evaluation fixtures.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: Binary relevance only.
+
+### T-166 — Persist and resume bounded agent checkpoints
+- Priority: P1 (agent execution continuity)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the branch-local T-135 proposal
+- Description: Save bounded metadata-only agent state and resume with provider/model/system-prompt compatibility checks and the original budgets.
+- Acceptance: Strict size/schema validation, owner-only atomic writes, bounded replay, cancellation, and loop detection; no payloads or secrets are serialized.
+- Implementation: `src/ai/agent.rs`, `src/ai/atomic.rs`, and checkpoint tests.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: State is not encrypted and a crash during a tool batch can repeat that batch; no exactly-once claim.
+
+### T-167 — Add an integrity-checked model cache
+- Priority: P1 (offline model management)
+- Status: VERIFIED in the AI integration on 2026-12-11; canonical ID for the model-management branch-local T-132 proposal
+- Description: Add explicit manifest-driven `pull`, `verify`, and `remove` with size, format, path, and SHA-256 checks.
+- Acceptance: Bounded downloads, owner-only exclusive staging, atomic installation, path/symlink confinement, installed-manifest validation, and no model execution.
+- Implementation: `src/ai/model_store.rs`, `src/ai/model.rs`, `src/ai_cli.rs`, and `tests/ai.rs`.
+- Verification: Merged in `43ca334`; full cloud suite 1006 passed.
+- Scope limits: No `info` command, signature verification, license-policy enforcement, archive extraction, or model execution.
+
+### T-168 — Integrate later AI transport and resource hardening
+- Priority: P1 (AI security and robustness)
+- Status: VERIFIED on 2026-12-11; merge `43ca334`; GitHub Actions run 48709403353 green
+- Description: Integrate the later AI branch's security and correctness fixes rather than duplicating them.
+- Acceptance: Curl configuration disabled; UTF-8-safe repair; complete tool responses; checked JSON integer conversions; redacted secrets; verified loopback addresses; strict framing; exclusive atomic writes; actual-byte limits; finite vector math; bounded retries/streams; failed tool-call accounting; and RAG/agent correctness.
+- Implementation: Later AI tip `6960af1` merged into `mission/integrated-audit-2026-12`, including `src/ai/atomic.rs` and `src/ai/bounded_io.rs`.
+- Tests: Unit and loopback coverage for every area, including curl argv, multibyte repair, malformed tools, integer bounds, redaction, resolved addresses, framing, temporary links, bounded readers, large vectors, retries, and failed-call limits.
+- Verification: 1006 tests passed (612 library + 16 CLI + 67 AI + 145 e2e + 166 native); GCC and ASan/UBSan native 166 each; 100/100 differential cases; full format/build/lint/fuzz/streaming/skill/link gates green; independent security verdict ACCEPT WITH FOLLOW-UPS. The safe `.curlrc` proxy probe changed from proxy consumption on main to proxy rejection/ignoring after the merge.
+- Scope limits: Live NIM remains unverified. The independent review found one pre-existing unbounded-stdin issue, fixed separately in T-169.
+
+### T-169 — Bound standard input before decoding
+- Priority: P1 (AI CLI resource safety)
+- Status: VERIFIED on 2026-12-11; commit pending; CI pending
+- Description: `read_stdin` previously read all input before applying its 1 MiB limit, allowing large or endless input to exhaust memory.
+- Acceptance: Read at most 1 MiB + 1 before UTF-8 decoding; accept exactly 1 MiB, reject larger input with exit 64 and the existing message, preserve invalid-UTF-8/I/O exit 1, and stop an infinite reader at the cap.
+- Dependencies: T-168 and independent AI review F15.
+- Implementation: `src/ai_cli.rs` adds `MAX_STDIN_BYTES`, `read_bounded_text` using `Read::take`, and a testable `read_stdin_from` wrapper with unchanged public CLI behavior.
+- Tests: `stdin_accepts_exactly_one_mebibyte`, `stdin_rejects_more_than_one_mebibyte_with_exit_64`, `stdin_read_stops_at_the_cap_on_an_infinite_reader`, and `stdin_keeps_invalid_utf8_as_exit_1`.
+- Verification: 2026-12-11 — `cargo test` = 1010 passed (612 library + 20 CLI + 67 AI + 145 e2e + 166 native, 0 failed); `cargo fmt --check --all` and `cargo clippy --all-targets --locked -- -D warnings` clean; independent reviewer ACCEPT after inspecting the actual modified file.
+- Scope limits: Invalid UTF-8 wholly beyond the cap is not read and therefore over-limit exit 64 takes precedence; invalid UTF-8 within the capped prefix retains exit 1. No unbounded-stream prompt is accepted.

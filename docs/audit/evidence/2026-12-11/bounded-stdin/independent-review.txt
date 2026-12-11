@@ -1,0 +1,2 @@
+Verdict: ACCEPT.
+The independent reviewer inspected the exact modified src/ai_cli.rs and confirmed Read::take precedes read_to_string, the 1 MiB + 1 cap, exact-limit acceptance, over-limit exit 64, infinite-reader termination at the cap, and invalid-UTF-8/I/O exit 1. Invalid UTF-8 wholly beyond the cap is deliberately not read, so over-limit takes precedence.

@@ -177,7 +177,7 @@ privilege, and honest documentation of residual risk.
 - Checkpoint encryption or OS-level key wrapping.
 - A concurrency limiter and backpressure.
 - OS/process sandboxing for tools.
-- Model download checksums, signatures, and license gates.
+- Model download signatures and license-policy enforcement (size and SHA-256 checks are implemented).
 - A dedicated prompt-injection fixture corpus and retrieval trust labels for
   retrieved content.
 - Encryption or access-control policy for persisted RAG indexes beyond file
@@ -193,14 +193,14 @@ privilege, and honest documentation of residual risk.
 | T-AI-03 | Tool abuse | Model calls a file tool on `/etc/shadow` | Capability allowlist, path roots, canonicalization, deny traversal | A permitted root may still contain sensitive files |
 | T-AI-04 | Unauthorized network | Tool exfiltrates data to an attacker host | Host allowlist, explicit `--allow-network`, no redirects, HTTPS-only off-loopback, resolved-address loopback check | Allowed hosts can be compromised |
 | T-AI-05 | Shell execution | Model runs `rm -rf` | Shell tool disabled by default; explicit capability and approval; no shell interpolation | An approved shell is powerful by design |
-| T-AI-06 | Secret leakage | API key appears in logs or errors | Env/keyring only, redaction, no payload logging by default, error sanitization | Process inspection by the same user |
+| T-AI-06 | Secret leakage | API key appears in logs or errors | Environment-only secrets (keyring planned), redaction, no payload logging by default, error sanitization | Process inspection by the same user |
 | T-AI-07 | Data exfiltration via prompts | Secrets pasted into a cloud prompt | Local-first default, explicit provider choice, payload preview, no automatic context upload | User can still choose to send data |
 | T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, recent-window repeated-batch detection (`AI_E_LOOP`), bounded provider retries (max 8) | A long but bounded run can still cost money |
-| T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, tool-result cap (256 KiB), concurrency limit, backpressure | Local model may still consume host memory |
+| T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, tool-result cap (256 KiB); concurrency limiter and backpressure are planned | Local model may still consume host memory |
 | T-AI-10 | Malicious model file | Crafted GGUF exploits the loader | No automatic download; checksum/size; trusted source; never execute model files as code | A loader bug remains possible |
 | T-AI-11 | Tool-result manipulation | Retrieved text claims a successful action | Tool results are data; state changes only through validated tools; log the call and result | Model may misreport what happened |
 | T-AI-12 | Privilege escalation | Tool spawns a process with broader rights | No inherited capabilities; process sandbox future; deny by default | Host process rights are the ceiling |
-| T-AI-13 | Cross-tenant leakage | Shared cache returns another user's context | Cache keys include tenant/scope; no global prompt cache by default | Misconfigured deployment |
+| T-AI-13 | Cross-tenant leakage | Shared cache returns another user's context | Process-local cache keys include model, dimensions, and text; no tenant/scope isolation or global prompt cache by default | Misconfigured deployment |
 | T-AI-14 | Unsafe generated code | Model writes code that is executed | Never auto-execute generated text; require validation/approval; sandbox future | Approved code can be malicious |
 | T-AI-15 | Denial of service via schema | Pathological JSON Schema or regex | Schema size/depth limits; no unbounded regex; validation time budget | Complex schemas can be slow |
 | T-AI-16 | Dependency compromise | A new AI crate pulls a malicious transitive dependency | Zero-dependency core; ADR for any addition; lockfile and review | Optional features expand the surface |

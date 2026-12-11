@@ -217,7 +217,112 @@ No Critical code vulnerability was confirmed during Phase Zero. High-severity in
 - **Correction:** Reuse and improve project skills; add a small project-local release/CI skill if a repeated workflow emerges. Reassess external options only against a concrete missing capability, license, source reputation, and validation plan.
 - **Verification:** Updated `docs/AGENT_SKILLS.md` records purpose, activation, owner, and validation status; no package installer was executed.
 
-## 4. Rejected or unproven allegations
+## 4. AI host findings register
+
+The scoped AI review found the following additional baseline issues. Reproductions below were source-derived during Phase Zero unless a cloud probe is named. Merge `43ca334` contains the referenced corrections and its full cloud gate passed; the independent source review returned ACCEPT WITH FOLLOW-UPS. These resolutions do not make later core/tooling work part of main.
+
+### F-015 — Medium — Structured-output repair can panic at a UTF-8 boundary (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/extract.rs:214-223`.
+- **Explanation / impact:** `invalid.truncate(8192)` panics when byte 8192 splits a multibyte scalar. Provider-controlled output can therefore abort the process during repair; release uses `panic = "abort"`.
+- **Reproduction:** use invalid output of 8,191 ASCII bytes followed by `é` and at least one further byte, with one repair attempt. The baseline runtime probe was not separately executed; the boundary condition is deterministic from `String::truncate`.
+- **Correction / verification:** walk back with `is_char_boundary` before truncation. The merged unit test `truncates_multibyte_repair_context_at_a_char_boundary` passed in the full AI-integrated `cargo test`.
+
+### F-016 — Medium — Malformed tool calls can be silently discarded (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/openai.rs:1040-1060` and streamed assembly paths.
+- **Explanation / impact:** missing function names or incomplete arguments could be dropped, causing an agent to misread a malformed tool response as a final answer.
+- **Reproduction:** return a tool call without `function.name`, duplicate/incomplete identifiers, or invalid JSON arguments; require an error instead of omission.
+- **Correction / verification:** reject malformed buffered and streamed calls at completion. Merged tests for malformed calls, incomplete streams, and invalid arguments passed.
+
+### F-017 — Low — Floating JSON numbers can saturate to a bogus integer (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/json.rs:45`, `JsonNumber::as_u64` float arm.
+- **Explanation / impact:** `Some(value as u64)` can turn `1e300` into `u64::MAX`, accepting nonsensical provider usage/index values.
+- **Reproduction:** require `as_u64(Float(1e300)) == None` and check the adjacent 64-bit boundaries.
+- **Correction / verification:** use explicit bounds plus a float-to-integer-to-float round-trip check. Merged range tests passed.
+
+### F-018 — Low — Transport error redaction misses bare secrets and overlapping values (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/http.rs:828-838` and `src/ai/redact.rs:12-20`.
+- **Explanation / impact:** curl stderr was sanitized without the configured secret, and shorter overlapping secrets could survive replacement fragments in diagnostics.
+- **Reproduction:** inject a sentinel secret and bearer token into a controlled failure and require neither full nor partial values in output; test two overlapping sentinels.
+- **Correction / verification:** thread secrets through transport failures, redact bearer tokens, and replace longest secrets first. Merged redaction tests passed.
+
+### F-019 — Low — Loopback policy checked the hostname, not resolved addresses (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/http.rs:469-514` and host policy checks.
+- **Explanation / impact:** a poisoned local resolver could map an allowed hostname to a non-loopback address and receive plaintext HTTP credentials/content.
+- **Reproduction:** resolve an allowed test hostname to both `192.0.2.10` and `127.0.0.1`; require the remote address to be discarded and connection refused if none remains.
+- **Correction / verification:** filter every resolved address with `ip().is_loopback()`. Merged address-filter tests passed.
+
+### F-020 — Low — Predictable temporary writes can follow a planted symlink (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/rag.rs:1680` and `src/ai/agent.rs:398` persistence paths.
+- **Explanation / impact:** `create(true).truncate(true)` on predictable temporary names could follow a pre-planted symlink and overwrite another same-user file.
+- **Reproduction:** pre-create the temporary path as a symlink to a sentinel and require refusal without modifying the sentinel.
+- **Correction / verification:** use owner-only `create_new` same-directory temporaries and rename. Merged atomic tests cover legacy symlink refusal and target-symlink replacement.
+
+### F-021 — Low — File-size checks can be bypassed by growth after metadata inspection (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/tools.rs:485-492`, `src/ai/dataset.rs:820,1718`, and model inspection readers.
+- **Explanation / impact:** metadata-length checks do not bound bytes subsequently read from a growing/special file, causing excess I/O or allocation and inconsistent provenance.
+- **Reproduction:** use a reader that yields more than its initial metadata or never EOFs; require stopping at the cap and a changed-file error where applicable.
+- **Correction / verification:** bound actual bytes read and compare consumed bytes/digests with the opened metadata. Merged bounded-reader and changed-file tests passed.
+
+### F-022 — Low — Finite large embedding values can produce non-finite ranking scores (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/embedding.rs:45-68,168-196`.
+- **Explanation / impact:** f32 squaring/accumulation can overflow to infinity/NaN, corrupting cosine/Euclidean ranking even when each input component is finite.
+- **Reproduction:** use large finite components around `1e30`; require finite deterministic similarity/distance or an explicit rejection.
+- **Correction / verification:** accumulate in f64 and reject non-finite intermediate results. Merged large-vector tests passed.
+
+### F-023 — Low — Ambiguous HTTP response framing was accepted (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/http.rs:931-996`.
+- **Explanation / impact:** accepting both `Transfer-Encoding: chunked` and `Content-Length` can produce client/body-boundary disagreements.
+- **Reproduction:** return TE+CL, conflicting content lengths, or unsupported transfer codings on loopback; require a protocol error.
+- **Correction / verification:** use one strict framing decision for buffered and streaming bodies. Merged framing tests passed.
+
+### F-024 — Informational — Failed tool invocations did not consume the per-tool limit (CONFIRMED by source; fixed in `43ca334`)
+
+- **Location:** baseline `src/ai/tools.rs:344-352`.
+- **Explanation / impact:** repeatedly failing tools could avoid their per-tool success counter, although the global tool budget remained a backstop.
+- **Reproduction:** invoke a failing tool repeatedly and require its configured attempt limit to stop the sequence.
+- **Correction / verification:** count completed invocations regardless of tool error. Merged policy-limit tests passed.
+
+### F-025 — Medium — Stdin was fully allocated before its 1 MiB check (CONFIRMED residual in `43ca334`; fixed and independently accepted)
+
+- **Location:** `src/ai_cli.rs:3145-3156` in the merged tree.
+- **Explanation / impact:** `read_to_string` consumes all stdin before checking length, so a large or endless stream can exhaust memory before the documented limit applies.
+- **Reproduction:** supply a reader longer than 1 MiB or `io::repeat`; require over-limit exit 64 after at most 1 MiB + 1 bytes, invalid UTF-8 to retain exit 1, and exact-limit input to succeed.
+- **Correction / verification:** `src/ai_cli.rs` now applies `Read::take(1 MiB + 1)` before decoding and uses a testable bounded wrapper. Exact-limit, over-limit, infinite-reader, and invalid-UTF-8 tests pass; the full suite has 1010 passing tests and Clippy/fmt are clean. Independent review returned ACCEPT after inspecting the modified file. Invalid UTF-8 wholly beyond the cap is not read, so over-limit exit 64 takes precedence; invalid UTF-8 within the capped prefix retains exit 1.
+
+### F-026 — High — Proposed task IDs collide across integration tracks (CONFIRMED)
+
+- **Location:** baseline `TASKS.md` ends at T-127; core `docs/core/INTEGRATION_TUPLES.md` and PR #2 claim T-128–T-150; AI proposals use T-129–T-135 and reuse T-132 for both grounded answers and model management; tooling uses T-136–T-141, which also collides with core.
+- **Explanation / impact:** independent branch-local numbering cannot be applied mechanically without duplicate identities, broken dependencies, and ambiguous verification history.
+- **Reproduction:** compare the integration-proposal headings with the core and tooling ranges; no runtime command is needed.
+- **Correction:** use the orchestrator-owned `docs/audit/TASK_ID_ALLOCATION.md`: core T-128–T-159 unchanged, AI T-160–T-169, tooling T-170–T-177, and mission follow-ups T-178–T-180.
+- **Verification:** root `TASKS.md` has one definition per ID, every dependency resolves, and historical proposals retain an explicit old-to-canonical mapping.
+
+### F-027 — Medium — Architectural decisions and AI security/help text contradict implementation (CONFIRMED)
+
+- **Location:** `docs/decisions/ADR-0023-streaming-chat.md:56-60,97-100,110`; `docs/ai/AI_SECURITY.md:102-137,284`; `src/ai_cli.rs:4-5,142-143`; `docs/ai/AI_ARCHITECTURE.md:82,390`.
+- **Explanation / impact:** ADR-0023 still says streamed tool calls are rejected although main implements them. AI security text alternately denies and claims concurrency/backpressure, tenant-scoped caches, and keyring support; it also understates checksum and grounded-verification work. CLI comments say models are never downloaded despite explicit `pull`; architecture text claims environment/file configuration and keyring although configuration is environment-only.
+- **Reproduction:** compare each statement with `src/ai/stream.rs`, `model_store.rs`, `embedding_provider.rs`, `grounded.rs`, `config.rs`, and the CLI dispatch table.
+- **Correction:** amend ADR-0023 and add decisions for model cache and agent persistence; correct threat-table cells and CLI/architecture wording. Preserve distinctions between citation checking and semantic entailment, checksum validation and signature/license enforcement, and explicit versus implicit downloads.
+- **Verification:** every threat mitigation maps to source and a test; no keyring, tenant isolation, backpressure, or semantic-truth claim appears as implemented without evidence.
+
+### F-028 — Low — Examples and public guidance omit merged behavior and misstate the API-key default (CONFIRMED)
+
+- **Location:** `examples/ai/README.md:85-87`; five runnable `examples/*.vtx`; `docs/assets/` contains only branding artwork; issue #1 and launch documents retain Auren-era limitations.
+- **Explanation / impact:** examples omit interpreter tuple patterns, `ask`, retrieval filters/deduplication, model-cache, streamed tools, and checkpoints. The example describes `VANTYX_AI_API_KEY_ENV` as the default key variable, whereas it selects another variable and `VANTYX_AI_API_KEY` is the default selected key. Public issue #1 says modules and linter are absent and links an obsolete release.
+- **Reproduction:** compare examples with `src/ai/config.rs:17`, the AI command dispatch, and issue #1.
+- **Correction:** add bounded interpreter/AI walkthroughs, correct the key explanation, update public branding and limitations, and add source-controlled compiler and AI trust/data-flow diagrams.
+- **Verification:** execute every example in its supported mode in the cloud, verify expected output and native `E0401` boundaries where applicable, check links and diagram syntax, and review issue content.
+
+## 5. Rejected or unproven allegations
 
 The following agent hypotheses are **not** audit findings without further evidence:
 
@@ -227,7 +332,7 @@ The following agent hypotheses are **not** audit findings without further eviden
 4. **T-151–T-159 or native tuples on main — false.** Main contains T-121/T-123 but native tuple types are explicitly rejected at `src/ir.rs:836-841`; the later reclamation slices exist only in the preserved core line.
 5. **Main has 789 tests — stale documentation, not observed behavior.** The exact baseline has 904 passing tests; 789 is the older count recorded in status documents.
 
-## 5. Current release decision and next gate
+## 6. Current release decision and next gate
 
 **Release readiness: BLOCKED.** F-001 through F-009 must be resolved or explicitly accepted with a documented reason. The next authorized step is an integration/audit branch, not a direct main merge. The master dependency and ownership plan is in `docs/audit/MASTER_ROADMAP.md`.
 

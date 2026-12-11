@@ -4,7 +4,7 @@
 - Created: 2026-12-11 (UTC)
 - Authority: Kimi K3.1 Pro, chief architect and integration approver
 - Execution: GitHub Codespaces and GitHub Actions only for development, builds, tests, benchmarks, security scans, and release validation
-- Current stage: **Phase Zero complete; awaiting authorization for Git mutations**
+- Current stage: **AI hardening integrated and verified; core integration is the next authorized stage**
 
 ## 1. Goal, acceptance, and non-goals
 
@@ -51,13 +51,13 @@ Shared changes to `src/main.rs`, `src/lib.rs`, `src/lint.rs`, `src/repl.rs`, lan
 | --- | --- | --- | --- | --- |
 | P0-01 | Repository forensic baseline and fresh cloud verification | Kimi + A1–A6 | None | **COMPLETE**: `docs/audit/INITIAL_AUDIT.md`; 904 tests; fresh benchmarks |
 | P0-02 | Preserve every divergent branch, local commit, and dirty diff in cloud evidence | Kimi | P0-01 | Next; no work discarded |
-| P0-03 | Create integration/audit branch and commit baseline audit/evidence | Kimi | P0-01, Git-mutation confirmation | Pending confirmation |
-| P0-04 | Integrate later AI security/correctness fixes | Kimi + A3; A5 reviews | P0-03 | Offline AI suite, curl regression probes, full gate |
+| P0-03 | Create integration/audit branch and commit baseline audit/evidence | Kimi | P0-01, Git-mutation confirmation | **COMPLETE**: PR #4, commit `c9aae86`, all checks green |
+| P0-04 | Integrate later AI security/correctness fixes | Kimi + A3; A5 reviews | P0-03 | **COMPLETE**: merge `43ca334`; 1006 tests and full gate green; independent ACCEPT WITH FOLLOW-UPS; bounded-stdin follow-up in progress |
 | P0-05 | Integrate remote core and the 15 preserved local core commits | Kimi + A1/A2; A4 reviews | P0-04 | Differential/native/GCC/sanitizer gate after each merge |
 | P0-06 | Review and apply uncommitted T-159 as a separate change | A2 implements; A4/A5 review; Kimi accepts | P0-05 | Generated-C ownership proof, UAF/double-free review, RSS evidence |
 | P0-07 | Integrate tooling branch (formatter/LSP/package/test-runner work) | Kimi + A6; A1 reviews shared language changes | P0-06 | Cross-platform/tooling tests and conflict review |
 | P0-08 | Establish the integrated clean baseline | Kimi + final independent reviewer | P0-07 | Full cloud matrix and updated status/specification |
-| P1-01 | Harden AI transport and NVIDIA offline configuration | A3; A5 reviews | P0-04 | `--disable` first, framing/redaction tests, NIM config example, no live claim |
+| P1-01 | Harden AI transport and NVIDIA offline configuration | A3; A5 reviews | P0-04 | **IN PROGRESS**: transport fixes and bounded-stdin fix accepted (1010 tests); NIM config example remains; no live claim |
 | P1-02 | Pin CI and add PR/security pipelines | A5; A4 validates | P0-08 | Full-SHA actions, least privilege, cargo-audit, scoped cargo-deny, CodeQL, link checks |
 | P1-03 | Add Linux/macOS/Windows cloud evaluation | A4 + A5; A2 handles native platform issues | P0-08 | Declare only passing functionality; unavailable checks are explicit |
 | P1-04 | Resolve external SonarCloud failure and project identity | Kimi + A4; owner settings if required | P0-08 | SonarCloud and required GitHub checks green or documented exception |
@@ -147,7 +147,7 @@ For Vantyx's own NVIDIA integration, no API key or GitHub secret is currently av
 
 ## 7. Current blockers and decisions
 
-- **Git mutation:** requires confirmation before branch/commit/push operations.
+- **Git mutation:** the baseline commit/push/PR and AI merge/push were authorized and completed. Each subsequent integration stage requires its own confirmation.
 - **Live NIM:** blocked by absent credentials; continue offline work.
 - **External SonarCloud settings:** code changes can address duplication, but project identity/permissions may require the owner's web settings.
 - **Windows/macOS native support:** unknown until cloud matrix runs; POSIX native backend must not be advertised as portable by assumption.

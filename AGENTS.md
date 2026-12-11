@@ -85,8 +85,9 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 | `tests/native.rs` | Differential interpreter vs native tests |
 | `tests/ai.rs` | Offline AI CLI and loopback HTTP integration tests |
 
-## Current verified baseline (2026-11-27)
+## Current verified baseline (2026-12-11; mission integration branch)
 
+- Mission draft PR #4 tracks `mission/integrated-audit-2026-12`. The baseline audit is `c9aae86`; AI merge `43ca334` integrates the later AI security/correctness branch. T-169 bounds standard input before UTF-8 decoding. Canonical task IDs are allocated in `docs/audit/TASK_ID_ALLOCATION.md`. The current cloud gate has 1010 passing tests and independent AI review approval. Core/tooling integration and release preparation are not complete; no live NIM claim or main merge is implied.
 - Public repository: https://github.com/zeiad6/vantyx (MIT; renamed from
   `zeiad6/auren`; CI run 45365926013 green on `e3d8bdd` with 457 tests; a clean
   clone of the rewritten history passed 457 tests; CI run 45488725812 passed
@@ -144,8 +145,8 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
   T-123–T-127 are committed in `f1dbe36`; CI pending. The
   2026-11-24 history correction replaced the placeholder contributor identity
   and moved the `v0.1.0` tag.
-- `cargo test`: 789 passed (425 library unit + 15 CLI unit + 47 AI integration +
-  137 e2e + 165 native); the full native suite also passes with `VANTYX_CC=gcc`.
+- `cargo test`: 1010 passed (612 library unit + 20 CLI unit + 67 AI integration +
+  145 e2e + 166 native); the full native suite also passes with `VANTYX_CC=gcc`.
   The e2e and native test helpers use Cargo's `CARGO_TARGET_TMPDIR` (override
   with `VANTYX_TEST_TMPDIR`) and set `TMPDIR`/`TMP`/`TEMP` on spawned `vantyx`
   commands, so a cleanup of the process temp directory cannot break the suite.

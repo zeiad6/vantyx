@@ -1,8 +1,8 @@
 //! `vantyx ai` command implementation.
 //!
 //! The CLI is the supported AI surface until modules, async, and a standard
-//! library exist. It never downloads models or reads secrets from project
-//! files.
+//! library exist. It never downloads models implicitly or reads secrets from
+//! project files. `pull` is an explicit, bounded, manifest-driven download.
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -139,7 +139,7 @@ Environment:
   VANTYX_AI_API_KEY_ENV, VANTYX_AI_ALLOW_NETWORK,
   VANTYX_AI_TIMEOUT_MS, VANTYX_AI_MAX_RESPONSE_BYTES, VANTYX_AI_RETRIES
 
-No model is bundled or downloaded. Local endpoints need Ollama, llama.cpp,
+No model is bundled or downloaded implicitly. Local endpoints need Ollama, llama.cpp,
 LM Studio, or another compatible server already running.
 ";
 
@@ -3142,17 +3142,48 @@ fn report_error(error: &ai::AiError) -> i32 {
     1
 }
 
-fn read_stdin() -> Result<String, i32> {
+/// Maximum accepted standard-input prompt size, in bytes.
+const MAX_STDIN_BYTES: usize = 1024 * 1024;
+
+/// The outcome of a bounded standard-input read.
+enum BoundedRead {
+    /// The complete prompt; at most MAX_STDIN_BYTES bytes.
+    Text(String),
+    /// More than MAX_STDIN_BYTES bytes were available.
+    TooLarge,
+}
+
+/// Reads at most `MAX_STDIN_BYTES + 1` bytes from `reader` and decodes them as
+/// UTF-8. Reading stops at the cap, so an unbounded stream is rejected without
+/// being buffered in full first.
+fn read_bounded_text(reader: impl Read) -> io::Result<BoundedRead> {
     let mut text = String::new();
-    io::stdin().read_to_string(&mut text).map_err(|error| {
-        eprintln!("error: cannot read standard input: {error}");
-        1
-    })?;
-    if text.len() > 1024 * 1024 {
-        eprintln!("error: standard input exceeds the 1 MiB prompt limit");
-        return Err(64);
+    reader
+        .take((MAX_STDIN_BYTES + 1) as u64)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_STDIN_BYTES {
+        Ok(BoundedRead::TooLarge)
+    } else {
+        Ok(BoundedRead::Text(text))
     }
-    Ok(text)
+}
+
+fn read_stdin() -> Result<String, i32> {
+    read_stdin_from(io::stdin())
+}
+
+fn read_stdin_from(reader: impl Read) -> Result<String, i32> {
+    match read_bounded_text(reader) {
+        Ok(BoundedRead::Text(text)) => Ok(text),
+        Ok(BoundedRead::TooLarge) => {
+            eprintln!("error: standard input exceeds the 1 MiB prompt limit");
+            Err(64)
+        }
+        Err(error) => {
+            eprintln!("error: cannot read standard input: {error}");
+            Err(1)
+        }
+    }
 }
 
 fn parse_options(args: &[String]) -> Result<Options, String> {
@@ -3572,5 +3603,46 @@ mod tests {
         let hash = capabilities(&ProviderCapabilities::hash_embedding());
         assert!(hash.contains("embeddings"));
         assert!(!hash.contains("chat"));
+    }
+
+    struct CountingReader<R> {
+        inner: R,
+        bytes_read: u64,
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let count = self.inner.read(buffer)?;
+            self.bytes_read += count as u64;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn stdin_accepts_exactly_one_mebibyte() {
+        let text = read_stdin_from(io::Cursor::new(vec![b'a'; MAX_STDIN_BYTES])).unwrap();
+        assert_eq!(text.len(), MAX_STDIN_BYTES);
+    }
+
+    #[test]
+    fn stdin_rejects_more_than_one_mebibyte_with_exit_64() {
+        let input = vec![b'a'; MAX_STDIN_BYTES + 1];
+        assert_eq!(read_stdin_from(io::Cursor::new(input)).unwrap_err(), 64);
+    }
+
+    #[test]
+    fn stdin_read_stops_at_the_cap_on_an_infinite_reader() {
+        let mut reader = CountingReader {
+            inner: io::repeat(b'x'),
+            bytes_read: 0,
+        };
+        assert_eq!(read_stdin_from(&mut reader).unwrap_err(), 64);
+        assert_eq!(reader.bytes_read, MAX_STDIN_BYTES as u64 + 1);
+    }
+
+    #[test]
+    fn stdin_keeps_invalid_utf8_as_exit_1() {
+        let input = vec![b'a', 0xff, 0xfe];
+        assert_eq!(read_stdin_from(io::Cursor::new(input)).unwrap_err(), 1);
     }
 }
