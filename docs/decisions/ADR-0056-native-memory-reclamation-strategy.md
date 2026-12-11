@@ -213,6 +213,22 @@ freed, and the result is always a fresh allocation, so the cleanup cannot
 alias it. This remains a per-expression, shallow rule: nested element, key,
 value, field, and payload storage is not reclaimed.
 
+T-159 is the ninth implemented slice: the six comparison operators (`==`,
+`!=`, `<`, `<=`, `>`, `>=`) release each operand that the existing ownership
+facts prove fresh after the comparison has been evaluated into its Bool
+temporary. String comparisons (`strcmp`) and structural equality
+(`vantyx_ptr_equals`) only read both operands, so the result cannot alias
+either operand and the cleanup cannot dangle. The lowering binds both
+operands in source order exactly as the two-operand concatenation path does;
+an effect-free fresh operand, such as a single-value interpolation `"{1}"`,
+is bound only for this cleanup, so binding cannot reorder observable
+behavior. A fresh list or map operand is shallow-destroyed, and a fresh
+string, tuple, struct, or enum operand is freed. `str(Str)` returns its
+argument, `trim*` may return their input, scalars carry no heap payload, and
+bindings, fields, indices, calls, and match results stay owned, so none of
+those is ever freed. This remains a per-expression, shallow rule: nested
+element, key, value, field, and payload storage is not reclaimed.
+
 ### Stage 3 — Non-escaping locals and arenas
 
 Run a conservative escape analysis over typed IR locals:

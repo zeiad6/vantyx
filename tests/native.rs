@@ -1117,6 +1117,174 @@ fn two_operand_string_concat_reclaims_fresh_operands_match() {
 }
 
 #[test]
+fn comparison_operands_reclaim_fresh_values_in_generated_c() {
+    // A comparison reads both operands and yields a Bool, so a provably
+    // fresh heap operand is a temporary after the comparison: a fresh
+    // string, list, map, tuple, struct, enum, or an effect-free
+    // single-value interpolation such as `"{1}"`. Borrowed operands
+    // (`str(Str)` returns its argument, `trim` of borrowed input, a
+    // binding, or a scalar) must never be freed, and equality between two
+    // fresh values frees both.
+    let source = r#"struct P:
+    x: Int
+
+enum E:
+    A
+    B(value: Int)
+
+fn main():
+    let s = "seed"
+    let xs = [1]
+    let m = {"k": 1}
+    let t = (1, 2)
+    let p = P(x=1)
+    let e = A()
+    var n = 0
+    if str(1) == "1":
+        n = n + 1
+    if "1" == str(1):
+        n = n + 1
+    if "{1}" == "1":
+        n = n + 1
+    if [1] == xs:
+        n = n + 1
+    if {"k": 1} == m:
+        n = n + 1
+    if (1, 2) == t:
+        n = n + 1
+    if P(x=1) == p:
+        n = n + 1
+    if A() == e:
+        n = n + 1
+    if B(1) != B(2):
+        n = n + 1
+    if "b" + str(1) < "c":
+        n = n + 1
+    if s == "seed":
+        n = n + 1
+    if str(s) == "1":
+        n = n + 1
+    if trim(s) == "seed":
+        n = n + 1
+    if 1 == 1:
+        n = n + 1
+    print(n)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // Fresh left operands: `str(1)`, `"{1}"`, the tuple, the struct, the
+    // nullary variant, one side of `B(1) != B(2)`, and the fresh
+    // concatenation compared with `<`. Fresh right operands: `str(1)`,
+    // the other side of the variant inequality, and the inner operand of
+    // the concatenation's own cleanup.
+    assert_eq!(count("free((void*)vantyx_lhs_"), 7);
+    assert_eq!(count("free((void*)vantyx_rhs_"), 3);
+    assert_eq!(count("vantyx_list_destroy(vantyx_lhs_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_lhs_"), 1);
+
+    // The escaped bindings, `str(Str)`, `trim` of borrowed input, and the
+    // scalar comparison release nothing.
+    assert!(!c.contains("free((void*)vantyx_l_s)"));
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_s"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_s"));
+}
+
+#[test]
+fn comparison_operands_reclaim_fresh_values_match() {
+    // Fresh operands on either side, both sides, nested aggregates, string
+    // ordering, and equality between two fresh values exercise the
+    // comparison reclamation sites while the final prints prove that
+    // escaped bindings, shallow-copied nested values, and comparisons used
+    // inside a function stay valid. Borrowed operands (`s`, `str(s)`,
+    // `trim` of borrowed input, scalars) are never freed.
+    assert_same(
+        "comparison-operand-reclamation",
+        r#"struct P:
+    x: Int
+
+enum E:
+    A
+    B(value: Int)
+
+fn matches(a: Str, b: Str) -> Bool:
+    return str(a) == str(b) and a + "!" != b
+
+fn main():
+    let s = "seed"
+    let t = (1, 2)
+    let p = P(x=1)
+    let e = A()
+    let fresh = [1, 2]
+    var total = 0
+    for i in range(0, 1000):
+        if str(i) == "42":
+            total = total + 1
+        if "42" == str(i):
+            total = total + 1
+        if "{i}" == "{i}":
+            total = total + 1
+        if str(i) != str(i + 1):
+            total = total + 1
+        if "a" + str(i) < "b":
+            total = total + 1
+        if "b" >= str(i):
+            total = total + 1
+        if [i, i + 1] == fresh:
+            total = total + 1
+        if {"k": i} == {"k": i}:
+            total = total + 1
+        if {"k": i} != {"k": i + 1}:
+            total = total + 1
+        if (i, i + 1) == t:
+            total = total + 1
+        if P(x=i) == p:
+            total = total + 1
+        if A() == e:
+            total = total + 1
+        if B(i) != B(i + 1):
+            total = total + 1
+        if B(i) == B(i):
+            total = total + 1
+        if [str(i)] == [str(i)]:
+            total = total + 1
+        if [P(x=i)] == [P(x=i)]:
+            total = total + 1
+        if s == "seed":
+            total = total + 1
+        if str(s) == "seed":
+            total = total + 1
+        if trim(s) == "seed":
+            total = total + 1
+        if i == 0 or i < 1000:
+            total = total + 1
+        if len(str(i)) == len("x" + str(i)):
+            total = total + 1
+        if matches(str(i), str(i)):
+            total = total + 1
+    print(total)
+    print(s)
+    print(fresh)
+    print(t)
+    print(p)
+    print(e)
+    print(B(1))
+    print(matches("a", "a"))
+"#,
+    );
+}
+
+#[test]
 fn read_only_builtins_reclaim_fresh_arguments_match() {
     // Repeated fresh arguments to every read-only builtin exercise the
     // reclamation sites; the final borrowed prints and structural-key lookups

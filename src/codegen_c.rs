@@ -2121,12 +2121,21 @@ impl<'a> Emitter<'a> {
             && matches!(result_ty, IrType::Str)
             && (crate::ownership::string_owned(lhs) || crate::ownership::string_owned(rhs));
 
+        // A comparison only reads its operands and yields a `Bool`, so a
+        // provably fresh heap operand is a temporary after the comparison and
+        // the result cannot alias it. An effect-free fresh operand (for
+        // example `"{1}"`) is bound only so it can be released.
+        let compare_cleanup = matches!(
+            op,
+            BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
+        ) && (comparison_fresh(lhs) || comparison_fresh(rhs));
+
         // Bind both operands whenever either one has effects. Semantically
         // both are always evaluated left to right, and some lowerings (Unit
         // equality) render a constant result and would otherwise drop an
         // effectful operand entirely. Hoisting both also guarantees the
         // source order regardless of the C compiler's argument order.
-        if has_effects(lhs) || has_effects(rhs) || concat_cleanup {
+        if has_effects(lhs) || has_effects(rhs) || concat_cleanup || compare_cleanup {
             let left_name = self.fresh("lhs");
             let right_name = self.fresh("rhs");
             let left_value = self.expr(lhs);
@@ -2141,11 +2150,19 @@ impl<'a> Emitter<'a> {
                 span,
             );
             let mut cleanup = String::new();
-            if crate::ownership::string_owned(lhs) {
-                cleanup.push_str(&format!("free((void*){left_name}); "));
-            }
-            if crate::ownership::string_owned(rhs) {
-                cleanup.push_str(&format!("free((void*){right_name}); "));
+            if compare_cleanup {
+                // The comparison result is a Bool, so a fresh list, map,
+                // tuple, struct, enum, or string operand is destroyed once
+                // the comparison has been evaluated into its temporary.
+                cleanup.push_str(&destroy_borrowed_argument(lhs, &left_name));
+                cleanup.push_str(&destroy_borrowed_argument(rhs, &right_name));
+            } else {
+                if crate::ownership::string_owned(lhs) {
+                    cleanup.push_str(&format!("free((void*){left_name}); "));
+                }
+                if crate::ownership::string_owned(rhs) {
+                    cleanup.push_str(&format!("free((void*){right_name}); "));
+                }
             }
             if cleanup.is_empty() {
                 format!(
@@ -3404,6 +3421,17 @@ fn destroy_borrowed_argument(value: &IrExpr, name: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// Whether a comparison operand is a provably fresh heap value whose destroy
+/// [`destroy_borrowed_argument`] can emit. A comparison only reads its
+/// operands and yields a `Bool`, so neither result can alias an operand.
+/// Scalars and borrowed values are never fresh here.
+fn comparison_fresh(value: &IrExpr) -> bool {
+    crate::ownership::list_owned(value)
+        || crate::ownership::map_owned(value)
+        || crate::ownership::aggregate_owned(value)
+        || crate::ownership::string_owned(value)
 }
 
 /// Conservative effect analysis. Anything that can allocate, print, read an
