@@ -84,7 +84,7 @@ If a value has static type `T` (not `Any`), then every runtime operation on it e
 Mutable containers carry their validated element, key, and value types as
 runtime contracts. A `List[Int]` or `Map[K, V]` that has crossed a typed
 boundary keeps that contract for the rest of its lifetime, even when an alias
-sees it as `Any`, `List[Any]`, or `Map[Any, Any]`. `push`, list index
+sees it as `Any`, `List[Any]`, or `Map[Any, Any]`. `push`, `insert`, list index
 assignment, and map key or value assignment validate the written value against
 the contract and raise `R0005` on a mismatch. `List[Any]` and `Map[Any, Any]`
 values that have never been validated stay fully dynamic. Contract
@@ -135,9 +135,11 @@ let inner = nested.1.0         # nested index access needs no parentheses
 - Tuples are fixed-arity and homogeneous only by position; there is no
   variadic tuple, tuple spread, or named tuple field syntax. Tuples are not
   iterable and cannot be indexed with `[]`.
-- The native backend rejects tuple types, literals, destructuring, and
-  patterns with `E0401`; run tuple programs with `vantyx run`. See
-  [ADR-0059](decisions/ADR-0059-tuple-types-and-destructuring.md).
+- The native backend supports tuple types, literals, element access, local and
+  top-level `let`/`var` destructuring, parameter destructuring, `for` binding
+  destructuring, tuple patterns in `match`, display, structural equality, and
+  tuples nested in structs, enums, lists, and maps.
+  See [ADR-0059](decisions/ADR-0059-tuple-types-and-destructuring.md).
 
 ## 3. Declarations
 
@@ -149,6 +151,26 @@ fn name(a: Int, b: Str) -> Bool:
 
 - Functions are declared at top level only (nested functions are planned).
 - Parameters are immutable bindings; their contents may be mutated for reference types.
+- A parameter may destructure a tuple directly. The parameter is still one
+  positional argument; the pattern only binds names inside the function body:
+
+  ```vantyx
+  fn add((a, b): (Int, Int)) -> Int:
+      return a + b
+
+  fn nested((a, (b, c)): (Int, (Str, Bool))) -> Str:
+      if c:
+          return b
+      return str(a)
+  ```
+
+  Names, `_`, nested tuple patterns, and one-element tuples such as `(x,)` are
+  accepted. The annotated parameter type must be a tuple of the same arity
+  (`E0301`); an unannotated parameter has type `Any` and its shape is checked
+  at runtime with `R0005` before any name is bound. Duplicate names within one
+  pattern or across parameters are `E0202`, and a destructured binding is
+  immutable (`E0203`). A destructured parameter has no single call-site name;
+  function calls remain positional. `main` still takes no parameters.
 - Recursion is supported.
 - Function bodies are lexically scoped: a name resolves through the function's
   own parameters, locals, and nested blocks, then the program's top-level
@@ -234,7 +256,11 @@ y = 3
   An optional annotation, `let (a, b): (Int, Str) = ...`, checks the
   initializer against that tuple type and gives each name the annotated
   element type; an `Any` initializer is then checked at runtime.
-  Destructuring is not available in function parameters or `for` bindings.
+  At file scope, each bound name becomes a global initialized in pattern order
+  after the initializer is evaluated exactly once, so later declarations see
+  the same values and uninitialized-global reads still raise `R0009`.
+  Function parameters accept the same patterns; see §3.1. A `for` loop may use
+  the same binding pattern in place of a single loop variable; see §4.4.
   A single parenthesized name such as `(a)` needs a trailing comma to form a
   one-element tuple pattern.
 
@@ -261,9 +287,12 @@ while cond:
 
 for item in items:
     ...
+
+for (key, value) in pairs:
+    ...
 ```
 
-`for` iterates `List[T]` (values), `Str` (one-character strings), and `Map[K, V]` (keys, insertion order). `break` and `continue` apply to the innermost loop. Iteration snapshots the sequence length at loop start; mutating a list during iteration is allowed but does not extend the iteration. Map iteration snapshots the key sequence at loop start, so removing a key during the loop does not skip later keys and a key removed after the snapshot is still visited; indexing such a removed key raises `R0008` as usual. The snapshot applies in both the interpreter and the native backend.
+`for` iterates `List[T]` (values), `Str` (one-character strings), and `Map[K, V]` (keys, insertion order). The iterable is evaluated exactly once before the loop starts. The loop binding may be a single name, `_`, or a tuple pattern such as `(key, value)` or `(a, (b, c))`. A tuple binding destructures each iterated value, which must have a tuple type of the same arity (or `Any`, checked at runtime with `R0005`); each name is immutable and `_` ignores a position. `break` and `continue` apply to the innermost loop. Iteration snapshots the sequence length at loop start; mutating a list during iteration is allowed but does not extend the iteration. Map iteration snapshots the key sequence at loop start, so removing a key during the loop does not skip later keys and a key removed after the snapshot is still visited; indexing such a removed key raises `R0008` as usual. The snapshot applies in both the interpreter and the native backend.
 
 ### 4.5 Return, break, continue
 `return [expr]`, `break`, `continue`. Using `break`/`continue` outside a loop or `return` outside a function is a compile error.
@@ -323,8 +352,11 @@ match shape:
   literals and may be negative. A range requires an `Int` or `Any` scrutinee
   (`E0301`); an empty range is `E0318`. Ranges are refutable and never make an
   `Int` match exhaustive, so an `Int` match still needs `_`. Overlapping ranges
-  are allowed and are tested in source order; only exact duplicate literals
-  produce `W0003`. See [ADR-0022](decisions/ADR-0022-range-patterns.md).
+  are allowed and are tested in source order. An unguarded range fully
+  contained in the union of earlier unguarded ranges produces `W0003`, as does
+  an integer literal inside an earlier unguarded range; partial overlap stays
+  allowed and silent, and a single earlier literal covers a one-value range.
+  See [ADR-0022](decisions/ADR-0022-range-patterns.md).
 - Payload bindings are immutable in the arm scope.
 - Every alternative of an or-pattern must bind the same names with the same
   types (`E0317`). An arm receives that single binding set regardless of which
@@ -375,11 +407,17 @@ match shape:
   beyond that). Or-patterns are supported only at the top level of an arm;
   alternatives may contain nested payload patterns, but an or-pattern cannot
   itself appear inside a payload or tuple position.
-- Unreachable arms (after an unguarded `_`, a duplicate unguarded variant, or
-  a duplicate unguarded literal) produce `W0003`. A variant or tuple arm is
-  only considered complete when every position is irrefutable; duplicate
-  partial nested patterns are not reported. Repeated guarded arms do not warn
-  because their guards may still select them.
+- Unreachable arms produce `W0003`: an unguarded `_` covers every later arm, a
+  duplicate unguarded variant or literal appears, or an earlier unguarded
+  pattern matches every value a later partial tuple/variant pattern or
+  or-pattern can match. Tuple and variant subsumption is recursive and only
+  compares identical constructors, so `(1, _)` covers `(1, 2)` but the
+  combination of `(1, _)` and `(_, 2)` is not proven to cover `(1, 2)`.
+  Coverage is type-aware: a nested tuple or variant shape under an `Any`
+  payload or `Any` tuple element does not count as covering the whole arm,
+  because the runtime value may have a different shape. Guarded arms contribute
+  no coverage; a guarded arm warns only when an earlier unguarded pattern
+  already subsumes it, because otherwise its guard may still select it.
 - A match statement whose arms all return satisfies the function's return-path
   check.
 
@@ -431,7 +469,7 @@ Arguments are evaluated left to right. Arity and statically known types are chec
 Tuple elements use the same postfix syntax with a numeric index: `pair.0`, `pair.1`, and `pair.0.1` for nested tuples. An out-of-range index is `E0304` statically and `R0003` on a dynamic value; a non-numeric field on a tuple is `E0304`. Tuple elements are immutable (`E0306`; runtime `R0010` through an `Any` alias).
 
 ### 5.8 List, map, and tuple literals
-Elements are checked left to right. If all element types unify, the literal has `List[T]`; otherwise `List[Any]`. An expected type from an annotation propagates into the literal. An empty list literal also adopts an expected type from a builtin position when the other arguments determine it: `join`'s `List[Str]`, the needle/value element type of `contains` or `push`, and the key type of `remove`. Otherwise it remains `List[Any]`. Map keys must unify and values must unify; otherwise `Map[Any, Any]`.
+Elements are checked left to right. If all element types unify, the literal has `List[T]`; otherwise `List[Any]`. An expected type from an annotation propagates into the literal. An empty list literal also adopts an expected type from a builtin position when the other arguments determine it: `join`'s `List[Str]`, the needle/value element type of `contains`, `index_of`, `push`, or `insert`, the other list's element type for `extend`, and the key type of `remove`. Otherwise it remains `List[Any]`. Map keys must unify and values must unify; otherwise `Map[Any, Any]`.
 
 Tuple literals infer one type per position, and an expected tuple type propagates into each element. A tuple literal whose arity differs from the expected tuple type is `E0301`. Elements are evaluated left to right.
 
@@ -527,19 +565,37 @@ and binds the success payload field. See
 | `range(start: Int, end: Int) -> List[Int]` | `start .. end-1` |
 | `range(start: Int, end: Int, step: Int) -> List[Int]` | Step must be nonzero |
 | `push(list: List[T], value: T) -> Unit` | Appends in place; an empty list literal adopts `T` from the value |
+| `insert(list: List[T], index: Int, value: T) -> Unit` | Inserts before `index`; `index == len(list)` appends; out-of-range is `R0003` |
+| `swap(list: List[T], first: Int, second: Int) -> Unit` | Exchanges the elements at two in-bounds indexes; `first == second` is a no-op; out-of-range is `R0003` |
+| `extend(list: List[T], values: List[T]) -> Unit` | Appends every element of `values` in order; an empty destination or source literal adopts the other list's element type |
 | `pop(list: List[T]) -> T` | Removes and returns last element; empty is `R0003` |
+| `remove_at(list: List[T], index: Int) -> T` | Removes and returns the element at `index`; out-of-range is `R0003` |
+| `slice(list: List[T], start: Int, end: Int) -> List[T]` | Returns a new list with elements `start .. end-1`; requires `0 <= start <= end <= len(list)`; out-of-range is `R0003` |
+| `slice(text: Str, start: Int, end: Int) -> Str` | Returns the substring at Unicode scalar indexes `start .. end-1`; same bounds rule; out-of-range is `R0003` |
 | `contains(list: List[T], value: T) -> Bool` | List membership; an empty list literal adopts `T` from the value |
 | `contains(text: Str, needle: Str) -> Bool` | Substring test |
 | `contains(map: Map[K, V], key: K) -> Bool` | Key membership |
+| `index_of(list: List[T], value: T) -> Int` | Index of the first structurally equal element, or `-1`; an empty list literal adopts `T` from the value |
 | `remove(map: Map[K, V], key: K) -> Bool` | Removes the first entry whose key is structurally equal to `key`; returns `true` when an entry was removed and `false` when the key is absent; remaining entries keep insertion order |
+| `get_or(map: Map[K, V], key: K, default: V) -> V` | Returns the value for a structurally equal key, or `default` when the key is absent; the default is evaluated eagerly; an empty map literal adopts `K` and `V` from the key and default |
 | `sorted(list: List[T]) -> List[T]` | Returns a new ascending list; `T` is `Int`, `Float`, `Str`, or `Bool`. The input is unchanged. Ordering is stable: equal values keep their input order, `-0.0` and `0.0` compare equal, and every `NaN` sorts after every non-`NaN` (ADR-0050) |
+| `sort(list: List[T]) -> Unit` | Sorts the list in place with the same scalar types, stable ordering, `-0.0`/`0.0`, and `NaN` rules as `sorted`; mutations are visible through every alias |
 | `reverse(list: List[T]) -> List[T]` | Returns a new list with the elements in reverse order; `T` may be any supported element type. The input is unchanged; elements are shallow-copied, so nested lists, maps, structs, and enums remain shared |
+| `enumerate(list: List[T]) -> List[(Int, T)]` | Returns a new list of `(index, element)` tuples with zero-based indexes; the input is unchanged and elements are shallow-copied, so nested collections, structs, and enums remain shared. Iterate it with tuple destructuring: `for (i, value) in enumerate(xs)` |
 | `split(text: Str, separator: Str) -> List[Str]` | Literal split; empty fields preserved, empty separator splits into scalar values |
+| `split_whitespace(text: Str) -> List[Str]` | Splits on runs of Unicode `White_Space`; leading, trailing, and repeated whitespace produce no empty fields |
+| `lines(text: Str) -> List[Str]` | Splits on `\n`; one `\r` before a `\n` is removed, a trailing newline adds no empty field, and a lone `\r` is preserved |
 | `join(parts: List[Str], separator: Str) -> Str` | Joins parts with a separator; empty list is `""` |
 | `trim(text: Str) -> Str` | Removes leading/trailing Unicode `White_Space` |
+| `trim_start(text: Str) -> Str` | Removes leading Unicode `White_Space` only |
+| `trim_end(text: Str) -> Str` | Removes trailing Unicode `White_Space` only |
 | `starts_with(text: Str, prefix: Str) -> Bool` | Byte-exact prefix test; empty prefix is `true` |
 | `ends_with(text: Str, suffix: Str) -> Bool` | Byte-exact suffix test; empty suffix is `true` |
+| `index_of(text: Str, needle: Str) -> Int` | Unicode scalar index of the first occurrence, or `-1`; empty needle is `0` |
 | `replace(text: Str, pattern: Str, replacement: Str) -> Str` | Replaces every non-overlapping match; empty pattern is `R0016` |
+| `repeat(text: Str, count: Int) -> Str` | Concatenates `count` copies; `count <= 0` yields `""`; an unrepresentable result is `R0016` |
+| `ord(text: Str) -> Int` | Unicode scalar value of a one-scalar string; empty or multi-scalar text is `R0016` |
+| `chr(code: Int) -> Str` | One-scalar string for a non-NUL Unicode scalar value; NUL, negative values, surrogates, and values above `0x10FFFF` are `R0016` |
 | `keys(map: Map[K, V]) -> List[K]` | Keys in insertion order |
 | `values(map: Map[K, V]) -> List[V]` | Values in insertion order |
 | `str(x: Any) -> Str` | Display conversion |
@@ -578,11 +634,73 @@ and binds the success payload field. See
 
 All three `contains` forms evaluate their arguments left to right, including in
 the native backend. A direct empty list literal as the first argument of
-`contains` or `push` takes the element type of the needle or value, and a direct
-empty list literal as the key of `remove` takes the map's key type, so
-`contains([], 1)`, `push([], 1)`, and `remove(m, [])` for a `Map[List[Int], V]`
-build natively without falling back to `List[Any]`; an empty literal whose
-element type is still unknown remains `List[Any]`.
+`contains`, `index_of`, `push`, or `insert` takes the element type of the
+needle or value, and a direct empty list literal as the key of `remove` takes
+the map's key type, so `contains([], 1)`, `index_of([], 1)`, `push([], 1)`,
+`insert([], 0, 1)`, and `remove(m, [])` for a `Map[List[Int], V]` build
+natively without falling back to `List[Any]`; an empty literal whose element
+type is still unknown remains `List[Any]`. A direct empty map literal as the
+first argument of `get_or` adopts the key type from its key argument and the
+value type from its default argument, so `get_or({}, "x", 7)` is
+`Map[Str, Int]`.
+
+`index_of(list, value)` returns the zero-based index of the first element that
+is structurally equal to `value`, or `-1` when no element matches. It uses the
+same equality as `contains(list, value)` and `==`, so structs, enums, nested
+lists, maps, and `Unit` match by value. Both arguments are evaluated once, left
+to right; the search is read-only and allocates no result container.
+
+`insert(list, index, value)` inserts `value` before `index`; `index == len(list)`
+appends, so inserting at the length is equivalent to `push`.
+`remove_at(list, index)` removes and returns the element at `index`, and the
+remaining elements keep their order. Both require an `Int` index; `insert`
+accepts `0 <= index <= len(list)` and `remove_at` accepts
+`0 <= index < len(list)`, and an invalid index raises `R0003` with the list
+length. Arguments are evaluated once, left to right, and `insert` validates the
+value against the list's element contract before mutating. Mutations are
+visible through every alias. Neither operation shrinks the list's allocated
+buffer, and removed elements are not reclaimed in v0.1.
+
+`swap(list, first, second)` exchanges the elements at two indexes in place and
+returns `Unit`. Both indexes must satisfy `0 <= index < len(list)`; they are
+checked in argument order and an invalid index raises `R0003` with that index
+and the list length. `first == second` is a no-op. Arguments are evaluated
+once, left to right, and mutations are visible through every alias. Swapping
+only moves already validated elements within the same list, so it cannot
+change the element contract, and it allocates no memory.
+
+`slice(target, start, end)` returns the half-open range `start .. end-1` as a
+new value: a new list for a `List[T]` target and a new string for a `Str`
+target. It requires `0 <= start <= end <= len(target)`; an invalid range raises
+`R0003` with the range and the target length. String bounds count Unicode
+scalar values, so a multi-byte character is never split. Arguments are
+evaluated once, left to right. The input is unchanged, list elements are
+shallow-copied and keep their element contract, and both results are fresh
+allocations. `slice` has no value argument to infer from, so
+`slice([], 0, 0)` remains `List[Any]` and is rejected natively; annotate the
+source list to slice it natively.
+
+`extend(list, values)` appends every element of `values` in order and returns
+`Unit`. Both arguments are evaluated once, left to right. The source list is
+snapshotted before any growth, so `extend(xs, xs)` doubles the list rather than
+looping. In the interpreter every value is validated against the destination's
+element contract before the destination is mutated; a mismatch raises `R0005`
+with `extend` named in the message and leaves the destination unchanged.
+Mutations are visible through every alias, and the destination buffer grows
+through the same checked allocation path as `push`. `extend([], values)` adopts
+the element type of `values`, and `extend(list, [])` lets the empty literal
+adopt the destination element type; a bare `extend([], [])` remains
+`List[Any]` and is rejected natively.
+
+`sort(list)` sorts the list in place and returns `Unit`. It accepts the same
+homogeneous scalar element types and uses the same stable ordering as
+`sorted`, so equal values keep their input order, `-0.0` and `0.0` compare
+equal, and every `NaN` sorts after every non-`NaN`. The argument is evaluated
+once; mutations are visible through every alias. A list whose runtime elements
+are not one of those scalar types raises `R0005` naming `sort` and leaves the
+list unchanged. Native sorting allocates a temporary merge buffer proportional
+to the list length and releases it before returning; the list's own buffer
+keeps its allocation.
 
 `remove` deletes the first entry whose key is structurally equal to the key
 argument, preserves the insertion order of the remaining entries, and returns
@@ -590,6 +708,14 @@ argument, preserves the insertion order of the remaining entries, and returns
 arguments are evaluated left to right, exactly once, in the interpreter and the
 native backend. Removal does not shrink the map's allocated buffers, and
 removed keys and values are not reclaimed in v0.1.
+
+`get_or(map, key, default)` returns the value stored for the first key that is
+structurally equal to `key`, or `default` when no key matches. It uses the same
+structural key equality as `remove`, `contains`, and `m[k]`. All three
+arguments are evaluated once, left to right, including `default` when the key
+is present, so side effects in the default always run. The lookup is read-only
+and does not insert the missing key. The result is the stored value or the
+default, so it keeps the map's value type.
 
 `write_file_atomic(path, text)` creates or replaces `path` by writing a hidden
 temporary file in the same directory, flushing it with `fsync`, and renaming it
@@ -725,13 +851,32 @@ Text builtins operate on Unicode scalar values and UTF-8 bytes, not grapheme
 clusters. `split` with a non-empty separator is literal and lossless: empty
 fields and a trailing empty field are preserved, and an empty input yields
 `[""]`; an empty separator yields one element per Unicode scalar value.
-`join` requires `List[Str]`. `trim` removes exactly the Unicode `White_Space`
+`lines` splits on `\n`, removes one `\r` immediately before each `\n`, adds no
+final empty element after a trailing newline, and preserves a lone `\r`; an
+empty input yields `[]`. `split_whitespace` splits on runs of the same Unicode
+`White_Space` set and omits leading, trailing, and repeated whitespace, so an
+empty or all-whitespace input yields `[]` and a zero-width space stays inside
+its field. `join` requires `List[Str]`. `trim` removes exactly the
+Unicode `White_Space`
 set (U+0009–U+000D, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028,
-U+2029, U+202F, U+205F, U+3000), not zero-width spaces or other format
-characters. `replace` is left-to-right and non-overlapping, does not rescan the
-replacement, and rejects an empty pattern with `R0016`. There is no regular
-expression engine, case conversion, normalization, locale handling, or
-grapheme-cluster API. Results are bounded by available memory.
+U+2029, U+202F, U+205F, U+3000) from both ends; `trim_start` and `trim_end`
+remove the same set from only the leading or trailing end. None of them remove
+zero-width spaces or other format characters. `replace` is left-to-right and
+non-overlapping, does not rescan the replacement, and rejects an empty pattern
+with `R0016`. `repeat` concatenates `count` copies of its text; a count at or
+below zero yields `""`, and a result whose byte length cannot be represented
+raises `R0016` before allocating. `ord` accepts exactly one Unicode scalar
+value and returns its numeric value; empty or multi-scalar text raises
+`R0016`. `chr` is its inverse for a non-NUL Unicode scalar value in
+`1..=0x10FFFF` excluding surrogates; NUL and integers outside that set raise
+`R0016`. NUL is rejected because native strings are NUL-terminated. Both
+operate on scalar values, not grapheme clusters. `index_of` returns the
+zero-based Unicode scalar index of the first occurrence of a needle in a
+string, or `-1` when it is absent; an empty needle matches at index `0`. On a
+list it returns the index of the first structurally equal element, or `-1`. It
+is not a byte index. There is no regular expression engine, case conversion,
+normalization, locale handling, or grapheme-cluster API. Results are bounded by
+available memory.
 
 ## 7. Program entry
 
@@ -821,18 +966,25 @@ Native backend guarantees (supported subset):
 - native calls are limited to depth 256 (`R0012`), reported at the call site with the same file, line, and column as the interpreter;
 - native `print` flushes each completed line and reports a failed write as `R0013` with the same host error text as the interpreter; SIGPIPE is ignored so a closed output pipe is a runtime error rather than signal termination (T-107);
 - generated `main` replaces a standard descriptor 0, 1, or 2 that was closed before startup with `/dev/null`, matching Rust's startup sanitization: a closed stdout silently discards `print` output in both engines, and a later file open cannot reuse descriptor 0, 1, or 2 (T-108, ADR-0051);
-- structural equality of lists, maps, and structs is cycle-safe and matches the interpreter;
+- structural equality of lists, maps, structs, enums, and tuples is cycle-safe and matches the interpreter;
 - native file reads enforce the same 64 MiB limit and UTF-8/NUL validation as the interpreter before a string enters the runtime;
 - native `copy_file` is an explicit byte-copy boundary: it does not validate UTF-8 or NUL, does not preserve metadata, and is not atomic;
 - native `copy_dir_all` requires a new target outside the resolved source, rejects inner symbolic links and special files, copies raw entry-name bytes and file bytes, does not preserve metadata, leaves a partial target on failure, and enforces the same 100,000-entry and 128-depth caps as the interpreter;
+- loop-temporary reclamation is shallow and only covers compiler-owned iterables: a `for` loop frees a fresh list or map literal, an always-fresh list builtin result (`range`, `sorted`, `reverse`, `enumerate`, `slice`, `split`, `split_whitespace`, `lines`, `keys`, `values`, `list_dir`, `glob`), or a provably fresh string iterable, and map iteration always frees its key snapshot; element, key, and value payloads are never freed, and an early `return` leaks the temporary (T-153);
+- top-level `print` also destroys a direct fresh list or map argument after writing the line, using the same shallow helpers; a binding, call, field, index, or match result is not reclaimed (T-154);
+- interpolation and string `+` chains free each aggregate display string after appending it, free a provably fresh string part after copying its bytes, and shallow-destroy a direct fresh list/map/tuple/struct/enum source after rendering; single-part interpolation and `str(...)` return the display string but still destroy a direct fresh source, while bindings, fields, indices, calls, and match results are not reclaimed (T-155);
+- top-level `print` also frees a direct fresh tuple, struct, or enum argument after writing the line, and `type(...)` releases a provably fresh list/map/tuple/struct/enum/string argument after evaluation because it returns only a static type name; bindings, fields, indices, calls, match results, and field or payload values are not reclaimed (T-156);
+- read-only builtins release a provably fresh argument after the call: `len`, `contains`, `index_of`, `starts_with`/`ends_with`, `sorted`, `reverse`, `enumerate`, `slice`, `keys`/`values`, `join`, `split`, `split_whitespace`, `lines`, `replace`, `ord`, `int`/`float` with a `Str` argument, map `remove`/`get_or` (lookup key only), and the lexical `path_*` helpers; bindings, fields, indices, calls, and match results are not reclaimed, `trim*`/`repeat` are excluded because their results may alias their input, mutating/retaining builtins are excluded, `remove`/`get_or` never destroy the map, `get_or` never destroys the default, and every destroy is shallow (T-157);
+- a two-operand string `+` releases each provably fresh operand after concatenation copies both operands into the result; operands are bound in source order, an effect-free fresh interpolation such as `"{1}"` is bound only for cleanup, 3+ operand chains keep the builder path that already frees fresh string parts, and borrowed operands (`str(Str)`, `trim` of borrowed input, `repeat`, bindings, fields, indices, calls, match results) are never freed (T-158);
+- the six comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`) release each provably fresh operand after the comparison has been evaluated into its `Bool` temporary, because `strcmp` and structural equality only read their operands; a fresh list or map operand is shallow-destroyed, a fresh string, tuple, struct, or enum operand is freed, an effect-free fresh interpolation is bound only for cleanup, and `str(Str)`, `trim*`, scalars, bindings, fields, indices, calls, and match results are never freed (T-159);
 - native metadata probes report host `st_size` and POSIX path kinds through `stat`/`lstat`; they do not modify metadata;
 - native glob expansion validates entry names as UTF-8, does not descend through symbolic links during `**`, and enforces the same 100,000-candidate, 128-depth, and 1,024-component caps as the interpreter;
 - generated code uses only libc/libm and does not expose user `unsafe`.
 
 Known limitations:
 - `Rc` reference cycles leak memory in the interpreter (no cycle collector yet);
-- native strings, structs, list buffers, map buffers, and scalar-key map indexes are intentionally leaked; native programs have no cycle collector;
-- native maps use an insertion-ordered hash index for scalar keys (ADR-0016), but struct/enum/list/map keys still use O(n) structural equality;
+- native allocations are not generally reclaimed: strings, structs, enum values, tuple values, list buffers, map buffers, and scalar-key map indexes are intentionally leaked, except for top-level `print` renderings of statically owned types (T-121), provably fresh `Str` print arguments (T-151), compiler-owned loop iterables plus map key snapshots (T-153), direct fresh list/map print arguments (T-154), interpolation/`str` display temporaries plus their direct fresh aggregate sources (T-155), direct fresh aggregate print plus fresh `type` arguments (T-156), fresh arguments to read-only builtins (T-157), fresh operands of a two-operand string `+` (T-158), and fresh operands of the six comparison operators (T-159). The destroy helpers are shallow and never free element, field, key, or value payloads; an early `return` skips the loop cleanup. Native programs have no cycle collector;
+- native maps use an insertion-ordered hash index for scalar keys (ADR-0016), but tuple/struct/enum/list/map keys still use O(n) structural equality;
 - collections are dynamically typed containers after construction in the interpreter; violations produce runtime errors, not memory unsafety;
 - resource exhaustion is bounded by explicit limits where implemented (range length, nesting depth, call depth) and otherwise by available memory;
 - no sandboxing; file builtins can read and write any path the process can access; `write_file` and `append_file` are not atomic (use `write_file_atomic` for whole-file replacement); do not run untrusted code without OS-level isolation.
@@ -841,17 +993,19 @@ Known limitations:
 
 `vantyx build file.vtx [-o output]` lowers the checked program to a typed IR and emits GNU C11, then invokes `clang` (override with `VANTYX_CC`) and links with libc/libm. The output path is refused with exit `64` when it resolves to the entry file or any loaded module, including through a relative spelling, symbolic link, or hard link, so a build cannot replace its own source. An unrelated existing file at the output path is replaced, as with ordinary compilers. A leading UTF-8 BOM in the entry or a module is accepted (specification §1.1).
 
-Supported: `Unit`, `Int`, `Float`, `Bool`, `Str`, `List[T]` and `Map[K, V]` for statically known type arguments, nominal structs, and nominal enums; globals; functions; `if`/`elif`/`else`; `while`; `for ... in range(...)`, `range(...)` as a `List[Int]` value, `for x in list`, `for c in str`, `for k in map`; `s[i]`; `m[k]`; `match` statements and expressions over statically typed enums and `Int`/`Str`/`Bool` literals and integer ranges; `return`/`break`/`continue`; statement-position `?` propagation for nominal two-variant enums; `print`, `len(Str/List/Map)`, `range` (1–3 Int bounds), `push`, `pop`, `contains(List/Str/Map)`, `remove(Map)`, `sorted`, `reverse`, `keys`, `values`, `str`, `int`, `float`, `bool`, `type`, `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `assert`, `read_file`, `write_file`, `write_file_atomic`, `append_file`, `file_exists`, `file_size`, `is_file`, `is_dir`, `is_symlink`, `list_dir`, `glob`, `make_dir`, `remove_file`, `remove_dir`, `make_dir_all`, `remove_dir_all`, `rename`, `copy_file`, `copy_dir_all`, `split`, `join`, `trim`, `starts_with`, `ends_with`, `replace`, `path_join`, `path_parent`, `path_name`, `path_stem`, `path_extension`, `path_is_absolute`. Match guards, nested payload patterns, integer range patterns, and top-level or-patterns are supported. `range(...)` outside a `for` loop builds a `List[Int]` with the same 1–3 `Int` bounds, negative-step, zero-step, and 10,000,000-element limit checks as the interpreter. Native file and directory I/O validates UTF-8 and NUL bytes in C, sorts directory entries by byte order, and enforces the same 64 MiB read limit. Native `write_file_atomic` creates a same-directory hidden temporary file with `open(O_CREAT|O_EXCL)`, writes and `fsync`s it, renames it over the target, and unlinks the temporary on failure; it replaces symbolic links rather than following them and does not preserve metadata. Native recursive creation uses component-by-component `mkdir` with directory confirmation; native recursive removal uses the same lexical destructive-root refusal as the interpreter, then `lstat`, `opendir`/`readdir`, `unlink`, and `rmdir` without following symbolic links, and trims a trailing root separator before the link check. Native metadata probes use POSIX `stat`/`lstat` with the same follow-symlink rules, regular-file rule for `file_size`, and `R0015` failures as the interpreter. Native glob expansion uses POSIX `opendir`/`readdir`/`lstat`, a component matcher over Unicode scalar values, the same hidden and symlink rules, byte sorting, deduplication, limits, and `R0016`/`R0015` error split as the interpreter. Native `rename` delegates to POSIX `rename`; native `copy_file` copies regular-file bytes with libc streams and does not validate or preserve metadata. Native `copy_dir_all` resolves source and target parents with POSIX `realpath`, creates only a new target outside the source, walks with `opendir`/`readdir`/`lstat`, rejects inner symbolic links and special files, copies raw names and bytes with `mkdir` and libc streams, and does not preserve metadata. Native text builtins use the same UTF-8 decoder, Unicode `White_Space` table, literal split rules, and non-overlapping replacement as the interpreter, and evaluate multi-argument calls, including string `contains`, left to right. Native `type` evaluates its argument exactly once before yielding the static type name. Native path builtins use byte-scanned C helpers with the same POSIX-style, non-normalizing rules and ordered `path_join` evaluation as the interpreter. Statically non-`Str` arguments are rejected by the checker with `E0301`; dynamically typed (`Any`) file, directory, glob, rename/copy, metadata, text, and path arguments reach the native boundary and are rejected with `E0401`.
+Supported: `Unit`, `Int`, `Float`, `Bool`, `Str`, `List[T]` and `Map[K, V]` for statically known type arguments, nominal structs, nominal enums, and structural tuples; globals; functions, including tuple-pattern parameters; `if`/`elif`/`else`; `while`; `for ... in range(...)`, `range(...)` as a `List[Int]` value, `for x in list`, `for c in str`, `for k in map`, and tuple-pattern loop bindings over those iterables; `s[i]`; `m[k]`; `match` statements and expressions over statically typed enums, tuples, and `Int`/`Str`/`Bool` literals and integer ranges; `return`/`break`/`continue`; statement-position `?` propagation for nominal two-variant enums; `print`, `len(Str/List/Map)`, `range` (1–3 Int bounds), `push`, `insert`, `swap`, `extend`, `pop`, `remove_at`, `slice`, `contains(List/Str/Map)`, `remove(Map)`, `get_or`, `sorted`, `sort`, `reverse`, `enumerate`, `keys`, `values`, `str`, `int`, `float`, `bool`, `type`, `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `assert`, `read_file`, `write_file`, `write_file_atomic`, `append_file`, `file_exists`, `file_size`, `is_file`, `is_dir`, `is_symlink`, `list_dir`, `glob`, `make_dir`, `remove_file`, `remove_dir`, `make_dir_all`, `remove_dir_all`, `rename`, `copy_file`, `copy_dir_all`, `split`, `split_whitespace`, `lines`, `join`, `trim`, `trim_start`, `trim_end`, `repeat`, `starts_with`, `ends_with`, `index_of(Str/List)`, `replace`, `ord`, `chr`, `path_join`, `path_parent`, `path_name`, `path_stem`, `path_extension`, `path_is_absolute`. Match guards, nested payload patterns, integer range patterns, and top-level or-patterns are supported. `range(...)` outside a `for` loop builds a `List[Int]` with the same 1–3 `Int` bounds, negative-step, zero-step, and 10,000,000-element limit checks as the interpreter. Native file and directory I/O validates UTF-8 and NUL bytes in C, sorts directory entries by byte order, and enforces the same 64 MiB read limit. Native `write_file_atomic` creates a same-directory hidden temporary file with `open(O_CREAT|O_EXCL)`, writes and `fsync`s it, renames it over the target, and unlinks the temporary on failure; it replaces symbolic links rather than following them and does not preserve metadata. Native recursive creation uses component-by-component `mkdir` with directory confirmation; native recursive removal uses the same lexical destructive-root refusal as the interpreter, then `lstat`, `opendir`/`readdir`, `unlink`, and `rmdir` without following symbolic links, and trims a trailing root separator before the link check. Native metadata probes use POSIX `stat`/`lstat` with the same follow-symlink rules, regular-file rule for `file_size`, and `R0015` failures as the interpreter. Native glob expansion uses POSIX `opendir`/`readdir`/`lstat`, a component matcher over Unicode scalar values, the same hidden and symlink rules, byte sorting, deduplication, limits, and `R0016`/`R0015` error split as the interpreter. Native `rename` delegates to POSIX `rename`; native `copy_file` copies regular-file bytes with libc streams and does not validate or preserve metadata. Native `copy_dir_all` resolves source and target parents with POSIX `realpath`, creates only a new target outside the source, walks with `opendir`/`readdir`/`lstat`, rejects inner symbolic links and special files, copies raw names and bytes with `mkdir` and libc streams, and does not preserve metadata; every inner failure carries the interpreter's ``cannot copy directory `<from>` to `<to>`: ...`` wrapper, including the inner `cannot open`/`cannot create`/`cannot copy` details, and child paths join without doubling a trailing separator. Native text builtins use the same UTF-8 decoder, Unicode `White_Space` table, literal and whitespace split rules, Rust-compatible line splitting, non-overlapping replacement, overflow-checked repetition, and scalar-index search as the interpreter, count decoded scalar values for `ord`, encode `chr` through the shared UTF-8 encoder, reject NUL consistently, and evaluate multi-argument calls, including string `contains`, left to right. Native `type` evaluates its argument exactly once before yielding the static type name. Native path builtins use byte-scanned C helpers with the same POSIX-style, non-normalizing rules and ordered `path_join` evaluation as the interpreter. Statically non-`Str` arguments are rejected by the checker with `E0301`; dynamically typed (`Any`) file, directory, glob, rename/copy, metadata, text, and path arguments reach the native boundary and are rejected with `E0401`.
 
 `if`/`elif`/`while` conditions that lower to a GNU C statement expression (for example a call) are wrapped in one extra pair of parentheses so the generated C satisfies the `if` grammar without adding redundant parentheses around comparisons (ADR-0036). Function calls use lexical frames in both engines: a callee resolves names in its own frame and the top-level bindings, never in caller locals (ADR-0040). `and`/`or` preserve the interpreter's short-circuit evaluation: the right operand is evaluated only when the left operand does not decide the result, even when both operands have side effects. Native `print` evaluates every argument into a typed temporary before rendering and writing any of them, so a failing argument leaves no partial line and later mutations are visible in the rendered line (ADR-0039). Native `print` flushes each completed line, checks `fputc`/`fflush`/`ferror`, and reports `R0013` at the print with `strerror` and `(os error N)`; native `main` ignores SIGPIPE so a closed pipe produces the same runtime error instead of terminating the process (T-107). Native `main` also replaces a closed standard descriptor 0, 1, or 2 with `/dev/null` before running user code, matching Rust's startup sanitization so a closed stdout silently discards output and file opens cannot reuse a standard descriptor number (T-108, ADR-0051). Native float `min`/`max` implement the same explicit tie and NaN rule as the interpreter rather than C `fmin`/`fmax` (ADR-0039). Binary operators bind both operands to typed temporaries whenever either operand has effects, so the operands are always evaluated once in source order even when the lowered result is constant; in particular `Unit ==` and `Unit !=` still evaluate both sides (T-082). Interpolation evaluates every expression once; a `Unit` expression is exercised before it renders as `()` (T-083). Native `bool` evaluates its argument exactly once before accepting a `Bool` or raising `R0007` (T-084). The native call-depth guard reports the failing call site, including when the call crosses a module boundary, so `R0012` carries the same file/line/column as the interpreter (T-104).
 
-Enum layout: each enum is a heap-allocated tagged struct with a union of per-variant payload structs; variant declaration order defines the tag. Construction, payload binding, wildcard arms, nested payload patterns, top-level or-patterns, display, equality, and `type` match the interpreter. Nested patterns lower to short-circuit tag and literal tests; every binding is declared from its recorded payload path, and a guard sees all nested bindings. Or-patterns test alternatives in order and initialize the shared binding set from the matched alternative. Integer ranges lower to checked `>=`/`<` or `<=` comparisons. Enum values are never freed in v0.1, like native strings, structs, lists, and maps. See ADR-0012, ADR-0020, ADR-0021, and ADR-0022.
+Enum layout: each enum is a heap-allocated tagged struct with a union of per-variant payload structs; variant declaration order defines the tag. Construction, payload binding, wildcard arms, nested payload patterns, top-level or-patterns, display, equality, and `type` match the interpreter. Nested patterns lower to short-circuit tag and literal tests; every binding is declared from its recorded payload path, and a guard sees all nested bindings. Or-patterns test alternatives in order and initialize the shared binding set from the matched alternative. Integer ranges lower to checked `>=`/`<` or `<=` comparisons. Enum values are not generally freed in v0.1, like native strings, structs, lists, and maps; the narrow print and loop-temporary sites listed above are the only exceptions. See ADR-0012, ADR-0020, ADR-0021, and ADR-0022.
 
-Rejected with `E0401`: `Any`, `List[Any]`, `Map[Any, *]`, `Any` enum payloads, tuple types, tuple literals, tuple destructuring, tuple patterns, `match` on `Any`, unsupported `for` iterables, unannotated value-returning functions, and dynamically typed file, atomic-write, directory, glob, recursive-copy, rename/copy, metadata, text, or path arguments. String index assignment is rejected with `E0306`. Unsupported programs must be run with `vantyx run`.
+Tuple layout: each tuple type is a heap-allocated C struct with one positional field per element, named from its descriptor index. Construction evaluates elements left to right into a zeroed struct; field access, local and top-level `let`/`var` destructuring, parameter destructuring, `for` binding destructuring, display, structural equality, `type`, and nesting in lists, maps, structs, and enum payloads match the interpreter. A destructured parameter keeps the function's single positional C parameter under a hidden local name, then emits the same ordered field reads as local destructuring at function entry; a plain-name parameter keeps the original signature. Tuple patterns in `match` lower to positional field tests and binding reads, including literal, nested, range, enum, guard, and top-level or-pattern combinations. A tuple-pattern `for` binding lowers to a hidden loop temporary plus ordered destructuring statements at the start of the body, so each iterated value is read once and the pattern names are ordinary immutable locals. Top-level destructuring evaluates the initializer once into a local temporary, then initializes each global in pattern order, preserving `R0009` for uninitialized reads. Tuple equality compares elementwise even when both operands are the same pointer, so a tuple containing NaN is not equal to itself, as in the interpreter; tuple display does not track tuple identity, matching the interpreter's display cycle rule. Tuple values are intentionally leaked in v0.1. See ADR-0059.
+
+Rejected with `E0401`: `Any`, `List[Any]`, `Map[Any, *]`, `Any` enum payloads, `match` on `Any`, unsupported `for` iterables, unannotated value-returning functions, and dynamically typed file, atomic-write, directory, glob, recursive-copy, rename/copy, metadata, text, or path arguments. String index assignment is rejected with `E0306`. Unsupported programs must be run with `vantyx run`.
 
 ## 12. Explicitly not implemented yet
 
-Generic enums, explicit discriminants, traits, generics, closures, iterators, a built-in generic `Result[T, E]`, async/concurrency, FFI, package manager, formatter, LSP. Nominal result-enum propagation with `?` is implemented in both engines for `let` initializers, plain assignments, and expression statements (ADR-0038); there is no built-in `Result` type, general expression-position propagation, or error conversion. Basic file I/O is implemented in the interpreter and native backend (ADR-0026), single-level directory listing, creation, and removal (ADR-0027), recursive creation and removal (ADR-0031), rename plus byte-preserving regular-file copy (ADR-0029), metadata probes (ADR-0032), lexical glob expansion (ADR-0033), and recursive directory copy (ADR-0034), but recursive move, metadata objects or preservation, streaming I/O, atomic copies or streaming atomic writes, and recoverable I/O errors are not. Basic UTF-8 text splitting, joining, trimming, affix tests, and literal replacement are implemented in both engines (ADR-0028), but regular expressions, case conversion, normalization, locale handling, and grapheme-cluster APIs are not. Lexical POSIX-style path join/parent/name/stem/extension/absolute helpers are implemented in both engines (ADR-0030), and `glob` performs lexical pattern expansion in both engines (ADR-0033), but there is no `Path` type, normalization, `..` confinement, or Windows path support. Nested payload patterns (T-048/T-049), top-level or-patterns (T-047/T-050), and integer range patterns (T-051) are implemented in the interpreter and native backend. Tuple types, literals, element access, `let` destructuring, and tuple patterns are implemented in the interpreter (ADR-0059), but the native backend rejects them with `E0401`; there is no tuple mutation, tuple iteration, tuple spread, named tuple fields, or tuple destructuring in function parameters or `for` bindings. See `TASKS.md`.
+Generic enums, explicit discriminants, traits, generics, closures, iterators, a built-in generic `Result[T, E]`, async/concurrency, FFI, package manager, formatter, LSP. Nominal result-enum propagation with `?` is implemented in both engines for `let` initializers, plain assignments, and expression statements (ADR-0038); there is no built-in `Result` type, general expression-position propagation, or error conversion. Basic file I/O is implemented in the interpreter and native backend (ADR-0026), single-level directory listing, creation, and removal (ADR-0027), recursive creation and removal (ADR-0031), rename plus byte-preserving regular-file copy (ADR-0029), metadata probes (ADR-0032), lexical glob expansion (ADR-0033), and recursive directory copy (ADR-0034), but recursive move, metadata objects or preservation, streaming I/O, atomic copies or streaming atomic writes, and recoverable I/O errors are not. Basic UTF-8 text splitting (including Rust-compatible lines), joining, trimming (both ends or one end), repetition, affix tests, first-occurrence search, and literal replacement are implemented in both engines (ADR-0028), but regular expressions, case conversion, normalization, locale handling, and grapheme-cluster APIs are not. Lexical POSIX-style path join/parent/name/stem/extension/absolute helpers are implemented in both engines (ADR-0030), and `glob` performs lexical pattern expansion in both engines (ADR-0033), but there is no `Path` type, normalization, `..` confinement, or Windows path support. Nested payload patterns (T-048/T-049), top-level or-patterns (T-047/T-050), and integer range patterns (T-051) are implemented in the interpreter and native backend. Tuple types, literals, element access, local and top-level `let` destructuring, parameter destructuring, `for` binding destructuring, tuple patterns, display, equality, and nesting in structs, enums, lists, and maps are implemented in both engines (ADR-0059); there is no tuple mutation, tuple iteration, tuple spread, or named tuple fields. See `TASKS.md`.
 
 ## 13. Interactive REPL (tooling)
 
@@ -878,4 +1032,4 @@ See [ADR-0013](decisions/ADR-0013-repl-line-editing.md).
   whose every arm body terminates.
 - `L0004`: a function parameter is never read.
 
-Names starting with `_` are treated as intentionally unused. Loop variables and `match` payload bindings are not reported in this first pass. Names bound by tuple destructuring are tracked like ordinary `let`/`var` bindings and participate in `L0001` and `L0002`. An unused parameter is reported as `L0004`, distinct from the `L0001` used for locals. `L0003` is deliberately local and conservative: it recognizes all-terminating `if`/`elif`/`else` and `match` statements, but it does not analyze `while`/`for` conditions or perform interprocedural analysis. An `if` without an `else`, one falling branch, or one falling `match` arm keeps the following statement reachable, and a `match` with no arms is not proven terminating. A program with only lint findings exits `0`; compilation errors exit `1`. See [linting.md](linting.md) and [ADR-0037](decisions/ADR-0037-static-lints.md).
+Names starting with `_` are treated as intentionally unused. Loop bindings (including tuple-destructuring loop bindings) and `match` payload bindings are not reported in this first pass. Names bound by tuple destructuring are tracked like ordinary `let`/`var` bindings and participate in `L0001` and `L0002`. Each name bound by a destructured function parameter is tracked separately and reported as `L0004` when unread, so an unused tuple element can be replaced by `_`. An unused plain parameter is also reported as `L0004`, distinct from the `L0001` used for locals. `L0003` is deliberately local and conservative: it recognizes all-terminating `if`/`elif`/`else` and `match` statements, but it does not analyze `while`/`for` conditions or perform interprocedural analysis. An `if` without an `else`, one falling branch, or one falling `match` arm keeps the following statement reachable, and a `match` with no arms is not proven terminating. A program with only lint findings exits `0`; compilation errors exit `1`. See [linting.md](linting.md) and [ADR-0037](decisions/ADR-0037-static-lints.md).
