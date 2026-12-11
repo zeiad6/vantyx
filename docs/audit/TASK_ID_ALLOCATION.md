@@ -61,6 +61,19 @@ The tooling branch's T-136–T-141 labels collide with core. Apply these canonic
 
 New work after T-180 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
 
+## ADR number allocation
+
+Task IDs and ADR IDs are separate namespaces. Existing tooling ADR-0061 through ADR-0065 are reserved and must not be reused for AI decisions.
+
+| ADR | Scope | Canonical task |
+| --- | --- | --- |
+| ADR-0066 | Integrity-checked model cache | T-167 |
+| ADR-0067 | Bounded persistent agent checkpoints and resume | T-166 |
+| ADR-0068 | AI transport, resource, and validation hardening | T-168 |
+| ADR-0069 | Reserved for the next reviewed native memory-management design change | Assigned before implementation |
+
+No ADR after ADR-0069 may be allocated without first checking the integrated `docs/decisions/` inventory.
+
 ## Verification
 
 - `TASKS.md` contains no duplicate canonical ID.

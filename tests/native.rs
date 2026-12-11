@@ -455,6 +455,749 @@ fn main():
 }
 
 #[test]
+fn recursive_copy_stream_buffer_is_heap_allocated() {
+    // GCC inlines the stream helper into the recursive directory walker. A
+    // 64 KiB stack buffer there produced 65,824-byte frames and a SIGSEGV at
+    // the 128-level copy-depth cap under GCC -O2, so the buffer must stay on
+    // the heap regardless of inlining decisions.
+    let source = "fn main():\n    copy_file(\"from\", \"to\")\n";
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    assert!(
+        c.contains("char* buffer = (char*)vantyx_alloc(65536);"),
+        "the copy buffer must be heap-allocated"
+    );
+    assert!(
+        !c.contains("char buffer[65536];"),
+        "a 64 KiB stack buffer can be inlined into the recursive copy walker"
+    );
+}
+
+#[test]
+fn print_reclaims_provably_fresh_strings_in_generated_c() {
+    // `Str` print arguments are normally borrowed, but concatenations,
+    // interpolation, conversions, and allocating builtins produce a fresh
+    // heap string. Free exactly those; a literal, binding, string index, or
+    // a builtin that may return its input must keep the borrowed printer.
+    let source = r#"fn main():
+    let s = "x"
+    print("a" + s)
+    print(s)
+    print(str(1))
+    print(str("borrowed"))
+    print(str(true))
+    print(trim("  " + s))
+    print(trim(s))
+    print(trim("x"))
+    print(chr(65))
+    print(slice("abc", 1, 2))
+    print(replace("abc", "b", "X"))
+    print(join(["a", "b"], "-"))
+    print(repeat("ab", 1))
+    print(path_join("a", "b"))
+    print("abc"[0])
+    print(split_whitespace("a b")[0])
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let owned = c.matches("vantyx_print_owned(vantyx_print_arg_").count();
+    let borrowed = c.matches("vantyx_print_text(vantyx_print_arg_").count();
+    assert_eq!(owned, 8, "unexpected fresh-string reclamation sites");
+    assert_eq!(borrowed, 8, "unexpected borrowed-string print sites");
+}
+
+#[test]
+fn print_reclaims_fresh_string_temporaries_match() {
+    // Exercise the reclamation path repeatedly and cover every borrowed
+    // shape that would make an unconditional free a use-after-free.
+    assert_same(
+        "print-fresh-strings",
+        r#"fn main():
+    let s = "x"
+    for i in range(0, 1000):
+        print("a" + s + str(i))
+    print(s)
+    print(str("borrowed"))
+    print(str(true))
+    print(trim("  " + s))
+    print(trim(s))
+    print(trim("x"))
+    print(chr(65))
+    print(slice("abc", 1, 2))
+    print(replace("abc", "b", "X"))
+    print(join(["a", "b"], "-"))
+    print(repeat("ab", 1))
+    print(path_join("a", "b"))
+    print("abc"[0])
+    print(split_whitespace("a b")[0])
+"#,
+    );
+}
+
+#[test]
+fn print_reclaims_fresh_collection_arguments_in_generated_c() {
+    // A direct fresh list or map print argument is a temporary that no other
+    // argument can reach. Its own storage is freed after writing, while
+    // bindings and calls stay owned by the program. `keys` and `values`
+    // return always-fresh lists and are reclaimed too.
+    let source = r#"fn main():
+    print([1, 2, 3])
+    print({"a": 1})
+    let xs = [4]
+    print(xs)
+    let m = {"b": 2}
+    print(m)
+    print(keys(m))
+    print(values(m))
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // Three calls: the list literal, `keys(m)`, and `values(m)`. The binding
+    // `xs` is borrowed and must not be destroyed.
+    assert_eq!(
+        c.matches("vantyx_list_destroy(vantyx_print_arg_").count(),
+        3
+    );
+    // One call for the fresh map literal. The binding `m` is borrowed.
+    assert_eq!(c.matches("vantyx_map_destroy(vantyx_print_arg_").count(), 1);
+}
+
+#[test]
+fn print_reclaims_fresh_collection_arguments_match() {
+    assert_same(
+        "print-fresh-collections",
+        r#"fn main():
+    for i in range(0, 1000):
+        print([i, i + 1])
+    print({"a": 1, "b": 2})
+    let m = {"c": 3}
+    print(keys(m))
+    print(values(m))
+    print([[1, 2], [3]])
+    print({"k": [1, 2]})
+    print({[1]: 2})
+    let xs = [4, 5]
+    print(xs)
+    print(split("x,y", ","))
+    print([1, 2][0])
+"#,
+    );
+}
+
+#[test]
+fn interpolation_reclaims_display_temporaries_in_generated_c() {
+    // Every aggregate display allocates a string that must be freed after it
+    // is appended. A direct fresh list/map/tuple/struct/enum source is also a
+    // temporary and is destroyed shallowly, while bindings stay owned by the
+    // program. A fresh string part is freed after its bytes are copied.
+    let source = r#"struct P:
+    x: Int
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let xs = [1, 2]
+    let m = {"a": 1}
+    let p = P(x=3)
+    let s = "text"
+    print("list {[1, 2]} end")
+    print("borrowed {xs} {m} {p} {s} end")
+    print("struct {P(x=1)} end")
+    print("enum {A(1)} and {End()} end")
+    print("tuple {(1, 2)} end")
+    print("fresh str {str(1)} end")
+    print(str({"k": 1}))
+    print(str([3, 4]))
+    print(str(p))
+    print("{[5, 6]}")
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // Eight rendered aggregate parts: one fresh list literal, the borrowed
+    // xs/m/p values, a fresh struct, both enum variants, and a tuple.
+    assert_eq!(
+        c.matches("vantyx_display_free(vantyx_interp_render_")
+            .count(),
+        8
+    );
+    // Three fresh list sources: the interpolation literal, `str([3, 4])`,
+    // and the single-part interpolation. One fresh map source: `str(map)`.
+    assert_eq!(
+        c.matches("vantyx_list_destroy(vantyx_display_source_")
+            .count(),
+        3
+    );
+    assert_eq!(
+        c.matches("vantyx_map_destroy(vantyx_display_source_")
+            .count(),
+        1
+    );
+    // Four fresh tuple/struct/enum sources: struct, A, End, and tuple.
+    assert_eq!(c.matches("free((void*)vantyx_display_source_").count(), 4);
+    // `str(1)` is the only fresh string part.
+    assert_eq!(c.matches("free((void*)vantyx_interp_str_").count(), 1);
+
+    // Bindings are not display sources and must never be destroyed.
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_xs"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_m"));
+    assert!(!c.contains("free((void*)vantyx_l_p"));
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+}
+
+#[test]
+fn interpolation_reclaims_display_temporaries_match() {
+    // Repeated fresh displays exercise the reclamation path; the final
+    // borrowed prints prove that escaped bindings and nested payloads remain
+    // valid after shallow source destroys.
+    assert_same(
+        "interpolation-display-reclamation",
+        r#"struct P:
+    x: Int
+    y: List[Int]
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let xs = [1, 2]
+    let m = {"a": 1, "b": 2}
+    let p = P(x=1, y=[2])
+    let s = "text"
+    for i in range(0, 1000):
+        print("fresh {[i, i + 1]} struct {P(x=i, y=[i])} tuple {(i, i + 1)}")
+        print("enum {A(i)} {End()} str {str(i)} concat {s + str(i)}")
+        print("single {[i, i + 1]}")
+    print("borrowed {xs} {m} {p} {s}")
+    print("nested {[[1], [2]]} {[1]}")
+    print("builtin {sorted([3, 1, 2])} {keys(m)} {values(m)}")
+    print(str([1, 2]))
+    print(str({"a": 1}))
+    print(str(P(x=2, y=[3])))
+    print(str((4, 5)))
+    print("{[6, 7]}")
+    print("trim {trim(s)} end")
+    let raw = "  y  "
+    print("trim borrowed {trim(raw)} end")
+"#,
+    );
+}
+
+#[test]
+fn print_and_type_reclaim_fresh_aggregate_arguments_in_generated_c() {
+    // A direct fresh tuple/struct/variant `print` argument is a temporary
+    // that no other argument can reach. `type` discards its value entirely,
+    // so every provably fresh argument can be released after evaluation.
+    // Bindings stay owned by the program.
+    let source = r#"struct P:
+    x: Int
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let p = P(x=1)
+    let t = (1, 2)
+    let e = A(3)
+    print(P(x=4))
+    print((5, 6))
+    print(A(7))
+    print(End())
+    print(p, t, e)
+    print(type(P(x=8)))
+    print(type((9, 10)))
+    print(type(A(11)))
+    print(type([12]))
+    print(type({"k": 13}))
+    print(type(str(14)))
+    print(type(p))
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // Four fresh print aggregates: P, tuple, A, and End.
+    assert_eq!(
+        c.matches("free((void*)vantyx_print_arg_").count(),
+        4,
+        "each fresh tuple/struct/variant print argument must be freed"
+    );
+    // Four fresh `type` values: P, tuple, A, and str(14).
+    assert_eq!(
+        c.matches("free((void*)vantyx_type_arg_").count(),
+        4,
+        "fresh aggregate and string `type` arguments must be freed"
+    );
+    // A fresh list and map `type` argument use the shallow destroy helpers.
+    assert_eq!(c.matches("vantyx_list_destroy(vantyx_type_arg_").count(), 1);
+    assert_eq!(c.matches("vantyx_map_destroy(vantyx_type_arg_").count(), 1);
+
+    // Bindings and their display renderings are never destroyed here.
+    assert!(!c.contains("free((void*)vantyx_l_p"));
+    assert!(!c.contains("free((void*)vantyx_l_t"));
+    assert!(!c.contains("free((void*)vantyx_l_e"));
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_"));
+}
+
+#[test]
+fn print_and_type_reclaim_fresh_aggregates_match() {
+    // Repeated fresh aggregate prints and `type` calls exercise both
+    // reclamation paths; the final borrowed prints prove that escaped
+    // bindings and nested list payloads remain valid after shallow destroys.
+    assert_same(
+        "print-type-aggregate-reclamation",
+        r#"struct P:
+    x: Int
+    y: List[Int]
+
+enum E:
+    A(x: Int)
+    End
+
+fn main():
+    let p = P(x=1, y=[2])
+    let t = (3, 4)
+    let e = A(5)
+    let xs = [6, 7]
+    let m = {"k": 8}
+    for i in range(0, 1000):
+        print(P(x=i, y=[i]))
+        print((i, i + 1))
+        print(A(i))
+        print(End())
+        print(type(P(x=i, y=[i])))
+        print(type((i, i + 1)))
+        print(type(A(i)))
+        print(type([i, i + 1]))
+        print(type({"k": i}))
+        print(type(str(i)))
+    print(p, t, e, xs, m)
+    print(type(p), type(t), type(e), type(xs), type(m))
+"#,
+    );
+}
+
+#[test]
+fn read_only_builtins_reclaim_fresh_arguments_in_generated_c() {
+    // Every builtin below only reads its arguments: `len`, `contains`,
+    // `index_of`, affix tests, `sorted`, `reverse`, `enumerate`, `slice`,
+    // `keys`/`values`, `join`, `split*`, `lines`, `replace`, `ord`,
+    // `int`/`float` (Str), map `remove`/`get_or` (key only), and the lexical
+    // `path_*` helpers. A provably fresh literal/interpolation/conversion
+    // argument is a temporary after the call and must be destroyed shallowly.
+    // Bindings stay owned by the program. `trim*` and `repeat` are excluded
+    // because their results may alias their inputs, and mutating builtins are
+    // excluded because they retain or return their arguments.
+    let source = r#"struct P:
+    x: Int
+
+fn main():
+    let xs = [3, 1, 2]
+    let m = {"a": 1, "b": 2}
+    let s = "seed"
+    let parts = ["a", "b"]
+
+    let a1 = len([1, 2, 3])
+    let a2 = len(m)
+    let a3 = len({"k": 1})
+    let a4 = len("{1}")
+    let a5 = len(xs)
+    let a6 = len(s)
+    let a7 = len(str(s))
+    let a8 = len(str(true))
+    let a9 = len(trim(s))
+    let a10 = len(repeat("ab", 3))
+    let a11 = len(repeat("ab", 1))
+    let a12 = len(trim("x" + s))
+
+    let b1 = contains([1, 2, 3], 2)
+    let b2 = contains(m, "a")
+    let b3 = contains({"a": 1}, "a" + s)
+    let b4 = contains("a" + s, "b" + s)
+    let b5 = contains(s, "e")
+    let b6 = contains(["a" + s], "b" + s)
+    let b7 = contains([P(x=1), P(x=2)], P(x=2))
+    let b8 = contains({[1]: 2}, [1])
+
+    let c1 = index_of([1, 2, 3], 2)
+    let c2 = index_of(xs, 3)
+    let c3 = index_of("a" + s, "b")
+    let c4 = index_of("abc", "b")
+    let c5 = index_of(["a" + s], "b" + s)
+
+    let d1 = starts_with("abc", "a")
+    let d2 = starts_with("a" + s, "b" + s)
+    let d3 = ends_with("abc", "c")
+    let d4 = ends_with("a" + s, "b" + s)
+
+    let e1 = sorted([3, 1, 2])
+    let e2 = sorted(xs)
+    let e3 = reverse([1, 2, 3])
+    let e4 = reverse(xs)
+    let e5 = enumerate([1, 2])
+    let e6 = enumerate(xs)
+    let e7 = slice([1, 2, 3], 0, 2)
+    let e8 = slice(xs, 0, 2)
+    let e9 = slice("a" + s, 0, 1)
+    let e10 = slice(s, 0, 1)
+
+    let f1 = keys({"a": 1})
+    let f2 = keys(m)
+    let f3 = values({"a": 1})
+    let f4 = values(m)
+
+    let g1 = join(["a", "b"], "-")
+    let g2 = join(parts, s)
+    let g3 = join(["a" + s], "-" + s)
+
+    let h1 = split("a" + s, "," + s)
+    let h2 = split(s, ",")
+    let h3 = split_whitespace("a" + s)
+    let h4 = split_whitespace(s)
+    let h5 = lines("a" + s)
+    let h6 = lines(s)
+
+    let i1 = replace("a" + s, "b" + s, "c" + s)
+    let i2 = replace(s, "b", "c")
+    let j1 = ord("A" + "")
+    let j2 = ord("A")
+    let k1 = int("4" + "2")
+    let k2 = int("42")
+    let k3 = float("2." + "5")
+    let k4 = float("2.5")
+
+    let l1 = remove({"a": 1}, "a" + s)
+    let l2 = remove(m, "a")
+    let l3 = get_or({"a": 1}, "a" + s, 0)
+    let l4 = get_or(m, "a", 0)
+    let l5 = remove({[1]: 2}, [1])
+
+    let n1 = path_join("a" + s, "b" + s)
+    let n2 = path_join("a", "b")
+    let n3 = path_parent("a" + s)
+    let n4 = path_name("a" + s)
+    let n5 = path_stem("a" + s)
+    let n6 = path_extension("a" + s)
+    let n7 = path_is_absolute("/" + s)
+    let n8 = path_parent("a/b")
+    let n9 = path_name("a/b")
+    let n10 = path_stem("a/b.txt")
+    let n11 = path_extension("a/b.txt")
+    let n12 = path_is_absolute("/a")
+
+    print(xs, m, s, parts)
+    print(a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12)
+    print(b1, b2, b3, b4, b5, b6, b7, b8)
+    print(c1 + c2 + c3 + c4 + c5)
+    print(d1, d2, d3, d4)
+    print(e1, e2, e3, e4, e5, e6, e7, e8, e9, e10)
+    print(f1, f2, f3, f4)
+    print(g1, g2, g3)
+    print(h1, h2, h3, h4, h5, h6)
+    print(i1, i2, j1, j2, k1, k2, k3, k4)
+    print(l1, l2, l3, l4, l5)
+    print(n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // `len`: one fresh list literal, one fresh map literal, and two fresh
+    // strings (`{1}` and `trim("x" + s)`). `str(Str)`, `str(Bool)`,
+    // `trim(borrowed)`, and `repeat(...)` must stay borrowed because their
+    // results may alias an input or be a static literal.
+    assert_eq!(count("vantyx_list_destroy(vantyx_len_arg_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_len_arg_"), 1);
+    assert_eq!(count("free((void*)vantyx_len_arg_"), 2);
+
+    // `contains`: three fresh list literals, two fresh maps (Str and List
+    // key), one fresh haystack, three fresh needles (two Str and one struct),
+    // and one fresh map key.
+    assert_eq!(count("vantyx_list_destroy(vantyx_contains_list_"), 3);
+    assert_eq!(count("vantyx_map_destroy(vantyx_contains_map_"), 2);
+    assert_eq!(count("free((void*)vantyx_contains_haystack_"), 1);
+    assert_eq!(count("free((void*)vantyx_contains_needle_"), 3);
+    assert_eq!(count("free((void*)vantyx_contains_key_"), 1);
+
+    // `index_of`: two fresh lists, one fresh text, one fresh list needle.
+    assert_eq!(count("vantyx_list_destroy(vantyx_index_list_"), 2);
+    assert_eq!(count("free((void*)vantyx_index_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_index_needle_"), 1);
+
+    // Affix tests free both fresh operands.
+    assert_eq!(count("free((void*)vantyx_affix_text_"), 2);
+    assert_eq!(count("free((void*)vantyx_affix_needle_"), 2);
+
+    // Fresh list-copying and list-producing builtins.
+    assert_eq!(count("vantyx_list_destroy(vantyx_sorted_arg_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_reverse_arg_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_enumerate_arg_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_slice_target_"), 1);
+    assert_eq!(count("free((void*)vantyx_slice_target_"), 1);
+
+    // `keys`/`values` copy out of a fresh map, then release it.
+    assert_eq!(count("vantyx_map_destroy(vantyx_keys_map_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_values_map_"), 1);
+
+    // `join` frees a fresh list and separator but not the borrowed pair.
+    assert_eq!(count("vantyx_list_destroy(vantyx_join_list_"), 2);
+    assert_eq!(count("free((void*)vantyx_join_separator_"), 1);
+
+    // Splitting and line iteration copy every part, so fresh inputs go.
+    assert_eq!(count("free((void*)vantyx_split_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_split_separator_"), 1);
+    assert_eq!(count("free((void*)vantyx_split_ws_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_lines_text_"), 1);
+
+    // `replace` frees all three fresh operands.
+    assert_eq!(count("free((void*)vantyx_replace_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_replace_pattern_"), 1);
+    assert_eq!(count("free((void*)vantyx_replace_replacement_"), 1);
+
+    // Conversions and scalar text helpers.
+    assert_eq!(count("free((void*)vantyx_ord_text_"), 1);
+    assert_eq!(count("free((void*)vantyx_int_arg_"), 1);
+    assert_eq!(count("free((void*)vantyx_float_arg_"), 1);
+
+    // The map is retained by the program or mutated, so only a fresh lookup
+    // key is released; a fresh structural key uses the shallow list destroy.
+    assert_eq!(count("free((void*)vantyx_remove_key_"), 1);
+    assert_eq!(count("vantyx_list_destroy(vantyx_remove_key_"), 1);
+    assert_eq!(count("free((void*)vantyx_get_or_key_"), 1);
+    assert_eq!(count("vantyx_map_destroy(vantyx_remove_map_"), 0);
+    assert_eq!(count("vantyx_map_destroy(vantyx_get_or_map_"), 0);
+
+    // Path helpers always allocate their results.
+    assert_eq!(count("free((void*)vantyx_path_base_"), 1);
+    assert_eq!(count("free((void*)vantyx_path_child_"), 1);
+    assert_eq!(count("free((void*)vantyx_path_source_"), 5);
+
+    // Escaped bindings and their storage must never be destroyed.
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_xs"));
+    assert!(!c.contains("vantyx_list_destroy(vantyx_l_parts"));
+    assert!(!c.contains("vantyx_map_destroy(vantyx_l_m"));
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+}
+
+#[test]
+fn two_operand_string_concat_reclaims_fresh_operands_in_generated_c() {
+    // `vantyx_str_concat` copies both operands into a new buffer. A provably
+    // fresh operand is therefore a temporary after the copy, including an
+    // effect-free single-value interpolation such as `"{1}"`. Borrowed
+    // strings (`str(Str)`, `trim` of borrowed input, `repeat` with count 1)
+    // must never be freed, and a 3+ operand chain keeps its builder path.
+    let source = r#"fn main():
+    let s = "seed"
+    let c1 = "value=" + str(1)
+    let c2 = "{1}" + "{2}"
+    let c3 = str(1) + str(2)
+    let c4 = "x" + s
+    let c5 = str(s) + "y"
+    let c6 = trim(" x " + s) + "z"
+    let c7 = trim(s) + "z"
+    let c8 = repeat("ab", 1) + "!"
+    let c9 = "a" + str(1) + "b"
+    print(c1, c2, c3, c4, c5, c6, c7, c8, c9)
+    print(s)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // c1 frees `str(1)`; c2 frees both single-value interpolations; c3 frees
+    // both conversions; c6 frees `trim` of a fresh concatenation. c4, c5, c7,
+    // and c8 have no owned operand. c9 uses the builder path, which frees its
+    // fresh operand through `vantyx_interp_str_`, not the concat cleanup.
+    assert_eq!(count("free((void*)vantyx_lhs_"), 3);
+    assert_eq!(count("free((void*)vantyx_rhs_"), 3);
+    assert_eq!(count("free((void*)vantyx_interp_str_"), 1);
+
+    // The escaped binding is never released.
+    assert!(!c.contains("free((void*)vantyx_l_s"));
+}
+
+#[test]
+fn two_operand_string_concat_reclaims_fresh_operands_match() {
+    // Fresh operands on either side, both sides, and nested in a longer chain
+    // exercise the two-operand cleanup while the final prints prove that
+    // escaped bindings and copied results stay valid. `str(Str)`, `trim` of
+    // borrowed input, and `repeat` stay borrowed and must not be freed.
+    assert_same(
+        "two-operand-string-concat-reclamation",
+        r#"fn main():
+    let s = "seed"
+    let fresh = "a" + str(1)
+    var total = 0
+    for i in range(0, 1000):
+        total = total + len("value=" + str(i))
+        total = total + len(str(i) + "value=")
+        total = total + len(str(i) + str(i + 1))
+        total = total + len("{i}" + "{i + 1}")
+        total = total + len(trim(" x " + str(i)) + "z")
+        total = total + len(str(s) + "y")
+        total = total + len(trim(s) + "z")
+        total = total + len(repeat("ab", 1) + "!")
+        total = total + len("a" + str(i) + "b")
+        total = total + len(("a" + str(i)) + ("b" + str(i)))
+        if "value=" + str(i) == "value=" + str(i):
+            total = total + 1
+    print(total)
+    print(s)
+    print(fresh)
+    print("value=" + str(7), str(8) + "tail", "{9}" + "{10}")
+    print(trim("  x  ") + "!", repeat("ab", 1) + "!")
+    print(str(s) + "/", "prefix/" + s)
+"#,
+    );
+}
+
+#[test]
+fn read_only_builtins_reclaim_fresh_arguments_match() {
+    // Repeated fresh arguments to every read-only builtin exercise the
+    // reclamation sites; the final borrowed prints and structural-key lookups
+    // prove that escaped bindings and shallow-copied nested values remain
+    // valid after the temporary containers are released.
+    assert_same(
+        "read-only-builtin-reclamation",
+        r#"struct P:
+    x: Int
+
+fn main():
+    let xs = [3, 1, 2]
+    let m = {"a": 1, "b": 2}
+    let s = "  seed  "
+    let parts = ["a", "b"]
+    let sk = {[1]: 10}
+    var total = 0
+    for i in range(0, 1000):
+        total = total + len([i, i + 1])
+        total = total + len({"k": i})
+        total = total + len("{i}")
+        total = total + len(str(s))
+        total = total + len(str(true))
+        total = total + len(trim(s))
+        total = total + len(repeat("ab", 3))
+        total = total + len(repeat("ab", 1))
+        total = total + len(trim("x" + s))
+        if contains([i, i + 1], i):
+            total = total + 1
+        if contains({"k": i}, "k"):
+            total = total + 1
+        if contains("a" + s + str(i), "seed"):
+            total = total + 1
+        if contains([P(x=i), P(x=i + 1)], P(x=i + 1)):
+            total = total + 1
+        if contains({[i]: i}, [i]):
+            total = total + 1
+        if index_of([i, i + 1], i + 1) == 1:
+            total = total + 1
+        if index_of("a" + s + str(i), "seed") >= 0:
+            total = total + 1
+        if starts_with("a" + s, "  seed") or ends_with("a" + s, "seed  "):
+            total = total + 1
+        total = total + len(sorted([i + 2, i, i + 1]))
+        total = total + len(reverse([i, i + 1]))
+        total = total + len(enumerate([i, i + 1]))
+        total = total + len(slice([i, i + 1, i + 2], 1, 3))
+        total = total + len(slice("abcd" + str(i), 1, 3))
+        total = total + len(keys({"k": i}))
+        total = total + len(values({"k": i}))
+        total = total + len(join(["a" + str(i), "b"], "-"))
+        total = total + len(split("a" + str(i) + ",b", ","))
+        total = total + len(split_whitespace("a " + str(i)))
+        total = total + len(lines("a" + str(i) + "\nb"))
+        total = total + len(replace("abc" + str(i), "b", "X"))
+        total = total + ord("A" + "")
+        total = total + int("4" + "2")
+        total = total + len(str(float("2." + "5")))
+        if remove({"k": i}, "k" + ""):
+            total = total + 1
+        total = total + get_or({"k": i}, "k" + "", 0)
+        total = total + len(path_join("a" + str(i), "b"))
+        total = total + len(path_parent("a" + str(i) + "/b"))
+        total = total + len(path_name("a" + str(i) + "/b"))
+        total = total + len(path_stem("a" + str(i) + "/b.txt"))
+        total = total + len(path_extension("a" + str(i) + "/b.txt"))
+        if path_is_absolute("/" + str(i)):
+            total = total + 1
+    print(total)
+    print(xs, m, s, parts, sk)
+    print(sorted(xs), reverse(xs), keys(m), values(m))
+    print(split(s, " "))
+    print(join(parts, "-"))
+    print(contains(sk, [1]), get_or(sk, [1], 0))
+    print(remove({[2]: 20}, [2]))
+    print(xs, m, s)
+"#,
+    );
+}
+
+#[test]
 fn functions_use_lexical_globals_matching() {
     // A callee resolves names against its own frame and the program's global
     // scope. Caller locals with the same name must not shadow the global.
@@ -6166,6 +6909,11 @@ fn recursive_copy_depth_limit_matches_in_both_engines() {
     let stderr = String::from_utf8_lossy(&native.stderr);
     assert!(stderr.contains("error[R0015]"), "{stderr}");
     assert!(stderr.contains("maximum depth"), "{stderr}");
+    assert_eq!(
+        first_error_line(&interpreter),
+        first_error_line(&native),
+        "recursive copy depth error headline differs"
+    );
     let _ = fs::remove_dir_all(directory.join("copy"));
 }
 
@@ -6248,6 +6996,11 @@ fn recursive_copy_symlink_rules_match_in_both_engines() {
                     "{label}: expected {needle:?} in {stderr}"
                 );
             }
+            assert_eq!(
+                first_error_line(&interpreter),
+                first_error_line(&native),
+                "{label}: error headline differs"
+            );
         } else {
             assert_eq!(
                 String::from_utf8_lossy(&interpreter.stdout),
@@ -6270,6 +7023,20 @@ fn recursive_copy_symlink_rules_match_in_both_engines() {
     run_case(
         "copy-link-inner",
         "fn main():\n    copy_dir_all(\"tree\", \"copy\")\n",
+        setup_inner,
+        2,
+        "symbolic link",
+    );
+    run_case(
+        "copy-link-inner-source-slash",
+        "fn main():\n    copy_dir_all(\"tree/\", \"copy\")\n",
+        setup_inner,
+        2,
+        "symbolic link",
+    );
+    run_case(
+        "copy-link-inner-target-slash",
+        "fn main():\n    copy_dir_all(\"tree\", \"copy/\")\n",
         setup_inner,
         2,
         "symbolic link",
@@ -6347,6 +7114,117 @@ fn recursive_copy_special_files_match_in_both_engines() {
         let stderr = String::from_utf8_lossy(stderr);
         assert!(stderr.contains("error[R0015]"), "{stderr}");
         assert!(stderr.contains(needle), "expected {needle:?} in {stderr}");
+    }
+    assert_eq!(
+        first_error_line(&interpreter),
+        first_error_line(&native),
+        "recursive copy special-file error headline differs"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn recursive_copy_inner_permission_errors_match_in_both_engines() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !compiler_available() {
+        return;
+    }
+    let source = "fn main():\n    copy_dir_all(\"tree\", \"copy\")\n";
+
+    fn setup_locked_dir(directory: &Path) {
+        let locked = directory.join("tree/locked");
+        fs::create_dir_all(&locked).expect("create locked directory");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock directory");
+    }
+
+    fn setup_locked_file(directory: &Path) {
+        fs::create_dir_all(directory.join("tree")).expect("create locked tree");
+        let locked = directory.join("tree/locked.txt");
+        fs::write(&locked, "secret").expect("write locked file");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock file");
+    }
+
+    fn locked_path(directory: &Path, kind: &str) -> PathBuf {
+        if kind == "dir" {
+            directory.join("tree/locked")
+        } else {
+            directory.join("tree/locked.txt")
+        }
+    }
+
+    for (label, setup) in [
+        ("dir", setup_locked_dir as fn(&Path)),
+        ("file", setup_locked_file as fn(&Path)),
+    ] {
+        let interpreter_directory = workspace(&format!("copy-perm-{label}-interpreter"), source);
+        setup(&interpreter_directory);
+        let probe = locked_path(&interpreter_directory, label);
+        let enforced = if label == "dir" {
+            fs::read_dir(&probe).is_err()
+        } else {
+            fs::read(&probe).is_err()
+        };
+        if !enforced {
+            // A privileged test process ignores the permission bits, so the
+            // copy succeeds in both engines and there is no error to compare.
+            eprintln!("skipping permission case `{label}`: permissions are not enforced");
+            let _ = fs::set_permissions(&probe, fs::Permissions::from_mode(0o755));
+            continue;
+        }
+        let interpreter = vantyx_command()
+            .arg("run")
+            .arg(interpreter_directory.join("main.vtx"))
+            .current_dir(&interpreter_directory)
+            .output()
+            .expect("run permission interpreter");
+        assert_eq!(
+            interpreter.status.code(),
+            Some(2),
+            "{label} interpreter stderr: {}",
+            String::from_utf8_lossy(&interpreter.stderr)
+        );
+
+        let native_directory = workspace(&format!("copy-perm-{label}-native"), source);
+        setup(&native_directory);
+        let executable = native_directory.join("program");
+        let build = vantyx_command()
+            .arg("build")
+            .arg(native_directory.join("main.vtx"))
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("build permission native");
+        assert!(
+            build.status.success(),
+            "{label} native build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let native = Command::new(&executable)
+            .current_dir(&native_directory)
+            .output()
+            .expect("run permission native");
+        assert_eq!(
+            native.status.code(),
+            Some(2),
+            "{label} native stderr: {}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_eq!(
+            first_error_line(&interpreter),
+            first_error_line(&native),
+            "{label}: permission error headline differs"
+        );
+        assert!(
+            first_error_line(&interpreter).contains("Permission denied"),
+            "{label}: expected a permission error: {}",
+            first_error_line(&interpreter)
+        );
+
+        for directory in [&interpreter_directory, &native_directory] {
+            let locked = locked_path(directory, label);
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+        }
     }
 }
 
@@ -7367,6 +8245,97 @@ fn top_level_tuple_unit_binding_is_rejected_with_e0401() {
     let stderr = String::from_utf8_lossy(&engines.build.stderr);
     assert!(stderr.contains("error[E0401]"), "{stderr}");
     assert!(stderr.contains("Unit"), "{stderr}");
+}
+
+#[test]
+fn for_loops_reclaim_fresh_iterables_in_generated_c() {
+    let source = "fn main():\n\
+         \x20   for x in [1, 2, 3]:\n\
+         \x20       print(x)\n\
+         \x20   let xs = [1, 2, 3]\n\
+         \x20   for x in xs:\n\
+         \x20       print(x)\n\
+         \x20   for part in split(\"a,b\", \",\"):\n\
+         \x20       print(part)\n\
+         \x20   for name in list_dir(\".\"):\n\
+         \x20       print(name)\n\
+         \x20   for c in \"a\" + \"b\":\n\
+         \x20       print(c)\n\
+         \x20   for c in \"ab\":\n\
+         \x20       print(c)\n\
+         \x20   let m = {\"a\": 1}\n\
+         \x20   for k in m:\n\
+         \x20       print(k)\n\
+         \x20   for k in {\"b\": 2}:\n\
+         \x20       print(k)\n";
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    // One definition plus five calls: the list literal, the `split` result,
+    // the `list_dir` result, and the two map key snapshots. The binding `xs`
+    // is borrowed.
+    assert_eq!(c.matches("vantyx_list_destroy(").count(), 6);
+    // One definition plus the fresh map literal. The binding `m` is borrowed;
+    // only its compiler-owned key snapshot is destroyed.
+    assert_eq!(c.matches("vantyx_map_destroy(").count(), 2);
+    // Only the concatenation is provably fresh; the `"ab"` literal is borrowed.
+    assert_eq!(c.matches("free((void*)vantyx_text_").count(), 1);
+}
+
+#[test]
+fn for_loops_with_fresh_iterables_match() {
+    assert_same(
+        "for-fresh-iterables",
+        "fn early() -> Int:\n\
+         \x20   for x in [7, 8]:\n\
+         \x20       return x\n\
+         \x20   return 0\n\
+         \n\
+         fn main():\n\
+         \x20   var total = 0\n\
+         \x20   for x in [1, 2, 3]:\n\
+         \x20       total = total + x\n\
+         \x20   for c in \"a\" + \"b\":\n\
+         \x20       total = total + ord(c)\n\
+         \x20   for part in split(\"a,b,c\", \",\"):\n\
+         \x20       total = total + len(part)\n\
+         \x20   let m = {\"a\": 1, \"b\": 2}\n\
+         \x20   for k in m:\n\
+         \x20       total = total + m[k]\n\
+         \x20   for k in keys(m):\n\
+         \x20       total = total + 1\n\
+         \x20   for k in {\"c\": 3, \"d\": 4}:\n\
+         \x20       total = total + 1\n\
+         \x20   print(total)\n\
+         \x20   print(early())\n\
+         \x20   for x in [1, 2, 3]:\n\
+         \x20       if x == 2:\n\
+         \x20           continue\n\
+         \x20       if x == 3:\n\
+         \x20           break\n\
+         \x20       print(x)\n\
+         \x20   let counts = {\"a\": 1, \"b\": 2, \"c\": 3}\n\
+         \x20   for k in counts:\n\
+         \x20       if k == \"a\":\n\
+         \x20           remove(counts, \"b\")\n\
+         \x20       print(k)\n\
+         \x20   let kept: List[Str] = []\n\
+         \x20   for k in {\"x\" + \"y\": 1}:\n\
+         \x20       push(kept, k)\n\
+         \x20   print(kept)\n\
+         \x20   let kept_list: List[Str] = []\n\
+         \x20   for s in [\"a\" + \"b\"]:\n\
+         \x20       push(kept_list, s)\n\
+         \x20   print(kept_list)\n",
+    );
 }
 
 #[test]

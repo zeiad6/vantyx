@@ -1505,6 +1505,9 @@ impl<'a> Emitter<'a> {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                if crate::ownership::list_owned(list) {
+                    self.line(&format!("vantyx_list_destroy({list_name});"));
+                }
             }
             IrStmtKind::ForStr { name, text, body } => {
                 let local_name = self.local(name);
@@ -1533,6 +1536,9 @@ impl<'a> Emitter<'a> {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                if crate::ownership::string_owned(text) {
+                    self.line(&format!("free((void*){text_name});"));
+                }
             }
             IrStmtKind::ForMap { name, map, body } => {
                 let IrType::Map(key, _) = &map.ty else {
@@ -1571,6 +1577,12 @@ impl<'a> Emitter<'a> {
                 self.line("}");
                 self.indent -= 1;
                 self.line("}");
+                // The key snapshot is always compiler-owned, even when the map
+                // itself is borrowed and must not be freed.
+                self.line(&format!("vantyx_list_destroy({keys_name});"));
+                if crate::ownership::map_owned(map) {
+                    self.line(&format!("vantyx_map_destroy({map_name});"));
+                }
             }
             IrStmtKind::Match { scrutinee, arms } => {
                 let (line, column) = self.position(stmt.span);
@@ -1746,7 +1758,22 @@ impl<'a> Emitter<'a> {
         if parts.len() == 1 {
             return match &parts[0] {
                 IrStrPart::Text(text) => c_string(text),
-                IrStrPart::Value(value) => self.display_expr(value),
+                IrStrPart::Value(value) => {
+                    // A single value part is the whole interpolation result, so
+                    // the display string itself is returned to the caller. A
+                    // direct fresh aggregate source is still a temporary and
+                    // can be destroyed after rendering.
+                    if let Some((prelude, source, kind)) = self.owned_display_source(value) {
+                        let rendered = self.fresh("interp_render");
+                        let destroy = destroy_display_source(kind, &source);
+                        format!(
+                            "({{ {prelude}vantyx_str {rendered} = {}; {destroy}{rendered}; }})",
+                            self.display_value(&source, &value.ty)
+                        )
+                    } else {
+                        self.display_expr(value)
+                    }
+                }
             };
         }
         let builder = self.fresh("sb");
@@ -1778,7 +1805,21 @@ impl<'a> Emitter<'a> {
             return body;
         }
         match &value.ty {
-            IrType::Str => format!("vantyx_sb_append_str(&{builder}, {}); ", self.expr(value)),
+            IrType::Str => {
+                let rendered = self.expr(value);
+                // A fresh string part is appended byte-for-byte, so its
+                // allocation can be released immediately. A borrowed string
+                // (literal, binding, field, index, call, or `trim` of borrowed
+                // input) must stay alive.
+                if crate::ownership::string_owned(value) {
+                    let name = self.fresh("interp_str");
+                    format!(
+                        "vantyx_str {name} = {rendered}; vantyx_sb_append_str(&{builder}, {name}); free((void*){name}); "
+                    )
+                } else {
+                    format!("vantyx_sb_append_str(&{builder}, {rendered}); ")
+                }
+            }
             IrType::Int => format!("vantyx_sb_append_int(&{builder}, {}); ", self.expr(value)),
             IrType::Float => {
                 format!("vantyx_sb_append_float(&{builder}, {}); ", self.expr(value))
@@ -1788,10 +1829,26 @@ impl<'a> Emitter<'a> {
                 let rendered = self.expr(value);
                 format!("(void)({rendered}); vantyx_sb_append_unit(&{builder}); ")
             }
-            _ => format!(
-                "vantyx_sb_append_str(&{builder}, {}); ",
-                self.display_expr(value)
-            ),
+            _ => {
+                // Every aggregate display allocates a string. Free it after
+                // appending; when the source is a direct fresh literal, free
+                // its own shallow storage too. Element, field, key, and value
+                // payloads are never freed.
+                let rendered = self.fresh("interp_render");
+                if let Some((prelude, source, kind)) = self.owned_display_source(value) {
+                    let destroy = destroy_display_source(kind, &source);
+                    format!(
+                        "{prelude}vantyx_str {rendered} = {}; vantyx_sb_append_str(&{builder}, {rendered}); vantyx_display_free({rendered}); {destroy}",
+                        self.display_value(&source, &value.ty)
+                    )
+                } else {
+                    let source = self.expr(value);
+                    format!(
+                        "vantyx_str {rendered} = {}; vantyx_sb_append_str(&{builder}, {rendered}); vantyx_display_free({rendered}); ",
+                        self.display_value(&source, &value.ty)
+                    )
+                }
+            }
         }
     }
 
@@ -1906,6 +1963,25 @@ impl<'a> Emitter<'a> {
     fn display_expr(&mut self, expr: &IrExpr) -> String {
         let value = self.expr(expr);
         self.display_value(&value, &expr.ty)
+    }
+
+    /// Evaluates a provably fresh aggregate display source once into a
+    /// temporary so the caller can destroy it after rendering. Returns the
+    /// prelude, the temporary name, and the destroy kind. Borrowed or unknown
+    /// sources return `None` without evaluating the expression.
+    fn owned_display_source(&mut self, value: &IrExpr) -> Option<(String, String, &'static str)> {
+        let kind = if crate::ownership::list_owned(value) {
+            "list"
+        } else if crate::ownership::map_owned(value) {
+            "map"
+        } else if crate::ownership::aggregate_owned(value) {
+            "aggregate"
+        } else {
+            return None;
+        };
+        let name = self.fresh("display_source");
+        let prelude = format!("{} {name} = {}; ", self.ctype(&value.ty), self.expr(value));
+        Some((prelude, name, kind))
     }
 
     /// Renders an already-evaluated C expression as its display string.
@@ -2037,12 +2113,20 @@ impl<'a> Emitter<'a> {
             return built;
         }
 
+        // String concatenation copies both operands into a new buffer, so a
+        // provably fresh operand is a temporary after the copy. An effect-free
+        // fresh operand (for example `"{1}"`) is bound only so it can be
+        // released; binding it cannot reorder observable behavior.
+        let concat_cleanup = op == BinOp::Add
+            && matches!(result_ty, IrType::Str)
+            && (crate::ownership::string_owned(lhs) || crate::ownership::string_owned(rhs));
+
         // Bind both operands whenever either one has effects. Semantically
         // both are always evaluated left to right, and some lowerings (Unit
         // equality) render a constant result and would otherwise drop an
         // effectful operand entirely. Hoisting both also guarantees the
         // source order regardless of the C compiler's argument order.
-        if has_effects(lhs) || has_effects(rhs) {
+        if has_effects(lhs) || has_effects(rhs) || concat_cleanup {
             let left_name = self.fresh("lhs");
             let right_name = self.fresh("rhs");
             let left_value = self.expr(lhs);
@@ -2056,16 +2140,39 @@ impl<'a> Emitter<'a> {
                 result_ty,
                 span,
             );
-            format!(
-                "({{ {} {} = {}; {} {} = {}; {}; }})",
-                self.ctype(&lhs.ty),
-                left_name,
-                left_value,
-                self.ctype(&rhs.ty),
-                right_name,
-                right_value,
-                body
-            )
+            let mut cleanup = String::new();
+            if crate::ownership::string_owned(lhs) {
+                cleanup.push_str(&format!("free((void*){left_name}); "));
+            }
+            if crate::ownership::string_owned(rhs) {
+                cleanup.push_str(&format!("free((void*){right_name}); "));
+            }
+            if cleanup.is_empty() {
+                format!(
+                    "({{ {} {} = {}; {} {} = {}; {}; }})",
+                    self.ctype(&lhs.ty),
+                    left_name,
+                    left_value,
+                    self.ctype(&rhs.ty),
+                    right_name,
+                    right_value,
+                    body
+                )
+            } else {
+                let result_name = self.fresh("concat_result");
+                format!(
+                    "({{ {} {} = {}; {} {} = {}; {} {} = {}; {cleanup}{result_name}; }})",
+                    self.ctype(&lhs.ty),
+                    left_name,
+                    left_value,
+                    self.ctype(&rhs.ty),
+                    right_name,
+                    right_value,
+                    self.ctype(result_ty),
+                    result_name,
+                    body
+                )
+            }
         } else {
             let left_value = self.expr(lhs);
             let right_value = self.expr(rhs);
@@ -2266,6 +2373,7 @@ impl<'a> Emitter<'a> {
                 // arguments can mutate them.
                 let mut init = Vec::new();
                 let mut calls = Vec::new();
+                let mut cleanup = Vec::new();
                 for (index, arg) in args.iter().enumerate() {
                     let value = self.expr(arg);
                     let name = self.fresh("print_arg");
@@ -2277,34 +2385,97 @@ impl<'a> Emitter<'a> {
                     // `display_value` returns a fresh heap string for Int,
                     // Float, List, Map, Struct, and Enum, but a borrowed user
                     // string for Str and static literals for Bool/Unit. Free
-                    // only the provably owned renderings.
-                    let printer = if display_owned(&arg.ty) {
+                    // only the provably owned renderings. A `Str` expression
+                    // is owned only when its runtime contract guarantees a new
+                    // allocation; `trim` may return its input and a string
+                    // index points into a static table, so those stay
+                    // borrowed.
+                    let printer = if display_owned(&arg.ty) || crate::ownership::string_owned(arg) {
                         "vantyx_print_owned"
                     } else {
                         "vantyx_print_text"
                     };
                     calls.push(format!("{printer}({rendered})"));
+                    // A direct fresh list or map argument is a temporary that
+                    // no other argument can reach, and display has already
+                    // copied what it needs. Free only its own storage after
+                    // the write; element, key, and value payloads may have
+                    // escaped and are never freed. Bindings, calls, and
+                    // `match` results stay owned by the program.
+                    if crate::ownership::list_owned(arg) {
+                        cleanup.push(format!("vantyx_list_destroy({name});"));
+                    } else if crate::ownership::map_owned(arg) {
+                        cleanup.push(format!("vantyx_map_destroy({name});"));
+                    } else if crate::ownership::aggregate_owned(arg) {
+                        // A direct tuple/struct/variant construction allocates
+                        // one object. No other print argument can reach it:
+                        // every argument is evaluated before the object exists
+                        // and the temporary is never bound. Free only the
+                        // object; its field and payload values stay owned.
+                        cleanup.push(format!("free((void*){name});"));
+                    }
                 }
                 calls.push(format!("vantyx_print_end({line}, {column})"));
-                calls.push("(vantyx_unit)0".to_string());
-                format!("({{ {} {}; }})", init.join(" "), calls.join(", "))
+                let cleanup = if cleanup.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} ", cleanup.join(" "))
+                };
+                format!(
+                    "({{ {} {}; {}(vantyx_unit)0; }})",
+                    init.join(" "),
+                    calls.join(", "),
+                    cleanup
+                )
             }
             "len" => {
+                // `len` reads its argument and returns an Int, so a provably
+                // fresh string, list, or map is a temporary after the call.
                 let value = self.expr(&args[0]);
-                match &args[0].ty {
-                    IrType::Str => format!("vantyx_str_len({value})"),
-                    IrType::List(_) => format!("vantyx_list_len({value})"),
-                    IrType::Map(_, _) => format!("vantyx_map_len({value})"),
+                let name = self.fresh("len_arg");
+                let result = self.fresh("len_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &name);
+                let call = match &args[0].ty {
+                    IrType::Str => format!("vantyx_str_len({name})"),
+                    IrType::List(_) => format!("vantyx_list_len({name})"),
+                    IrType::Map(_, _) => format!("vantyx_map_len({name})"),
                     _ => unreachable!("IR rejected len on this type"),
+                };
+                format!(
+                    "({{ {} {name} = {value}; int64_t {result} = {call}; {cleanup}{result}; }})",
+                    self.ctype(&args[0].ty)
+                )
+            }
+            "str" => {
+                // `str` returns the display string, so a direct fresh
+                // aggregate argument is a temporary that can be destroyed
+                // after rendering. `str(Str)` still returns its argument.
+                if let Some((prelude, source, kind)) = self.owned_display_source(&args[0]) {
+                    let rendered = self.fresh("str_render");
+                    let destroy = destroy_display_source(kind, &source);
+                    format!(
+                        "({{ {prelude}vantyx_str {rendered} = {}; {destroy}{rendered}; }})",
+                        self.display_value(&source, &args[0].ty)
+                    )
+                } else {
+                    self.display_expr(&args[0])
                 }
             }
-            "str" => self.display_expr(&args[0]),
             "int" => {
                 let value = self.expr(&args[0]);
                 match &args[0].ty {
                     IrType::Int => value,
                     IrType::Float => format!("vantyx_int_from_float({value}, {line}, {column})"),
-                    IrType::Str => format!("vantyx_int_from_str({value}, {line}, {column})"),
+                    IrType::Str => {
+                        // The conversion reads the text; a provably fresh
+                        // string is a temporary after it returns.
+                        let name = self.fresh("int_arg");
+                        let result = self.fresh("int_result");
+                        let cleanup = destroy_borrowed_argument(&args[0], &name);
+                        format!(
+                            "({{ vantyx_str {name} = {value}; int64_t {result} = vantyx_int_from_str({name}, {line}, {column}); {cleanup}{result}; }})"
+                        )
+                    }
                     _ => unreachable!("IR rejected int conversion"),
                 }
             }
@@ -2313,7 +2484,14 @@ impl<'a> Emitter<'a> {
                 match &args[0].ty {
                     IrType::Int => format!("vantyx_float_from_int({value})"),
                     IrType::Float => value,
-                    IrType::Str => format!("vantyx_float_from_str({value}, {line}, {column})"),
+                    IrType::Str => {
+                        let name = self.fresh("float_arg");
+                        let result = self.fresh("float_result");
+                        let cleanup = destroy_borrowed_argument(&args[0], &name);
+                        format!(
+                            "({{ vantyx_str {name} = {value}; double {result} = vantyx_float_from_str({name}, {line}, {column}); {cleanup}{result}; }})"
+                        )
+                    }
                     _ => unreachable!("IR rejected float conversion"),
                 }
             }
@@ -2337,11 +2515,16 @@ impl<'a> Emitter<'a> {
                 // `type` reports a static type name, but it is still an
                 // ordinary call: the interpreter evaluates its argument, so
                 // native code must preserve observable side effects (calls,
-                // output, runtime errors) before yielding the name.
+                // output, runtime errors) before yielding the name. The
+                // argument value itself is discarded, so a provably fresh
+                // list, map, tuple, struct, enum, or string can be released
+                // after evaluation. Bindings and other aliases are never
+                // destroyed.
                 let value = self.expr(&args[0]);
                 let name = self.fresh("type_arg");
+                let cleanup = destroy_borrowed_argument(&args[0], &name);
                 format!(
-                    "({{ {} {name} = {value}; (void){name}; {}; }})",
+                    "({{ {} {name} = {value}; (void){name}; {cleanup}{}; }})",
                     self.ctype(&args[0].ty),
                     c_string(&args[0].ty.runtime_name())
                 )
@@ -2485,15 +2668,19 @@ impl<'a> Emitter<'a> {
                 let target_text = self.expr(&args[0]);
                 let start_text = self.expr(&args[1]);
                 let end_text = self.expr(&args[2]);
-                let target_name = self.fresh("target");
+                let target_name = self.fresh("slice_target");
                 let start_name = self.fresh("start");
                 let end_name = self.fresh("end");
+                let result = self.fresh("slice_result");
+                // Both slice forms return a new list or string; the source is
+                // only read, so a fresh source can be released afterwards.
+                let cleanup = destroy_borrowed_argument(&args[0], &target_name);
                 match &args[0].ty {
                     IrType::List(_) => format!(
-                        "({{ VantyxList* {target_name} = {target_text}; int64_t {start_name} = {start_text}; int64_t {end_name} = {end_text}; vantyx_list_slice({target_name}, {start_name}, {end_name}, {line}, {column}); }})"
+                        "({{ VantyxList* {target_name} = {target_text}; int64_t {start_name} = {start_text}; int64_t {end_name} = {end_text}; VantyxList* {result} = vantyx_list_slice({target_name}, {start_name}, {end_name}, {line}, {column}); {cleanup}{result}; }})"
                     ),
                     IrType::Str => format!(
-                        "({{ vantyx_str {target_name} = {target_text}; int64_t {start_name} = {start_text}; int64_t {end_name} = {end_text}; vantyx_text_slice({target_name}, {start_name}, {end_name}, {line}, {column}); }})"
+                        "({{ vantyx_str {target_name} = {target_text}; int64_t {start_name} = {start_text}; int64_t {end_name} = {end_text}; vantyx_str {result} = vantyx_text_slice({target_name}, {start_name}, {end_name}, {line}, {column}); {cleanup}{result}; }})"
                     ),
                     _ => unreachable!("IR rejected slice on this type"),
                 }
@@ -2502,11 +2689,17 @@ impl<'a> Emitter<'a> {
                 IrType::List(inner) => {
                     let list_text = self.expr(&args[0]);
                     let needle_text = self.expr(&args[1]);
-                    let list_name = self.fresh("list");
-                    let needle_name = self.fresh("needle");
+                    let list_name = self.fresh("contains_list");
+                    let needle_name = self.fresh("contains_needle");
+                    let result = self.fresh("contains_result");
                     let ctype = self.ctype(inner);
+                    let cleanup = format!(
+                        "{}{}",
+                        destroy_borrowed_argument(&args[0], &list_name),
+                        destroy_borrowed_argument(&args[1], &needle_name)
+                    );
                     format!(
-                        "({{ VantyxList* {list_name} = {list_text}; {ctype} {needle_name} = {needle_text}; vantyx_list_contains({list_name}, &{needle_name}); }})"
+                        "({{ VantyxList* {list_name} = {list_text}; {ctype} {needle_name} = {needle_text}; bool {result} = vantyx_list_contains({list_name}, &{needle_name}); {cleanup}{result}; }})"
                     )
                 }
                 IrType::Str => {
@@ -2515,20 +2708,32 @@ impl<'a> Emitter<'a> {
                     // order so effectful arguments agree with the interpreter.
                     let haystack = self.expr(&args[0]);
                     let needle = self.expr(&args[1]);
-                    let haystack_name = self.fresh("haystack");
-                    let needle_name = self.fresh("needle");
+                    let haystack_name = self.fresh("contains_haystack");
+                    let needle_name = self.fresh("contains_needle");
+                    let result = self.fresh("contains_result");
+                    let cleanup = format!(
+                        "{}{}",
+                        destroy_borrowed_argument(&args[0], &haystack_name),
+                        destroy_borrowed_argument(&args[1], &needle_name)
+                    );
                     format!(
-                        "({{ vantyx_str {haystack_name} = {haystack}; vantyx_str {needle_name} = {needle}; vantyx_str_contains({haystack_name}, {needle_name}); }})"
+                        "({{ vantyx_str {haystack_name} = {haystack}; vantyx_str {needle_name} = {needle}; bool {result} = vantyx_str_contains({haystack_name}, {needle_name}); {cleanup}{result}; }})"
                     )
                 }
                 IrType::Map(_, _) => {
                     let map_text = self.expr(&args[0]);
                     let key_text = self.expr(&args[1]);
-                    let map_name = self.fresh("map");
-                    let key_name = self.fresh("key");
+                    let map_name = self.fresh("contains_map");
+                    let key_name = self.fresh("contains_key");
+                    let result = self.fresh("contains_result");
                     let key_ctype = self.ctype(&args[1].ty);
+                    let cleanup = format!(
+                        "{}{}",
+                        destroy_borrowed_argument(&args[0], &map_name),
+                        destroy_borrowed_argument(&args[1], &key_name)
+                    );
                     format!(
-                        "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; vantyx_map_contains({map_name}, &{key_name}); }})"
+                        "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; bool {result} = vantyx_map_contains({map_name}, &{key_name}); {cleanup}{result}; }})"
                     )
                 }
                 _ => unreachable!("IR rejected contains on this type"),
@@ -2539,11 +2744,15 @@ impl<'a> Emitter<'a> {
                 };
                 let map_text = self.expr(&args[0]);
                 let key_text = self.expr(&args[1]);
-                let map_name = self.fresh("map");
-                let key_name = self.fresh("key");
+                let map_name = self.fresh("remove_map");
+                let key_name = self.fresh("remove_key");
+                let result = self.fresh("remove_result");
                 let key_ctype = self.ctype(&args[1].ty);
+                // The key is only used for lookup; the map keeps its own
+                // stored key, so a fresh lookup key is a temporary.
+                let cleanup = destroy_borrowed_argument(&args[1], &key_name);
                 format!(
-                    "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; vantyx_map_remove({map_name}, &{key_name}); }})"
+                    "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; bool {result} = vantyx_map_remove({map_name}, &{key_name}); {cleanup}{result}; }})"
                 )
             }
             "get_or" => {
@@ -2553,14 +2762,17 @@ impl<'a> Emitter<'a> {
                 let map_text = self.expr(&args[0]);
                 let key_text = self.expr(&args[1]);
                 let default_text = self.expr(&args[2]);
-                let map_name = self.fresh("map");
-                let key_name = self.fresh("key");
+                let map_name = self.fresh("get_or_map");
+                let key_name = self.fresh("get_or_key");
                 let default_name = self.fresh("default");
                 let result_name = self.fresh("result");
                 let key_ctype = self.ctype(key);
                 let value_ctype = self.ctype(value);
+                // The default may be copied into the result and the map stays
+                // owned by the program; only the lookup key is a temporary.
+                let cleanup = destroy_borrowed_argument(&args[1], &key_name);
                 format!(
-                    "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; {value_ctype} {default_name} = {default_text}; {value_ctype} {result_name}; vantyx_map_get_or({map_name}, &{key_name}, &{default_name}, &{result_name}); {result_name}; }})"
+                    "({{ VantyxMap* {map_name} = {map_text}; {key_ctype} {key_name} = {key_text}; {value_ctype} {default_name} = {default_text}; {value_ctype} {result_name}; vantyx_map_get_or({map_name}, &{key_name}, &{default_name}, &{result_name}); {cleanup}{result_name}; }})"
                 )
             }
             "sorted" => {
@@ -2574,7 +2786,14 @@ impl<'a> Emitter<'a> {
                     IrType::Bool => "vantyx_list_sorted_bool",
                     _ => unreachable!("IR rejected sorted on this element type"),
                 };
-                format!("{function}({})", self.expr(&args[0]))
+                // `sorted` copies its input into a new list.
+                let list = self.expr(&args[0]);
+                let list_name = self.fresh("sorted_arg");
+                let result = self.fresh("sorted_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &list_name);
+                format!(
+                    "({{ VantyxList* {list_name} = {list}; VantyxList* {result} = {function}({list_name}); {cleanup}{result}; }})"
+                )
             }
             "sort" => {
                 let IrType::List(inner) = &args[0].ty else {
@@ -2594,7 +2813,14 @@ impl<'a> Emitter<'a> {
                 let IrType::List(_) = &args[0].ty else {
                     unreachable!("IR rejected reverse on this type");
                 };
-                format!("vantyx_list_reversed({})", self.expr(&args[0]))
+                // `reverse` copies its input into a new list.
+                let list = self.expr(&args[0]);
+                let list_name = self.fresh("reverse_arg");
+                let result = self.fresh("reverse_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &list_name);
+                format!(
+                    "({{ VantyxList* {list_name} = {list}; VantyxList* {result} = vantyx_list_reversed({list_name}); {cleanup}{result}; }})"
+                )
             }
             "enumerate" => {
                 let IrType::List(tuple_ty) = &call.ty else {
@@ -2607,35 +2833,62 @@ impl<'a> Emitter<'a> {
                 debug_assert!(matches!(elements[0], IrType::Int));
                 let name = self.tuple_name(tuple_ty);
                 let desc = self.desc_name(tuple_ty);
+                // The result tuples shallow-copy element values, so the input
+                // list storage can be released after enumeration.
+                let list = self.expr(&args[0]);
+                let list_name = self.fresh("enumerate_arg");
+                let result = self.fresh("enumerate_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &list_name);
                 format!(
-                    "vantyx_list_enumerate({}, sizeof({name}), &{desc}, offsetof({name}, vantyx_t1), {line}, {column})",
-                    self.expr(&args[0])
+                    "({{ VantyxList* {list_name} = {list}; VantyxList* {result} = vantyx_list_enumerate({list_name}, sizeof({name}), &{desc}, offsetof({name}, vantyx_t1), {line}, {column}); {cleanup}{result}; }})"
                 )
             }
-            "lines" => format!(
-                "vantyx_text_lines({}, {line}, {column})",
-                self.expr(&args[0])
-            ),
+            "lines" => {
+                let text = self.expr(&args[0]);
+                let text_name = self.fresh("lines_text");
+                let result = self.fresh("lines_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &text_name);
+                format!(
+                    "({{ vantyx_str {text_name} = {text}; VantyxList* {result} = vantyx_text_lines({text_name}, {line}, {column}); {cleanup}{result}; }})"
+                )
+            }
             "split" => {
                 let text = self.expr(&args[0]);
                 let separator = self.expr(&args[1]);
-                let text_name = self.fresh("text");
-                let separator_name = self.fresh("separator");
+                let text_name = self.fresh("split_text");
+                let separator_name = self.fresh("split_separator");
+                let result = self.fresh("split_result");
+                let cleanup = format!(
+                    "{}{}",
+                    destroy_borrowed_argument(&args[0], &text_name),
+                    destroy_borrowed_argument(&args[1], &separator_name)
+                );
                 format!(
-                    "({{ vantyx_str {text_name} = {text}; vantyx_str {separator_name} = {separator}; vantyx_text_split({text_name}, {separator_name}, {line}, {column}); }})"
+                    "({{ vantyx_str {text_name} = {text}; vantyx_str {separator_name} = {separator}; VantyxList* {result} = vantyx_text_split({text_name}, {separator_name}, {line}, {column}); {cleanup}{result}; }})"
                 )
             }
-            "split_whitespace" => format!(
-                "vantyx_text_split_whitespace({}, {line}, {column})",
-                self.expr(&args[0])
-            ),
+            "split_whitespace" => {
+                let text = self.expr(&args[0]);
+                let text_name = self.fresh("split_ws_text");
+                let result = self.fresh("split_ws_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &text_name);
+                format!(
+                    "({{ vantyx_str {text_name} = {text}; VantyxList* {result} = vantyx_text_split_whitespace({text_name}, {line}, {column}); {cleanup}{result}; }})"
+                )
+            }
             "join" => {
                 let list = self.expr(&args[0]);
                 let separator = self.expr(&args[1]);
-                let list_name = self.fresh("list");
-                let separator_name = self.fresh("separator");
+                let list_name = self.fresh("join_list");
+                let separator_name = self.fresh("join_separator");
+                let result = self.fresh("join_result");
+                let cleanup = format!(
+                    "{}{}",
+                    destroy_borrowed_argument(&args[0], &list_name),
+                    destroy_borrowed_argument(&args[1], &separator_name)
+                );
                 format!(
-                    "({{ VantyxList* {list_name} = {list}; vantyx_str {separator_name} = {separator}; vantyx_text_join({list_name}, {separator_name}); }})"
+                    "({{ VantyxList* {list_name} = {list}; vantyx_str {separator_name} = {separator}; vantyx_str {result} = vantyx_text_join({list_name}, {separator_name}); {cleanup}{result}; }})"
                 )
             }
             "trim" | "trim_start" | "trim_end" => {
@@ -2646,7 +2899,15 @@ impl<'a> Emitter<'a> {
                 };
                 format!("{function}({})", self.expr(&args[0]))
             }
-            "ord" => format!("vantyx_text_ord({}, {line}, {column})", self.expr(&args[0])),
+            "ord" => {
+                let text = self.expr(&args[0]);
+                let text_name = self.fresh("ord_text");
+                let result = self.fresh("ord_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &text_name);
+                format!(
+                    "({{ vantyx_str {text_name} = {text}; int64_t {result} = vantyx_text_ord({text_name}, {line}, {column}); {cleanup}{result}; }})"
+                )
+            }
             "chr" => format!("vantyx_text_chr({}, {line}, {column})", self.expr(&args[0])),
             "repeat" => {
                 let text = self.expr(&args[0]);
@@ -2661,20 +2922,32 @@ impl<'a> Emitter<'a> {
                 IrType::Str => {
                     let text = self.expr(&args[0]);
                     let needle = self.expr(&args[1]);
-                    let text_name = self.fresh("text");
-                    let needle_name = self.fresh("needle");
+                    let text_name = self.fresh("index_text");
+                    let needle_name = self.fresh("index_needle");
+                    let result = self.fresh("index_result");
+                    let cleanup = format!(
+                        "{}{}",
+                        destroy_borrowed_argument(&args[0], &text_name),
+                        destroy_borrowed_argument(&args[1], &needle_name)
+                    );
                     format!(
-                        "({{ vantyx_str {text_name} = {text}; vantyx_str {needle_name} = {needle}; vantyx_text_index_of({text_name}, {needle_name}); }})"
+                        "({{ vantyx_str {text_name} = {text}; vantyx_str {needle_name} = {needle}; int64_t {result} = vantyx_text_index_of({text_name}, {needle_name}); {cleanup}{result}; }})"
                     )
                 }
                 IrType::List(inner) => {
                     let list_text = self.expr(&args[0]);
                     let needle_text = self.expr(&args[1]);
-                    let list_name = self.fresh("list");
-                    let needle_name = self.fresh("needle");
+                    let list_name = self.fresh("index_list");
+                    let needle_name = self.fresh("index_needle");
+                    let result = self.fresh("index_result");
                     let ctype = self.ctype(inner);
+                    let cleanup = format!(
+                        "{}{}",
+                        destroy_borrowed_argument(&args[0], &list_name),
+                        destroy_borrowed_argument(&args[1], &needle_name)
+                    );
                     format!(
-                        "({{ VantyxList* {list_name} = {list_text}; {ctype} {needle_name} = {needle_text}; vantyx_list_index_of({list_name}, &{needle_name}); }})"
+                        "({{ VantyxList* {list_name} = {list_text}; {ctype} {needle_name} = {needle_text}; int64_t {result} = vantyx_list_index_of({list_name}, &{needle_name}); {cleanup}{result}; }})"
                     )
                 }
                 _ => unreachable!("IR rejected index_of on this type"),
@@ -2687,30 +2960,49 @@ impl<'a> Emitter<'a> {
                 };
                 let text = self.expr(&args[0]);
                 let affix = self.expr(&args[1]);
-                let text_name = self.fresh("text");
-                let affix_name = self.fresh("affix");
+                let text_name = self.fresh("affix_text");
+                let affix_name = self.fresh("affix_needle");
+                let result = self.fresh("affix_result");
+                let cleanup = format!(
+                    "{}{}",
+                    destroy_borrowed_argument(&args[0], &text_name),
+                    destroy_borrowed_argument(&args[1], &affix_name)
+                );
                 format!(
-                    "({{ vantyx_str {text_name} = {text}; vantyx_str {affix_name} = {affix}; {function}({text_name}, {affix_name}); }})"
+                    "({{ vantyx_str {text_name} = {text}; vantyx_str {affix_name} = {affix}; bool {result} = {function}({text_name}, {affix_name}); {cleanup}{result}; }})"
                 )
             }
             "replace" => {
                 let text = self.expr(&args[0]);
                 let pattern = self.expr(&args[1]);
                 let replacement = self.expr(&args[2]);
-                let text_name = self.fresh("text");
-                let pattern_name = self.fresh("pattern");
-                let replacement_name = self.fresh("replacement");
+                let text_name = self.fresh("replace_text");
+                let pattern_name = self.fresh("replace_pattern");
+                let replacement_name = self.fresh("replace_replacement");
+                let result = self.fresh("replace_result");
+                let cleanup = format!(
+                    "{}{}{}",
+                    destroy_borrowed_argument(&args[0], &text_name),
+                    destroy_borrowed_argument(&args[1], &pattern_name),
+                    destroy_borrowed_argument(&args[2], &replacement_name)
+                );
                 format!(
-                    "({{ vantyx_str {text_name} = {text}; vantyx_str {pattern_name} = {pattern}; vantyx_str {replacement_name} = {replacement}; vantyx_text_replace({text_name}, {pattern_name}, {replacement_name}, {line}, {column}); }})"
+                    "({{ vantyx_str {text_name} = {text}; vantyx_str {pattern_name} = {pattern}; vantyx_str {replacement_name} = {replacement}; vantyx_str {result} = vantyx_text_replace({text_name}, {pattern_name}, {replacement_name}, {line}, {column}); {cleanup}{result}; }})"
                 )
             }
             "path_join" => {
                 let base = self.expr(&args[0]);
                 let child = self.expr(&args[1]);
-                let base_name = self.fresh("base");
-                let child_name = self.fresh("child");
+                let base_name = self.fresh("path_base");
+                let child_name = self.fresh("path_child");
+                let result = self.fresh("path_result");
+                let cleanup = format!(
+                    "{}{}",
+                    destroy_borrowed_argument(&args[0], &base_name),
+                    destroy_borrowed_argument(&args[1], &child_name)
+                );
                 format!(
-                    "({{ vantyx_str {base_name} = {base}; vantyx_str {child_name} = {child}; vantyx_path_join({base_name}, {child_name}); }})"
+                    "({{ vantyx_str {base_name} = {base}; vantyx_str {child_name} = {child}; vantyx_str {result} = vantyx_path_join({base_name}, {child_name}); {cleanup}{result}; }})"
                 )
             }
             "path_parent" | "path_name" | "path_stem" | "path_extension" => {
@@ -2720,10 +3012,22 @@ impl<'a> Emitter<'a> {
                     "path_stem" => "vantyx_path_stem",
                     _ => "vantyx_path_extension",
                 };
-                format!("{function}({})", self.expr(&args[0]))
+                let path = self.expr(&args[0]);
+                let path_name = self.fresh("path_source");
+                let result = self.fresh("path_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &path_name);
+                format!(
+                    "({{ vantyx_str {path_name} = {path}; vantyx_str {result} = {function}({path_name}); {cleanup}{result}; }})"
+                )
             }
             "path_is_absolute" => {
-                format!("vantyx_path_is_absolute({})", self.expr(&args[0]))
+                let path = self.expr(&args[0]);
+                let path_name = self.fresh("path_source");
+                let result = self.fresh("path_result");
+                let cleanup = destroy_borrowed_argument(&args[0], &path_name);
+                format!(
+                    "({{ vantyx_str {path_name} = {path}; bool {result} = vantyx_path_is_absolute({path_name}); {cleanup}{result}; }})"
+                )
             }
             "range" => {
                 // Bind the bounds left to right before building the list so
@@ -2755,14 +3059,22 @@ impl<'a> Emitter<'a> {
                 let element_ctype = self.ctype(element);
                 let desc = self.desc_name(element);
                 let map_text = self.expr(&args[0]);
-                let map_name = self.fresh("map");
+                let map_name = self.fresh(if name == "keys" {
+                    "keys_map"
+                } else {
+                    "values_map"
+                });
+                let result = self.fresh("keys_result");
                 let function = if name == "keys" {
                     "vantyx_map_keys"
                 } else {
                     "vantyx_map_values"
                 };
+                // The result list copies key or value bytes, so a fresh map's
+                // own buffers can be released after the copy.
+                let cleanup = destroy_borrowed_argument(&args[0], &map_name);
                 format!(
-                    "({{ VantyxMap* {map_name} = {map_text}; {function}({map_name}, sizeof({element_ctype}), &{desc}); }})"
+                    "({{ VantyxMap* {map_name} = {map_text}; VantyxList* {result} = {function}({map_name}, sizeof({element_ctype}), &{desc}); {cleanup}{result}; }})"
                 )
             }
             "abs" => {
@@ -3064,6 +3376,33 @@ fn display_owned(ty: &IrType) -> bool {
         IrType::Int | IrType::Float | IrType::List(_) | IrType::Map(_, _) => true,
         IrType::Tuple(_) | IrType::Struct(_) | IrType::Enum(_) => true,
         IrType::Str | IrType::Bool | IrType::Unit => false,
+    }
+}
+
+/// Shallow destroy for a display source proven fresh by `ownership`.
+fn destroy_display_source(kind: &str, name: &str) -> String {
+    match kind {
+        "list" => format!("vantyx_list_destroy({name}); "),
+        "map" => format!("vantyx_map_destroy({name}); "),
+        _ => format!("free((void*){name}); "),
+    }
+}
+
+/// Cleanup for a builtin argument that the builtin only borrows. Returns an
+/// empty string unless `ownership` proves the argument is a fresh temporary,
+/// so bindings, fields, indices, calls, and match results stay owned by the
+/// program. Every destroy is shallow: element, key, value, field, and payload
+/// pointers are never freed, so aliases that escaped into the result remain
+/// valid.
+fn destroy_borrowed_argument(value: &IrExpr, name: &str) -> String {
+    if crate::ownership::list_owned(value) {
+        format!("vantyx_list_destroy({name}); ")
+    } else if crate::ownership::map_owned(value) {
+        format!("vantyx_map_destroy({name}); ")
+    } else if crate::ownership::aggregate_owned(value) || crate::ownership::string_owned(value) {
+        format!("free((void*){name}); ")
+    } else {
+        String::new()
     }
 }
 
@@ -4182,6 +4521,16 @@ static VantyxList* vantyx_list_new(int64_t elem_size, const VantyxTypeDesc* elem
     list->elem_desc = elem_desc;
     list->items = NULL;
     return list;
+}
+
+/* Releases a list header and its item buffer only. Elements are shallow
+   copies: a `Str` element points to a string that may be static, borrowed, or
+   owned by another container, and a struct, tuple, enum, or nested list
+   element points to a separately allocated value. Deep-freeing would
+   invalidate aliases that escaped the list, so only its own storage is freed. */
+static void vantyx_list_destroy(VantyxList* list) {
+    free(list->items);
+    free(list);
 }
 
 static void vantyx_list_reserve(VantyxList* list, int64_t needed, int line, int column) {
@@ -5860,6 +6209,40 @@ static vantyx_unit vantyx_rename(vantyx_str from, vantyx_str to, int line, int c
     return (vantyx_unit)0;
 }
 
+/* Copies one open stream to another, closes both, and returns 0 or the first
+   errno value. Shared by standalone `copy_file` and recursive-copy files so
+   their byte handling and close ordering cannot drift.
+
+   The buffer is heap-allocated rather than a local array: GCC inlines this
+   helper into the recursive directory walker, and a 64 KiB stack buffer in
+   every walker frame overflowed the stack at the 128-level copy-depth cap
+   under GCC -O2 (65,824-byte frames, observed as SIGSEGV). Keeping the buffer
+   off the stack makes frame size independent of inlining decisions. */
+static int vantyx_copy_streams(FILE* source, FILE* target) {
+    char* buffer = (char*)vantyx_alloc(65536);
+    int error_number = 0;
+    for (;;) {
+        size_t count = fread(buffer, 1, 65536, source);
+        if (count == 0) {
+            if (ferror(source)) error_number = errno;
+            break;
+        }
+        if (fwrite(buffer, 1, count, target) != count) {
+            error_number = errno;
+            break;
+        }
+        if (count < 65536) {
+            if (ferror(source)) error_number = errno;
+            break;
+        }
+    }
+    if (fflush(target) != 0 && error_number == 0) error_number = errno;
+    if (fclose(source) != 0 && error_number == 0) error_number = errno;
+    if (fclose(target) != 0 && error_number == 0) error_number = errno;
+    free(buffer);
+    return error_number;
+}
+
 /* Copy bytes only: permissions, timestamps, links, and other metadata are not
    preserved. The contents are not validated as UTF-8, so this can copy files
    that `read_file` would reject. */
@@ -5909,26 +6292,7 @@ static vantyx_unit vantyx_copy_file(vantyx_str from, vantyx_str to, int line, in
                  from, to, vantyx_os_error(error_number));
         vantyx_rt_error("R0015", message, line, column);
     }
-    char buffer[65536];
-    int error_number = 0;
-    for (;;) {
-        size_t count = fread(buffer, 1, sizeof buffer, source);
-        if (count == 0) {
-            if (ferror(source)) error_number = errno;
-            break;
-        }
-        if (fwrite(buffer, 1, count, target) != count) {
-            error_number = errno;
-            break;
-        }
-        if (count < sizeof buffer) {
-            if (ferror(source)) error_number = errno;
-            break;
-        }
-    }
-    if (fflush(target) != 0 && error_number == 0) error_number = errno;
-    if (fclose(source) != 0 && error_number == 0) error_number = errno;
-    if (fclose(target) != 0 && error_number == 0) error_number = errno;
+    int error_number = vantyx_copy_streams(source, target);
     if (error_number != 0) {
         char message[512];
         snprintf(message, sizeof message,
@@ -5946,15 +6310,51 @@ static vantyx_unit vantyx_copy_file(vantyx_str from, vantyx_str to, int line, in
 #define VANTYX_COPY_MAX_ENTRIES ((size_t)100000)
 #define VANTYX_COPY_MAX_DEPTH ((size_t)128)
 
+/* Copies one regular file below a recursive-copy root. The interpreter wraps
+   every inner failure with the root source and target, so this helper reports
+   the same `cannot open` / `cannot create` / `cannot copy` details under that
+   wrapper instead of the standalone `copy_file` wording. */
+static void vantyx_copy_tree_file(
+    const char* from, const char* to, const char* root_from, const char* root_to,
+    int line, int column) {
+    FILE* source = fopen(from, "rb");
+    if (source == NULL) {
+        char message[1024];
+        snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: cannot open `%.200s`: %.200s",
+                 root_from, root_to, from, vantyx_os_error(errno));
+        vantyx_rt_error("R0015", message, line, column);
+    }
+    FILE* target = fopen(to, "wb");
+    if (target == NULL) {
+        int error_number = errno;
+        (void)fclose(source);
+        char message[1024];
+        snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: cannot create `%.200s`: %.200s",
+                 root_from, root_to, to, vantyx_os_error(error_number));
+        vantyx_rt_error("R0015", message, line, column);
+    }
+    int error_number = vantyx_copy_streams(source, target);
+    if (error_number != 0) {
+        char message[1024];
+        snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: cannot copy `%.200s` to `%.200s`: %.200s",
+                 root_from, root_to, from, to, vantyx_os_error(error_number));
+        vantyx_rt_error("R0015", message, line, column);
+    }
+}
+
 static void vantyx_copy_tree(
-    const char* source, const char* target, size_t depth,
-    size_t* entries, int line, int column) {
+    const char* source, const char* target, const char* root_from,
+    const char* root_to, size_t depth, size_t* entries, int line, int column) {
     DIR* directory = opendir(source);
     if (directory == NULL) {
-        char message[512];
+        char message[768];
         snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: "
                  "cannot read directory `%.200s`: %.200s",
-                 source, vantyx_os_error(errno));
+                 root_from, root_to, source, vantyx_os_error(errno));
         vantyx_rt_error("R0015", message, line, column);
     }
     for (;;) {
@@ -5964,10 +6364,11 @@ static void vantyx_copy_tree(
             if (errno != 0) {
                 int error_number = errno;
                 (void)closedir(directory);
-                char message[512];
+                char message[768];
                 snprintf(message, sizeof message,
+                         "cannot copy directory `%.200s` to `%.200s`: "
                          "cannot read directory `%.200s`: %.200s",
-                         source, vantyx_os_error(error_number));
+                         root_from, root_to, source, vantyx_os_error(error_number));
                 vantyx_rt_error("R0015", message, line, column);
             }
             break;
@@ -5978,39 +6379,47 @@ static void vantyx_copy_tree(
         *entries += 1;
         if (*entries > VANTYX_COPY_MAX_ENTRIES) {
             (void)closedir(directory);
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
+                     "cannot copy directory `%.200s` to `%.200s`: "
                      "directory tree exceeds %zu entries",
-                     VANTYX_COPY_MAX_ENTRIES);
+                     root_from, root_to, VANTYX_COPY_MAX_ENTRIES);
             vantyx_rt_error("R0015", message, line, column);
         }
         size_t source_base = strlen(source);
         size_t target_base = strlen(target);
         size_t name_length = strlen(entry->d_name);
+        /* `Path::join` never doubles a separator, so `tree/` plus `link`
+           displays as `tree/link`, not `tree//link`. */
+        bool source_slash = source_base > 0 && source[source_base - 1] == '/';
+        size_t child_source_base = source_base + (source_slash ? 0 : 1);
         char* child_source = (char*)vantyx_alloc(source_base + name_length + 2);
         char* child_target = (char*)vantyx_alloc(target_base + name_length + 2);
         memcpy(child_source, source, source_base);
-        child_source[source_base] = '/';
-        memcpy(child_source + source_base + 1, entry->d_name, name_length + 1);
+        if (!source_slash) child_source[source_base] = '/';
+        memcpy(child_source + child_source_base, entry->d_name, name_length + 1);
         memcpy(child_target, target, target_base);
         child_target[target_base] = '/';
         memcpy(child_target + target_base + 1, entry->d_name, name_length + 1);
         struct stat info;
         if (lstat(child_source, &info) != 0) {
             int error_number = errno;
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
+                     "cannot copy directory `%.200s` to `%.200s`: "
                      "cannot inspect `%.200s`: %.200s",
-                     child_source, vantyx_os_error(error_number));
+                     root_from, root_to, child_source, vantyx_os_error(error_number));
             free(child_source);
             free(child_target);
             (void)closedir(directory);
             vantyx_rt_error("R0015", message, line, column);
         }
         if (S_ISLNK(info.st_mode)) {
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
-                     "symbolic link `%.200s` is not supported", child_source);
+                     "cannot copy directory `%.200s` to `%.200s`: "
+                     "symbolic link `%.200s` is not supported",
+                     root_from, root_to, child_source);
             free(child_source);
             free(child_target);
             (void)closedir(directory);
@@ -6020,31 +6429,37 @@ static void vantyx_copy_tree(
                 free(child_source);
                 free(child_target);
                 (void)closedir(directory);
-                char message[512];
+                char message[768];
                 snprintf(message, sizeof message,
+                         "cannot copy directory `%.200s` to `%.200s`: "
                          "directory tree exceeds maximum depth %zu",
-                         VANTYX_COPY_MAX_DEPTH);
+                         root_from, root_to, VANTYX_COPY_MAX_DEPTH);
                 vantyx_rt_error("R0015", message, line, column);
             }
             if (mkdir(child_target, 0777) != 0) {
                 int error_number = errno;
-                char message[512];
+                char message[768];
                 snprintf(message, sizeof message,
+                         "cannot copy directory `%.200s` to `%.200s`: "
                          "cannot create directory `%.200s`: %.200s",
-                         child_target, vantyx_os_error(error_number));
+                         root_from, root_to, child_target, vantyx_os_error(error_number));
                 free(child_source);
                 free(child_target);
                 (void)closedir(directory);
                 vantyx_rt_error("R0015", message, line, column);
             }
             vantyx_copy_tree(
-                child_source, child_target, depth + 1, entries, line, column);
+                child_source, child_target, root_from, root_to, depth + 1,
+                entries, line, column);
         } else if (S_ISREG(info.st_mode)) {
-            vantyx_copy_file(child_source, child_target, line, column);
+            vantyx_copy_tree_file(
+                child_source, child_target, root_from, root_to, line, column);
         } else {
-            char message[512];
+            char message[768];
             snprintf(message, sizeof message,
-                     "`%.200s` is not a regular file or directory", child_source);
+                     "cannot copy directory `%.200s` to `%.200s`: "
+                     "`%.200s` is not a regular file or directory",
+                     root_from, root_to, child_source);
             free(child_source);
             free(child_target);
             (void)closedir(directory);
@@ -6054,10 +6469,11 @@ static void vantyx_copy_tree(
         free(child_target);
     }
     if (closedir(directory) != 0) {
-        char message[512];
+        char message[768];
         snprintf(message, sizeof message,
+                 "cannot copy directory `%.200s` to `%.200s`: "
                  "cannot read directory `%.200s`: %.200s",
-                 source, vantyx_os_error(errno));
+                 root_from, root_to, source, vantyx_os_error(errno));
         vantyx_rt_error("R0015", message, line, column);
     }
 }
@@ -6198,7 +6614,7 @@ static vantyx_unit vantyx_copy_dir_all(vantyx_str from, vantyx_str to, int line,
         vantyx_rt_error("R0015", message, line, column);
     }
     size_t entries = 0;
-    vantyx_copy_tree(from, target, 1, &entries, line, column);
+    vantyx_copy_tree(from, target, from, to, 1, &entries, line, column);
     free(target);
     return (vantyx_unit)0;
 }
@@ -6361,6 +6777,16 @@ static VantyxMap* vantyx_map_new(int64_t key_size, int64_t value_size,
     map->index_cap = 0;
     map->index = NULL;
     return map;
+}
+
+/* Releases a map header and its key/value/index buffers only. Keys and values
+   are shallow copies for the same reason as list elements: they may point to
+   static, borrowed, or separately owned storage. */
+static void vantyx_map_destroy(VantyxMap* map) {
+    free(map->keys);
+    free(map->values);
+    free(map->index);
+    free(map);
 }
 
 static void vantyx_map_reserve(VantyxMap* map, int64_t needed, int line, int column) {

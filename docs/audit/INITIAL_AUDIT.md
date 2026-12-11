@@ -151,8 +151,8 @@ No Critical code vulnerability was confirmed during Phase Zero. High-severity in
 - **Explanation:** Both GitHub CI jobs pass, but SonarCloud reports 3.5% duplication on new code against a 3% threshold. The external project still uses the old Auren identifier.
 - **Reproduction:** `gh pr checks 2`; inspect the check-run output API.
 - **Impact:** The branch is not integration-ready even though GitHub Actions is green; external analysis also needs ownership and naming reconciliation.
-- **Correction:** Review actual duplication and reduce it only where doing so improves maintainability; never weaken tests or suppress findings indiscriminately. Reconcile the Sonar project/settings through the authorized owner interface.
-- **Verification:** SonarCloud and all required GitHub checks pass on the integrated PR, or the owner documents an explicit scoped exception.
+- **Correction:** No test weakening or scanner suppression was used. The integrated remote-core tree reports 2.6% duplication, below the 3% threshold, with zero security hotspots. One non-blocking new issue remains for triage; the legacy `zeiad6_auren` project identity still needs owner-side reconciliation.
+- **Verification:** On merge `86bf53c`, GitHub Actions run 48718410504 and SonarCloud both succeeded. Recheck after each remaining integration stage and triage the residual issue before release.
 
 ### F-008 — Medium — Status and release documentation materially trail implementation (CONFIRMED)
 
