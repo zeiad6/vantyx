@@ -6,7 +6,9 @@
 //! define a test syntax and does not download or generate tests; it runs
 //! programs the user already has, with the user's privileges.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::fs::DirEntry;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -239,7 +241,7 @@ fn walk(
         .map_err(|error| format!("cannot read `{}`: {error}", directory.display()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("cannot read `{}`: {error}", directory.display()))?;
-    entries.sort_by_key(|entry| entry.file_name());
+    entries.sort_by_key(DirEntry::file_name);
     for entry in entries {
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
@@ -271,7 +273,7 @@ fn walk(
 }
 
 fn is_vtx(path: &Path) -> bool {
-    path.extension().and_then(|extension| extension.to_str()) == Some("vtx")
+    path.extension().and_then(OsStr::to_str) == Some("vtx")
 }
 
 fn display_path(root: &Path, path: &Path) -> String {

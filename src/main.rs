@@ -5,6 +5,7 @@ mod repl;
 
 use repl::{Editor, ReadOutcome};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -290,7 +291,17 @@ fn lint_file(path: &str) -> i32 {
     0
 }
 
-fn test_command(args: &[String]) -> i32 {
+/// Collected `vantyx test` options after parsing the command line.
+struct TestOptions<'a> {
+    path: Option<&'a str>,
+    filter: Option<&'a str>,
+    list: bool,
+    timeout_seconds: u64,
+}
+
+/// Parses the `vantyx test` command line, preserving the original option
+/// ordering, `--` handling, and usage-error precedence.
+fn parse_test_options(args: &[String]) -> Result<TestOptions<'_>, i32> {
     let mut path: Option<&str> = None;
     let mut filter: Option<&str> = None;
     let mut list = false;
@@ -308,7 +319,7 @@ fn test_command(args: &[String]) -> i32 {
                 }
                 "-h" | "--help" => {
                     print!("{TEST_USAGE}");
-                    return 0;
+                    return Err(0);
                 }
                 "--list" => {
                     list = true;
@@ -319,7 +330,7 @@ fn test_command(args: &[String]) -> i32 {
                     index += 1;
                     let Some(value) = args.get(index) else {
                         eprintln!("error: `--filter` requires a value");
-                        return 64;
+                        return Err(64);
                     };
                     filter = Some(value);
                     index += 1;
@@ -329,7 +340,7 @@ fn test_command(args: &[String]) -> i32 {
                     index += 1;
                     let Some(value) = args.get(index) else {
                         eprintln!("error: `--timeout` requires a value");
-                        return 64;
+                        return Err(64);
                     };
                     match value.parse::<u64>() {
                         Ok(seconds) => timeout_seconds = seconds,
@@ -337,7 +348,7 @@ fn test_command(args: &[String]) -> i32 {
                             eprintln!(
                                 "error: `--timeout` requires a non-negative integer number of seconds"
                             );
-                            return 64;
+                            return Err(64);
                         }
                     }
                     index += 1;
@@ -349,24 +360,27 @@ fn test_command(args: &[String]) -> i32 {
                 eprintln!("error: unknown test option `{argument}`");
                 eprintln!();
                 eprint!("{TEST_USAGE}");
-                return 64;
+                return Err(64);
             }
         }
         if path.replace(argument).is_some() {
             eprintln!("error: `test` accepts at most one path");
-            return 64;
+            return Err(64);
         }
         index += 1;
     }
+    Ok(TestOptions {
+        path,
+        filter,
+        list,
+        timeout_seconds,
+    })
+}
 
-    let current = match env::current_dir() {
-        Ok(current) => current,
-        Err(error) => {
-            eprintln!("error: cannot read the current directory: {error}");
-            return 1;
-        }
-    };
-    let (root, working_directory, project_tests) = match path {
+/// Resolves the tests root, the working directory, and whether the root is a
+/// project's `tests/` directory from the optional path argument.
+fn resolve_test_root(path: Option<&str>, current: &Path) -> Result<(PathBuf, PathBuf, bool), i32> {
+    match path {
         None => {
             if !current.join(vantyx::project::MANIFEST_NAME).is_file() {
                 eprintln!(
@@ -377,13 +391,13 @@ fn test_command(args: &[String]) -> i32 {
                 eprintln!(
                     "help: pass a project directory, a tests directory, or a `.vtx` test file"
                 );
-                return 1;
+                return Err(1);
             }
-            (
+            Ok((
                 current.join(vantyx::test_runner::TESTS_DIRECTORY),
-                current.clone(),
+                current.to_path_buf(),
                 true,
-            )
+            ))
         }
         Some(path) => {
             let candidate = PathBuf::from(path);
@@ -391,48 +405,59 @@ fn test_command(args: &[String]) -> i32 {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     eprintln!("error: cannot read `{}`: {error}", candidate.display());
-                    return 1;
+                    return Err(1);
                 }
             };
             if metadata.is_dir() {
                 if candidate.join(vantyx::project::MANIFEST_NAME).is_file() {
-                    (
+                    Ok((
                         candidate.join(vantyx::test_runner::TESTS_DIRECTORY),
                         candidate,
                         true,
-                    )
+                    ))
                 } else {
-                    (candidate.clone(), candidate, false)
+                    Ok((candidate.clone(), candidate, false))
                 }
             } else if metadata.is_file() {
                 let working = candidate
                     .parent()
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| PathBuf::from("."));
-                (candidate, working, false)
+                Ok((candidate, working, false))
             } else {
                 eprintln!(
                     "error: `{}` is not a file or directory",
                     candidate.display()
                 );
-                return 1;
+                Err(1)
             }
         }
-    };
+    }
+}
 
+/// Discovers, filters, and (when requested) lists the tests under `root`.
+///
+/// Returns the tests to run plus a `finished` flag that is `true` when the
+/// command has already printed its result and should exit successfully.
+fn select_tests(
+    root: &Path,
+    project_tests: bool,
+    filter: Option<&str>,
+    list: bool,
+) -> Result<(Vec<vantyx::test_runner::TestFile>, bool), i32> {
     if !root.exists() {
         if project_tests {
             println!("no tests found: `{}` does not exist", root.display());
-            return 0;
+            return Ok((Vec::new(), true));
         }
         eprintln!("error: `{}` does not exist", root.display());
-        return 1;
+        return Err(1);
     }
-    let discovery = match vantyx::test_runner::discover(&root) {
+    let discovery = match vantyx::test_runner::discover(root) {
         Ok(discovery) => discovery,
         Err(message) => {
             eprintln!("error: {message}");
-            return 1;
+            return Err(1);
         }
     };
     if discovery.skipped_links > 0 {
@@ -450,30 +475,27 @@ fn test_command(args: &[String]) -> i32 {
         for test in &tests {
             println!("{}", test.display);
         }
-        return 0;
+        return Ok((Vec::new(), true));
     }
     if tests.is_empty() {
         println!("no tests found in `{}`", root.display());
-        return 0;
+        return Ok((Vec::new(), true));
     }
-    let executable = match env::current_exe() {
-        Ok(executable) => executable,
-        Err(error) => {
-            eprintln!("error: cannot locate the running `vantyx` executable: {error}");
-            return 1;
-        }
-    };
-    let timeout = if timeout_seconds == 0 {
-        None
-    } else {
-        Some(Duration::from_secs(timeout_seconds))
-    };
+    Ok((tests, false))
+}
 
+/// Runs every selected test in a separate process and prints the summary.
+fn run_selected_tests(
+    executable: &Path,
+    tests: &[vantyx::test_runner::TestFile],
+    working_directory: &Path,
+    timeout: Option<Duration>,
+) -> i32 {
     let total = tests.len();
     let mut passed = 0usize;
     let mut failed = 0usize;
-    for test in &tests {
-        match vantyx::test_runner::run_one(&executable, test, &working_directory, timeout) {
+    for test in tests {
+        match vantyx::test_runner::run_one(executable, test, working_directory, timeout) {
             Ok(outcome) => match outcome.status {
                 vantyx::test_runner::TestStatus::Passed => {
                     println!("test {} ... ok", test.display);
@@ -509,6 +531,44 @@ fn test_command(args: &[String]) -> i32 {
         println!("test result: FAILED. {passed} passed; {failed} failed; {total} total");
         1
     }
+}
+
+fn test_command(args: &[String]) -> i32 {
+    let options = match parse_test_options(args) {
+        Ok(options) => options,
+        Err(code) => return code,
+    };
+    let current = match env::current_dir() {
+        Ok(current) => current,
+        Err(error) => {
+            eprintln!("error: cannot read the current directory: {error}");
+            return 1;
+        }
+    };
+    let (root, working_directory, project_tests) = match resolve_test_root(options.path, &current) {
+        Ok(resolved) => resolved,
+        Err(code) => return code,
+    };
+    let (tests, finished) = match select_tests(&root, project_tests, options.filter, options.list) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if finished {
+        return 0;
+    }
+    let executable = match env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("error: cannot locate the running `vantyx` executable: {error}");
+            return 1;
+        }
+    };
+    let timeout = if options.timeout_seconds == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(options.timeout_seconds))
+    };
+    run_selected_tests(&executable, &tests, &working_directory, timeout)
 }
 
 fn print_captured_output(name: &str, stdout: &str, stderr: &str) {
@@ -573,7 +633,16 @@ fn clean_command(args: &[String]) -> i32 {
     }
 }
 
-fn fmt_files(args: &[String]) -> i32 {
+/// Collected `vantyx fmt` options after parsing the command line.
+struct FmtOptions<'a> {
+    check: bool,
+    write: bool,
+    files: Vec<&'a str>,
+}
+
+/// Parses the `vantyx fmt` command line, preserving the original option
+/// ordering, `--` handling, and usage-error precedence.
+fn parse_fmt_options(args: &[String]) -> Result<FmtOptions<'_>, i32> {
     let mut check = false;
     let mut write = false;
     let mut files: Vec<&str> = Vec::new();
@@ -587,7 +656,7 @@ fn fmt_files(args: &[String]) -> i32 {
                 }
                 "-h" | "--help" => {
                     print!("{FMT_USAGE}");
-                    return 0;
+                    return Err(0);
                 }
                 "-c" | "--check" => {
                     check = true;
@@ -603,20 +672,37 @@ fn fmt_files(args: &[String]) -> i32 {
                 eprintln!("error: unknown fmt option `{arg}`");
                 eprintln!();
                 eprint!("{FMT_USAGE}");
-                return 64;
+                return Err(64);
             }
         }
         files.push(arg.as_str());
     }
-
     if check && write {
         eprintln!("error: `--check` and `--write` cannot be combined");
-        return 64;
+        return Err(64);
     }
     if write && files.contains(&"-") {
         eprintln!("error: `--write` cannot rewrite standard input");
-        return 64;
+        return Err(64);
     }
+    Ok(FmtOptions {
+        check,
+        write,
+        files,
+    })
+}
+
+fn fmt_files(args: &[String]) -> i32 {
+    let options = match parse_fmt_options(args) {
+        Ok(options) => options,
+        Err(code) => return code,
+    };
+    let FmtOptions {
+        check,
+        write,
+        files,
+    } = options;
+
     if files.is_empty() {
         if write {
             eprintln!("error: `fmt --write` requires at least one file");
@@ -738,7 +824,7 @@ fn write_formatted_file(path: &str, content: &str) -> i32 {
         .unwrap_or_else(|| Path::new("."));
     let name = target
         .file_name()
-        .and_then(|name| name.to_str())
+        .and_then(OsStr::to_str)
         .unwrap_or("source");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -890,7 +976,7 @@ fn init_project(directory: &str, name: Option<&str>) -> i32 {
     let derived = if name.is_none() && directory == "." {
         env::current_dir()
             .ok()
-            .and_then(|path| path.file_name().map(|name| name.to_owned()))
+            .and_then(|path| path.file_name().map(OsStr::to_owned))
             .and_then(|name| name.to_str().map(str::to_string))
     } else {
         None
@@ -927,7 +1013,7 @@ fn new_project(name: &str) -> i32 {
     }
     let project_name = directory
         .file_name()
-        .and_then(|name| name.to_str())
+        .and_then(OsStr::to_str)
         .map(str::to_string);
     match vantyx::project::scaffold(directory, project_name.as_deref()) {
         Ok(created) => {

@@ -155,7 +155,7 @@ impl<'a> Formatter<'a> {
             output.push(self.render_line(line, levels[index].unwrap_or(0)));
         }
 
-        while output.last().is_some_and(|line| line.is_empty()) {
+        while output.last().is_some_and(String::is_empty) {
             output.pop();
         }
         if output.is_empty() {

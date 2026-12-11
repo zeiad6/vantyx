@@ -18,6 +18,7 @@
 //! execution in this module. `scaffold` only creates a manifest and an entry
 //! file and never overwrites an existing path.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -213,7 +214,7 @@ fn write_new(path: &Path, content: &str) -> Result<(), String> {
 fn directory_name(directory: &Path) -> Result<String, String> {
     let name = directory
         .file_name()
-        .and_then(|name| name.to_str())
+        .and_then(OsStr::to_str)
         .filter(|name| !name.is_empty() && *name != ".")
         .ok_or_else(|| {
             "cannot derive a project name from this directory; pass `--name <name>`".to_string()

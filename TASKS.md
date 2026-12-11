@@ -1997,7 +1997,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-196 — Preserve benchmark baselines and identify run-specific evidence
 - Priority: P2 (performance evidence integrity)
-- Status: VERIFIED by a complete cloud workflow-equivalent run on 2026-12-11; commit pending; scheduled GitHub execution awaits default-branch registration
+- Status: VERIFIED on 2026-12-11; commit `2f828d1`; CI run 48754549383 and Security run 48754549613 green; scheduled GitHub execution awaits default-branch registration
 - Description: The performance workflow invoked `benchmarks/run.py` with date-based output names. A same-day run could overwrite the checked-in baseline, and the summary selected an arbitrary `2*-*.json` instead of the current report.
 - Acceptance: Existing benchmark files remain byte-identical, language JSON/Markdown reports receive run-ID-specific names, and the summary reads the exact current JSON. The tooling report already has a confined `--out-prefix`.
 - Dependencies: T-176, T-177, T-184, T-195.
@@ -2005,3 +2005,14 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: Release build; nine-workload benchmark with five repetitions and one warm-up; all implementations produced identical stdout; six tooling tests; tooling benchmark with five repetitions and 5,000 lines; every pre-run baseline SHA-256 passed after restoration; workflow YAML and documentation links validated.
 - Verification: Raw methodology and results are in `benchmarks/results/2026-12-11-t196-workflow.{json,md}` and `2026-12-11-t196-workflow-tooling.{json,md}`. This is a Codespace workflow-equivalent run, not a claimed GitHub scheduled-run result.
 - Scope limits: The workflow remains reporting-only. No universal performance target or regression verdict is added. GitHub does not register the Performance workflow for manual dispatch until its file exists on the default branch.
+
+### T-194 — Decompose CLI commands and clear Sonar maintainability findings
+- Priority: P2 (CLI maintainability)
+- Status: VERIFIED by the full cloud gate and independent review on 2026-12-11; commit pending; GitHub and SonarCloud reanalysis pending
+- Description: SonarCloud reported `test_command` cognitive complexity 54, `fmt_files` complexity 38, and seven redundant closures. The command bodies combined parsing, path resolution, discovery, selection, execution, and formatting.
+- Acceptance: Use coherent helpers while preserving exact stdout/stderr, exit codes, option ordering, `--`, help and missing-value behavior, path handling, discovery/filter/list/empty behavior, timeouts, stdin formatting, error precedence, and build/output guards. Replace closures with method references without new dependencies.
+- Dependencies: T-170 through T-183 and T-192.
+- Implementation: `src/main.rs` adds `TestOptions`/`parse_test_options`, `resolve_test_root`, `select_tests`, `run_selected_tests`, and `FmtOptions`/`parse_fmt_options`; `src/fmt.rs`, `src/test_runner.rs`, `src/project.rs`, and `src/main.rs` use standard-library method references for seven closures.
+- Tests: Full suite = 1296 passed; GCC native = 250; clang ASan/UBSan native = 250; 100/100 differential cases; 9 fuzzer self-tests; fuzz and streaming smoke; formatter/examples; 6 tooling tests; 3 SBOM tests; 13 skills; 165 links in 276 Markdown files; all five interpreter/native examples identical. Formatting, debug/release builds, and Clippy pass.
+- Verification: Independent compiler-architect review returned ACCEPT after inspecting exact baseline/current artifacts and checking behavior and error precedence. Raw gate logs and the review verdict are under cloud evidence `integration/t194/`.
+- Scope limits: This is behavior preservation, not a CLI redesign or language change. A fresh SonarCloud analysis must confirm closure of the nine findings; no suppression was added.
