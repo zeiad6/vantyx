@@ -1266,6 +1266,171 @@ fn main():
 }
 
 #[test]
+fn fresh_payloads_of_literal_containers_reclaim_in_generated_c() {
+    // A consumer that already destroys a provably fresh container also
+    // releases the payloads the same ownership facts prove fresh: a fresh
+    // element, key, value, field, or payload expression, recursively for a
+    // nested fresh container. Aliasing builtins (`sorted`, `reverse`,
+    // `enumerate`, `slice`, `keys`, `values`) shallow-copy payloads into
+    // their results, so their arguments stay shallow-only, and borrowed or
+    // scalar slots are never freed.
+    let source = r#"struct P:
+    s: Str
+    n: Int
+
+enum E:
+    A
+    B(value: Str)
+
+fn main():
+    let s = "seed"
+    let xs = [1, 2]
+    var n = 0
+    n = n + len([str(1), str(2)])
+    n = n + len({"k": str(1), "j": s})
+    if (str(1), 2) == (str(1), 2):
+        n = n + 1
+    if P(s=str(1), n=2) == P(s=str(1), n=2):
+        n = n + 1
+    if B(str(1)) == B(str(1)):
+        n = n + 1
+    if [str(1)] == [str(1)]:
+        n = n + 1
+    print([str(1), str(2)])
+    print("{[str(1)]}")
+    print(str([str(1)]))
+    print(type([str(1)]))
+    n = n + len(sorted([str(1)]))
+    n = n + len(reverse([str(1)]))
+    n = n + len(enumerate([str(1)]))
+    n = n + len(slice([str(1)], 0, 1))
+    n = n + len(keys({"k": str(1)}))
+    n = n + len(values({"k": str(1)}))
+    n = n + len([s])
+    n = n + len([1, 2])
+    n = n + len([str(s)])
+    print(n)
+    print(xs)
+    print(s)
+"#;
+    let compiled = vantyx::compile(source);
+    assert!(
+        !compiled.has_errors(),
+        "codegen fixture failed to compile:\n{}",
+        compiled.render("main.vtx", source)
+    );
+    let program = compiled.program.expect("parsed program");
+    let model = compiled.model.expect("checked model");
+    let ir = vantyx::ir::build(&program, &model).expect("IR build");
+    let c = vantyx::codegen_c::emit(&ir, "main.vtx", source);
+
+    let count = |needle: &str| c.matches(needle).count();
+
+    // Payload releases read back through the container layout: list items,
+    // map values, tuple fields, struct fields, and variant payloads.
+    assert_eq!(count("free((void*)((vantyx_str*)("), 10);
+    assert_eq!(count("free((void*)(vantyx_lhs_"), 3);
+    assert_eq!(count("free((void*)(vantyx_rhs_"), 3);
+
+    // The six aliasing builtins keep their argument payloads reachable
+    // through their results, so no payload release is emitted for them.
+    for name in [
+        "vantyx_sorted_arg_",
+        "vantyx_reverse_arg_",
+        "vantyx_enumerate_arg_",
+        "vantyx_slice_target_",
+        "vantyx_keys_map_",
+        "vantyx_values_map_",
+    ] {
+        assert!(
+            !c.contains(&format!("free((void*)((vantyx_str*)({name}")),
+            "aliasing builtin argument released a payload:\n{c}"
+        );
+    }
+
+    // Exactly ten payload releases exist in this fixture, so the borrowed
+    // element `s`, the `str(Str)` conversion, and the scalar elements
+    // released nothing.
+    assert_eq!(count("free((void*)((vantyx_str*)("), 10);
+}
+
+#[test]
+fn fresh_payloads_of_literal_containers_reclaim_match() {
+    // Fresh payloads inside fresh literal containers are released after
+    // every reader, including nested containers and struct/variant fields,
+    // while the aliasing builtins' results keep their borrowed-through
+    // result element pointers valid. The final prints of escaped bindings,
+    // aliasing builtin results, and borrowed collections prove no
+    // use-after-free.
+    assert_same(
+        "fresh-payload-reclamation",
+        r#"struct P:
+    s: Str
+    n: Int
+
+struct Q:
+    items: List[Str]
+    label: Str
+
+enum E:
+    A
+    B(value: Str)
+
+enum F:
+    Pair(first: Str, rest: List[Str])
+
+fn main():
+    let s = "seed"
+    let borrowed = ["a", "b"]
+    var total = 0
+    for i in range(0, 1000):
+        total = total + len([str(i), str(i + 1)])
+        total = total + len({"k": str(i), "j": s})
+        total = total + len([[str(i)], [str(i + 1)]])
+        if [str(i)] == [str(i)]:
+            total = total + 1
+        if (str(i), i) == (str(i), i):
+            total = total + 1
+        if P(s=str(i), n=i) == P(s=str(i), n=i):
+            total = total + 1
+        if B(str(i)) == B(str(i)):
+            total = total + 1
+        if B(str(i)) != B(str(i + 1)):
+            total = total + 1
+        if Pair(str(i), [str(i + 1)]) == Pair(str(i), [str(i + 1)]):
+            total = total + 1
+        if {[str(i)]: str(i)} == {[str(i)]: str(i)}:
+            total = total + 1
+        print([str(i), str(i + 1)])
+        print("{[str(i)]}")
+        print(str({"k": str(i)}))
+        print(type([str(i)]))
+        print(Q(items=[str(i)], label=str(i + 1)))
+        print(Pair(str(i), [str(i + 1)]))
+        print(sorted([str(i), str(i + 1)]))
+        print(reverse([str(i)]))
+        print(enumerate([str(i)]))
+        print(slice([str(i), str(i + 1)], 0, 1))
+        print(keys({"k": str(i)}))
+        print(values({"k": str(i)}))
+        total = total + len(join([str(i)], "-"))
+        if contains([str(i)], str(i)):
+            total = total + 1
+        if contains({"k": str(i)}, "k"):
+            total = total + 1
+        if contains({[str(i)]: 1}, [str(i)]):
+            total = total + 1
+        total = total + len([s, "x"])
+        total = total + len([str(s)])
+        total = total + len([1, 2])
+    print(total)
+    print(s)
+    print(borrowed)
+"#,
+    );
+}
+
+#[test]
 fn read_only_builtins_reclaim_fresh_arguments_match() {
     // Repeated fresh arguments to every read-only builtin exercise the
     // reclamation sites; the final borrowed prints and structural-key lookups
