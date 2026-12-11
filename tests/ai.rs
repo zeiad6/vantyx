@@ -158,6 +158,33 @@ fn serve_bytes_once(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
     (format!("http://{address}"), handle)
 }
 
+fn serve_raw_once(response: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0_u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        let _ = stream.write_all(&response);
+        let _ = stream.flush();
+    });
+    (format!("http://{address}/v1"), handle)
+}
+
 fn temp_path(name: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2433,6 +2460,62 @@ fn openai_adapter_round_trips_over_loopback() {
 }
 
 #[test]
+fn openai_chat_decodes_a_chunked_response_with_trailers() {
+    let body = r#"{"id":"chat-1","model":"demo","choices":[{"message":{"role":"assistant","content":"from a chunked server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            .to_vec();
+    // Deliberately split the JSON into awkward pieces so the decoder has to
+    // reassemble chunk boundaries rather than relying on one write.
+    for piece in body.as_bytes().chunks(7) {
+        response.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+        response.extend_from_slice(piece);
+        response.extend_from_slice(b"\r\n");
+    }
+    response.extend_from_slice(b"0\r\nX-Request-Id: abc\r\n\r\n");
+    let (endpoint, handle) = serve_raw_once(response);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let request = ChatRequest::new("demo", vec![Message::user("hello")]);
+    let mut budget = Budget::default();
+    let response = provider.chat(&request, &mut budget).unwrap();
+    assert_eq!(response.message.text_content(), "from a chunked server");
+    assert_eq!(response.usage.total_tokens, 7);
+    handle.join().unwrap();
+}
+
+#[test]
+fn openai_chat_rejects_a_truncated_chunked_response() {
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10\r\n{\"model\":"
+            .to_vec();
+    // The chunk promises 16 bytes but the connection ends early. The adapter
+    // must fail rather than parse a partial JSON document.
+    response.truncate(response.len() - 2);
+    let (endpoint, handle) = serve_raw_once(response);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let request = ChatRequest::new("demo", vec![Message::user("hello")]);
+    let mut budget = Budget::default();
+    let error = provider.chat(&request, &mut budget).unwrap_err();
+    assert_eq!(error.code, "AI_E_PROVIDER");
+    handle.join().unwrap();
+}
+
+#[test]
+fn openai_chat_rejects_ambiguous_chunked_framing() {
+    let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\n0\r\n\r\n".to_vec();
+    let (endpoint, handle) = serve_raw_once(response);
+    let transport = HttpTransport::new(NetworkPolicy::local_only());
+    let provider = OpenAiProvider::new(endpoint, Some("test-key".into()), Box::new(transport));
+    let request = ChatRequest::new("demo", vec![Message::user("hello")]);
+    let mut budget = Budget::default();
+    let error = provider.chat(&request, &mut budget).unwrap_err();
+    assert_eq!(error.code, "AI_E_PROVIDER");
+    handle.join().unwrap();
+}
+
+#[test]
 fn openai_chat_cli_uses_a_loopback_server() {
     let body = r#"{"model":"demo","choices":[{"message":{"role":"assistant","content":"hello from server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
     let (endpoint, handle) = serve_openai_once(body);
@@ -3352,6 +3435,78 @@ fn rag_ask_uses_a_loopback_openai_endpoint() {
     assert!(captured.contains("rust.md"));
     assert!(captured.contains("untrusted"));
 
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_file(&index);
+}
+
+#[test]
+fn rag_ask_rejects_a_truncated_answer_when_citations_are_required() {
+    let root = temp_path("rag-ask-truncated-corpus");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("rust.md"),
+        "# Rust\nRust enforces memory safety without a garbage collector.\n",
+    )
+    .unwrap();
+    let index = temp_path("rag-ask-truncated-index.json");
+    let root_arg = root.to_str().unwrap();
+    let index_arg = index.to_str().unwrap();
+    let build = vantyx(
+        &[
+            "ai", "index", "--root", root_arg, "--out", index_arg, "--mode", "lexical", "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(build.status, 0, "{}", build.stderr);
+
+    let body = r#"{"model":"demo","choices":[{"message":{"role":"assistant","content":"Rust enforces memory safety [1]."},"finish_reason":"length"}],"usage":{"prompt_tokens":40,"completion_tokens":8,"total_tokens":48}}"#;
+    let (endpoint, handle) = serve_openai_once(body);
+    let run = vantyx(
+        &[
+            "ai",
+            "ask",
+            "--index",
+            index_arg,
+            "--query",
+            "memory safety",
+            "--mode",
+            "lexical",
+            "--top-k",
+            "1",
+            "--provider",
+            "openai",
+            "--model",
+            "demo",
+            "--endpoint",
+            &endpoint,
+            "--api-key-env",
+            "VANTYX_TEST_KEY",
+            "--require-citations",
+            "--json",
+        ],
+        None,
+        &[("VANTYX_TEST_KEY", "local-test-key")],
+    );
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("grounded answer is incomplete"),
+        "{}",
+        run.stderr
+    );
+    let value = vantyx::ai::parse(run.stdout.trim()).expect("truncated ask JSON");
+    assert_eq!(
+        value.get("finish_reason").and_then(|value| value.as_str()),
+        Some("length")
+    );
+    assert_eq!(
+        value
+            .get("answer")
+            .and_then(|value| value.get("status"))
+            .and_then(|value| value.as_str()),
+        Some("cited")
+    );
+    let _ = handle.join();
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_file(&index);
 }

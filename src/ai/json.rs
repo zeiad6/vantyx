@@ -6,6 +6,7 @@
 //! JSON library.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 
 /// Maximum nesting depth accepted by the parser.
@@ -25,13 +26,16 @@ impl JsonNumber {
             Self::Int(value) => Some(value),
             Self::UInt(value) => i64::try_from(value).ok(),
             Self::Float(value) => {
-                if value.is_finite() && value.fract() == 0.0 {
-                    let rounded = value as i64;
-                    if (rounded as f64) == value {
-                        return Some(rounded);
-                    }
+                // Rust's float-to-integer casts saturate. An explicit range
+                // check is required: `2^63` casts to `i64::MAX`, and converting
+                // that back to `f64` rounds to `2^63`, so a round-trip check
+                // alone would accept the out-of-range value.
+                const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
+                if !value.is_finite() || value.fract() != 0.0 || !(-LIMIT..LIMIT).contains(&value) {
+                    return None;
                 }
-                None
+                let rounded = value as i64;
+                ((rounded as f64) == value).then_some(rounded)
             }
         }
     }
@@ -41,11 +45,15 @@ impl JsonNumber {
             Self::Int(value) => u64::try_from(value).ok(),
             Self::UInt(value) => Some(value),
             Self::Float(value) => {
-                if value.is_finite() && value.fract() == 0.0 && value >= 0.0 {
-                    Some(value as u64)
-                } else {
-                    None
+                // See `as_i64`: reject the out-of-range values before casting,
+                // because `2^64` would otherwise saturate to `u64::MAX` and
+                // round-trip back to the same float.
+                const LIMIT: f64 = 18_446_744_073_709_551_616.0; // 2^64
+                if !value.is_finite() || value.fract() != 0.0 || !(0.0..LIMIT).contains(&value) {
+                    return None;
                 }
+                let rounded = value as u64;
+                ((rounded as f64) == value).then_some(rounded)
             }
         }
     }
@@ -270,6 +278,19 @@ impl Json {
         write_json(self, &mut output);
         output
     }
+
+    /// Serializes compactly and returns `None` when the result would exceed
+    /// `limit` bytes. The output is all-or-nothing: a partial serialization is
+    /// never returned. This lets callers enforce a size cap without first
+    /// materializing an arbitrarily large string.
+    pub fn to_compact_string_with_limit(&self, limit: usize) -> Option<String> {
+        let mut output = String::new();
+        if write_json_limited(self, &mut output, limit) {
+            Some(output)
+        } else {
+            None
+        }
+    }
 }
 
 impl fmt::Display for Json {
@@ -414,6 +435,7 @@ impl Parser<'_> {
     fn parse_object(&mut self, depth: usize) -> Result<Json, ParseError> {
         self.bump();
         let mut entries: Vec<(String, Json)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         self.skip_whitespace();
         if self.peek() == Some(b'}') {
             self.bump();
@@ -425,8 +447,13 @@ impl Parser<'_> {
                 return Err(self.error("expected a string object key"));
             }
             let key = self.parse_string()?;
-            if entries.iter().any(|(name, _)| name == &key) {
-                return Err(self.error(&format!("duplicate object key `{key}`")));
+            // A hash set keeps duplicate detection linear. Scanning the entry
+            // vector was quadratic, so one large hostile object could burn
+            // minutes of CPU before the duplicate or the end was reached.
+            if !seen.insert(key.clone()) {
+                let shown: String = key.chars().take(64).collect();
+                let suffix = if shown.len() < key.len() { "…" } else { "" };
+                return Err(self.error(&format!("duplicate object key `{shown}{suffix}`")));
             }
             self.skip_whitespace();
             if self.peek() != Some(b':') {
@@ -655,6 +682,96 @@ fn write_json(value: &Json, output: &mut String) {
     }
 }
 
+fn write_json_limited(value: &Json, output: &mut String, limit: usize) -> bool {
+    match value {
+        Json::Null => push_limited(output, "null", limit),
+        Json::Bool(true) => push_limited(output, "true", limit),
+        Json::Bool(false) => push_limited(output, "false", limit),
+        Json::Number(number) => push_limited(output, &number.to_string(), limit),
+        Json::String(text) => write_string_limited(text, output, limit),
+        Json::Array(values) => {
+            if !push_limited(output, "[", limit) {
+                return false;
+            }
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 && !push_limited(output, ",", limit) {
+                    return false;
+                }
+                if !write_json_limited(value, output, limit) {
+                    return false;
+                }
+            }
+            push_limited(output, "]", limit)
+        }
+        Json::Object(entries) => {
+            if !push_limited(output, "{", limit) {
+                return false;
+            }
+            for (index, (key, value)) in entries.iter().enumerate() {
+                if index > 0 && !push_limited(output, ",", limit) {
+                    return false;
+                }
+                if !write_string_limited(key, output, limit) {
+                    return false;
+                }
+                if !push_limited(output, ":", limit) {
+                    return false;
+                }
+                if !write_json_limited(value, output, limit) {
+                    return false;
+                }
+            }
+            push_limited(output, "}", limit)
+        }
+    }
+}
+
+fn write_string_limited(text: &str, output: &mut String, limit: usize) -> bool {
+    if !push_limited(output, "\"", limit) {
+        return false;
+    }
+    for character in text.chars() {
+        let escape = match character {
+            '"' => Some("\\\""),
+            '\\' => Some("\\\\"),
+            '\n' => Some("\\n"),
+            '\r' => Some("\\r"),
+            '\t' => Some("\\t"),
+            '\u{08}' => Some("\\b"),
+            '\u{0c}' => Some("\\f"),
+            character if character <= '\u{1f}' => None,
+            character => {
+                let mut buffer = [0u8; 4];
+                let encoded = character.encode_utf8(&mut buffer);
+                if !push_limited(output, encoded, limit) {
+                    return false;
+                }
+                continue;
+            }
+        };
+        if let Some(escape) = escape {
+            if !push_limited(output, escape, limit) {
+                return false;
+            }
+        } else {
+            // Control characters encode as exactly six ASCII bytes.
+            if output.len().saturating_add(6) > limit {
+                return false;
+            }
+            output.push_str(&format!("\\u{:04x}", character as u32));
+        }
+    }
+    push_limited(output, "\"", limit)
+}
+
+fn push_limited(output: &mut String, piece: &str, limit: usize) -> bool {
+    if output.len().saturating_add(piece.len()) > limit {
+        return false;
+    }
+    output.push_str(piece);
+    true
+}
+
 fn write_string(text: &str, output: &mut String) {
     output.push('"');
     for character in text.chars() {
@@ -696,6 +813,29 @@ mod tests {
     }
 
     #[test]
+    fn rejects_integral_floats_outside_the_integer_range() {
+        let two_63 = parse("9223372036854775808").unwrap();
+        assert_eq!(two_63.as_i64(), None);
+        assert_eq!(
+            parse("-9223372036854775808").unwrap().as_i64(),
+            Some(i64::MIN)
+        );
+
+        let two_64 = parse("18446744073709551616").unwrap();
+        assert_eq!(two_64.as_u64(), None);
+        assert_eq!(
+            parse("18446744073709551615").unwrap().as_u64(),
+            Some(u64::MAX)
+        );
+        assert_eq!(parse("1e300").unwrap().as_u64(), None);
+        assert_eq!(parse("1e300").unwrap().as_i64(), None);
+        assert_eq!(parse("1.5").unwrap().as_u64(), None);
+        assert_eq!(parse("-1.0").unwrap().as_u64(), None);
+        assert_eq!(parse("1.0").unwrap().as_u64(), Some(1));
+        assert_eq!(parse("0.0").unwrap().as_u64(), Some(0));
+    }
+
+    #[test]
     fn handles_unicode_escapes_and_surrogate_pairs() {
         let value = parse(r#""\u0041\uD83D\uDE00""#).unwrap();
         assert_eq!(value.as_str(), Some("A😀"));
@@ -711,6 +851,15 @@ mod tests {
     fn rejects_duplicate_keys() {
         let error = parse(r#"{"a":1,"a":2}"#).unwrap_err();
         assert!(error.message.contains("duplicate"));
+    }
+
+    #[test]
+    fn truncates_long_keys_in_duplicate_errors() {
+        let key = "k".repeat(200);
+        let input = format!(r#"{{"{key}":1,"{key}":2}}"#);
+        let error = parse(&input).unwrap_err();
+        assert!(error.message.contains("duplicate"));
+        assert!(error.message.len() < 128, "{} bytes", error.message.len());
     }
 
     #[test]
@@ -740,5 +889,33 @@ mod tests {
     fn serializes_objects_in_insertion_order() {
         let value = Json::object([("z", Json::from(1_i64)), ("a", Json::from("two"))]);
         assert_eq!(value.to_compact_string(), r#"{"z":1,"a":"two"}"#);
+    }
+
+    #[test]
+    fn limited_serialization_accepts_the_exact_limit_and_rejects_one_byte_less() {
+        let value = Json::object([("z", Json::from(1_i64)), ("a", Json::from("two"))]);
+        let encoded = value.to_compact_string();
+        assert_eq!(
+            value.to_compact_string_with_limit(encoded.len()),
+            Some(encoded.clone())
+        );
+        assert_eq!(value.to_compact_string_with_limit(encoded.len() - 1), None);
+    }
+
+    #[test]
+    fn limited_serialization_counts_escaped_bytes() {
+        let value = Json::from("\u{1f}😀\"\\");
+        let encoded = value.to_compact_string();
+        assert_eq!(
+            value.to_compact_string_with_limit(encoded.len()),
+            Some(encoded.clone())
+        );
+        assert_eq!(value.to_compact_string_with_limit(encoded.len() - 1), None);
+    }
+
+    #[test]
+    fn limited_serialization_never_returns_a_partial_document() {
+        let value = Json::Array(vec![Json::from("x".repeat(100))]);
+        assert_eq!(value.to_compact_string_with_limit(4), None);
     }
 }

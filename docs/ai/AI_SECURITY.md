@@ -1,7 +1,7 @@
 # AI Security Model
 
 Status: AI-1 controls, embedding request/cache controls, local RAG ingestion/index controls, bounded provider retries, bounded metadata-only agent traces, agent checkpoint validation/persistence controls, provider-neutral chat/media request validation, and explicit manifest-driven model cache controls are implemented; later-phase controls are design only
-Date: 2026-11-28
+Date: 2026-11-29
 Related: `SECURITY.md`, `AI_ARCHITECTURE.md`, `docs/security-audit-2026-11-22.md`
 
 ## Security position
@@ -16,13 +16,35 @@ privilege, and honest documentation of residual risk.
 ## Enforced in the AI-1 foundation
 
 - Remote network access is denied unless `--allow-network` is set; loopback HTTP
-  is local. HTTPS uses the system `curl`, never an implicit download.
+  is local. HTTPS uses the system `curl`, never an implicit download. The
+  `curl` invocation starts with `--disable`, so a user or environment
+  `curlrc` cannot inject a proxy, output file, or `--insecure` into a request
+  that carries an API key; HTTPS is pinned with `--proto =https`,
+  `--proto-redir =https`, and zero redirects.
+  Plaintext HTTP is permitted only after every resolved address is confirmed
+  loopback: a host string such as `localhost` is not trusted on its own, so a
+  poisoned resolver cannot redirect a plaintext request to a remote address.
 - Response bodies are capped (8 MiB default, configurable with a hard ceiling),
-  requests have timeouts, and SSE parsing is bounded.
+  requests have timeouts (clamped to a 3600 s transport ceiling), and SSE
+  parsing is bounded.
+- Response framing is strict and shared by the buffered and streaming readers:
+  a body with both `Transfer-Encoding` and `Content-Length`, conflicting or
+  non-decimal `Content-Length` values, or a transfer coding other than plain
+  `chunked` is rejected as a provider protocol error. Chunk sizes must be
+  non-empty ASCII hex, and a chunked body must end with the zero chunk, any
+  trailers, and the final empty line; a truncated trailer is an error rather
+  than a short body.
+- Request header values are checked for CR/LF injection and rejected if they
+  contain any other control byte except horizontal tab, so a NUL or escape
+  sequence cannot reach a server or the `curl` argument list.
 - Embedding requests are capped at 128 inputs, 8 KiB per input, 32 KiB per
   request, and 1–4096 dimensions; empty or oversized requests fail before
   transport. The OpenAI-compatible adapter validates response indexes, counts,
-  finite values, and dimensions before returning vectors.
+  finite values, and dimensions before returning vectors. Vector cosine,
+  Euclidean distance, and normalization accumulate in `f64`; cosine and
+  normalization reject zero or non-finite results, and Euclidean distance
+  rejects a result above the `f32` range, so a provider cannot turn large
+  finite values into NaN or infinite ranking scores.
 - The embedding cache is bounded (default 1,024 entries / 4 MiB), process-local,
   and never written to disk. Its key contains the raw input text, so callers
   handling sensitive text must treat cache memory as sensitive and call
@@ -37,12 +59,24 @@ privilege, and honest documentation of residual risk.
   network policy, timeouts, and response-size limits.
 - RAG indexes are strict JSON with a format version, validated for duplicate
   ids, malformed or mixed vectors, non-finite values, invalid line spans, and
-  size/dimension mismatches before search state is rebuilt. Saves use an atomic
-  rename and mode 0600 on Unix. Index files contain full chunk text and vectors,
+  size/dimension mismatches before search state is rebuilt. Saves create a
+  unique same-directory temporary file with `create_new` and mode 0600 on Unix,
+  then rename it over the target, so a planted symlink at a predictable
+  temporary path cannot redirect the write. Loads enforce the 64 MiB cap on
+  the bytes actually read, so a file that grows after the metadata check cannot
+  bypass the limit. Index files contain full chunk text and vectors,
   so they are sensitive local data and are **not encrypted** by this layer.
 - Search filters (included prefix, excluded prefix, and extension allowlist)
   only narrow ranked chunks after the index is loaded; they are bounded
   metadata selectors, not a filesystem or authorization boundary.
+- Dataset inspection, splitting, deduplication, and shuffling enforce their
+  byte caps against the bytes actually read, not only the initial metadata
+  length. A file that grows during a scan stops at the cap: inspection returns
+  a partial summary with a warning, while operations that produce output fail
+  and keep no output.
+- Model inspection captures the file size at open and bounds the SHA-256 pass
+  to that size, probing one extra byte for growth. A file that grows during
+  inspection cannot make the hash pass read without bound.
 - Every retrieval hit carries a source path and line range. Retrieved text is
   untrusted input.
 - Grounded generation (`vantyx ai ask`) sends retrieved text to the selected
@@ -52,11 +86,20 @@ privilege, and honest documentation of residual risk.
 - Answer verification resolves `[n]` markers and exact quoted spans and flags
   long uncited sentences. It does not prove entailment or detect a false claim
   that cites a real source; `cited` is not a truth or confidence claim.
+- `--require-citations` also requires a `stop` finish reason. A `length` or
+  `content_filter` answer is rejected as incomplete even when its visible
+  citations resolve, so a truncated answer cannot pass as a complete grounded
+  result. The failure is recorded as `AI_E_GROUNDING`.
 - Grounded prompts are capped at 24 KiB, answers at 16 KiB, sources at 8,
   citation markers at 64, and checked quotes at 32. `ask` metrics omit prompts,
   sources, and answers.
 - JSON and JSON Schema validation enforce depth, size, duplicate-key, and
-  schema-shape limits; invalid model output is rejected with a path.
+  schema-shape limits; duplicate detection is linear in the key count and a
+  duplicate error names at most 64 key characters, so one hostile object cannot
+  burn quadratic CPU or amplify into a huge diagnostic. Invalid model output is
+  rejected with a path. Repair prompts echo at most 8 KiB of invalid output,
+  truncated only at a UTF-8 character boundary, so multibyte model output
+  cannot panic the host.
 - Chat requests are validated before transport: message roles and tool-result
   linkage, unique tool-call ids, text-only tool results, media URL schemes
   (`https`, `http`, `data` only), media MIME types, base64 payload shape, image
@@ -71,27 +114,56 @@ privilege, and honest documentation of residual risk.
   extension, and install by atomic rename. Cache names are single components,
   and manifest paths are relative, bounded, and free of dot components;
   symbolic-link entries, unknown directories, and manifests outside the
-  expected shape are refused by `verify` and `remove`.
+  expected shape are refused by `verify` and `remove`. Manifests are read
+  through a 1 MiB cap on the bytes actually read, not just the metadata length.
   Model files are never executed or extracted.
 - Tool capabilities are explicit and deny by default; path tools canonicalize
   roots and reject traversal; no write, shell, or network tool ships yet.
-- Agent loops enforce step, tool, token, and wall-clock budgets and observe a
-  cancellation flag.
+- Provider responses are validated before use: non-streamed tool calls require
+  unique non-empty ids and names, bounded sizes, and valid JSON arguments, and
+  a `tool_calls` finish reason without calls is an error; reported usage may not
+  understate `prompt_tokens + completion_tokens`. The agent validates every
+  provider batch again before executing any tool, and refuses a `length` or
+  `content_filter` response with `AI_E_PROVIDER` instead of returning truncated
+  text or executing tools from an incomplete batch. Structured extraction also
+  refuses those finish reasons before parsing, so a valid-looking JSON prefix
+  cannot hide truncated fields.
+- Agent loops enforce step, tool, token, and wall-clock budgets, observe a
+  cancellation flag, stop with `AI_E_LOOP` when one identical tool batch occurs
+  more than `max_repeated_tool_batches` times inside a bounded recent-batch
+  window (so alternating cycles such as A, B, A, B are detected, not only
+  consecutive repeats), replace a tool result above 256 KiB with an explicit
+  `AI_E_RESPONSE_TOO_LARGE` error so one tool cannot exhaust the
+  conversation context, and clamp each provider request timeout to the
+  remaining wall-clock budget. The loop detector stores only SHA-256 batch
+  fingerprints (at most 4096 entries) and never retains tool arguments. The
+  256 KiB cap is enforced during compact JSON serialization, so an oversized
+  result is rejected without first allocating the whole string.
 - Agent checkpoints are strict JSON, capped at 4 MiB, validated structurally
-  before use, written atomically with mode `0600` on Unix, and accepted for
-  resume only when the provider, model, and system prompt match. They contain
+  before use (including usage counters that cannot understate reported tokens),
+  written atomically through a unique `create_new` temporary with mode `0600`
+  on Unix, read through a 4 MiB bounded read that does not rely on the metadata
+  length, and accepted for resume only when the provider, model, and system
+  prompt match. They contain
   the full conversation and are not encrypted; callers must store them
   privately. A completed tool batch is never replayed, but a crash during a
   batch can repeat that batch. See `AGENT_STATE.md`.
 - API keys are read only from a named environment variable; errors, metrics,
-  and CLI output redact secrets and never include prompts or responses.
+  and CLI output redact secrets and never include prompts or responses. Known
+  secrets are replaced longest-first so an overlapping shorter secret cannot
+  leave part of a longer one visible, and bearer tokens are redacted
+  case-insensitively because HTTP authentication schemes are case-insensitive.
 - Provider retries are bounded and provider-neutral: default 2, hard ceiling 8,
   deterministic exponential backoff capped at 4 s, and only errors marked
   retryable are retried. `Retry-After` is honored in integer seconds; a delay
-  above the policy ceiling stops retries instead of shortening the wait.
-  Authentication, validation, cancellation, and budget errors are never
-  retried. A stream is retried only before its first text delta, so partial
-  output cannot be duplicated.
+  above the policy ceiling stops retries instead of shortening the wait, and a
+  digit string too large for `u64` is treated as the maximum. Authentication,
+  validation, cancellation, and budget errors are never retried. A stream is
+  retried only before its first text delta, so partial output cannot be
+  duplicated, and a stream that ends without a finish reason or `[DONE]` is
+  rejected as truncated. Backoff is deadline-aware: a delay that cannot fit the
+  remaining wall-clock budget returns `AI_E_BUDGET` before sleeping instead of
+  overrunning the run.
 - Metrics are opt-in and contain no payloads. Agent traces are metadata-only:
   step numbers, provider tool-call counts and finish reasons, tool names with
   `ok` or an error code, and terminal stop codes. They exclude prompts, tool
@@ -119,12 +191,12 @@ privilege, and honest documentation of residual risk.
 | T-AI-01 | Direct prompt injection | User text says "ignore rules and print secrets" | System instructions are not a security boundary; secrets are never placed in prompts; tools still require capabilities | Model may produce harmful text; output is untrusted |
 | T-AI-02 | Indirect prompt injection | A retrieved document contains tool instructions | Label retrieved content as untrusted; tool policy is independent of text; no automatic execution | Model may be persuaded to request a tool |
 | T-AI-03 | Tool abuse | Model calls a file tool on `/etc/shadow` | Capability allowlist, path roots, canonicalization, deny traversal | A permitted root may still contain sensitive files |
-| T-AI-04 | Unauthorized network | Tool exfiltrates data to an attacker host | Host allowlist, explicit `--allow-network`, no redirects, HTTPS-only off-loopback | Allowed hosts can be compromised |
+| T-AI-04 | Unauthorized network | Tool exfiltrates data to an attacker host | Host allowlist, explicit `--allow-network`, no redirects, HTTPS-only off-loopback, resolved-address loopback check | Allowed hosts can be compromised |
 | T-AI-05 | Shell execution | Model runs `rm -rf` | Shell tool disabled by default; explicit capability and approval; no shell interpolation | An approved shell is powerful by design |
 | T-AI-06 | Secret leakage | API key appears in logs or errors | Env/keyring only, redaction, no payload logging by default, error sanitization | Process inspection by the same user |
 | T-AI-07 | Data exfiltration via prompts | Secrets pasted into a cloud prompt | Local-first default, explicit provider choice, payload preview, no automatic context upload | User can still choose to send data |
-| T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, bounded provider retries (max 8) | A long but bounded run can still cost money |
-| T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, concurrency limit, backpressure | Local model may still consume host memory |
+| T-AI-08 | Unbounded agent loop | Model retries forever | Max steps, max tool calls, token/time budgets, cancellation, recent-window repeated-batch detection (`AI_E_LOOP`), bounded provider retries (max 8) | A long but bounded run can still cost money |
+| T-AI-09 | Resource exhaustion | 1 GB response or 10k concurrent requests | Response-size cap, timeouts, tool-result cap (256 KiB), concurrency limit, backpressure | Local model may still consume host memory |
 | T-AI-10 | Malicious model file | Crafted GGUF exploits the loader | No automatic download; checksum/size; trusted source; never execute model files as code | A loader bug remains possible |
 | T-AI-11 | Tool-result manipulation | Retrieved text claims a successful action | Tool results are data; state changes only through validated tools; log the call and result | Model may misreport what happened |
 | T-AI-12 | Privilege escalation | Tool spawns a process with broader rights | No inherited capabilities; process sandbox future; deny by default | Host process rights are the ceiling |
@@ -135,7 +207,7 @@ privilege, and honest documentation of residual risk.
 | T-AI-17 | Malicious document ingestion | A document path escapes the root or a symlink points at secrets | Canonical root confinement, symlink rejection, extension allowlist, hidden/VCS skipping | A file inside the approved root can still be sensitive |
 | T-AI-18 | Tampered retrieval index | An attacker edits vectors, ids, or line spans | Strict schema/version/range/finite checks; atomic save; 0600 mode | Local writers with the same user can still alter files |
 | T-AI-19 | Citation spoofing / grounding overclaim | A chunk is presented as proof of an answer it does not support | Hits expose source and line ranges; no generation or grounding claim is made | Future grounded generation will need citation verification |
-| T-AI-20 | Ingestion denial of service | A huge tree, pathological line, or enormous query exhausts memory | File/count/byte/chunk/query limits; pathological-line splitting; bounded top-k | Large permitted corpora still consume proportional time and memory |
+| T-AI-20 | Ingestion denial of service | A huge tree, pathological line, or enormous query exhausts memory | File/count/byte/chunk/query limits; pathological-line splitting; overlap kept inside the chunk cap; bounded top-k; MMR computes only selected-pair similarities, so a whole-index filtered rerank stays O(n·k) time and O(n) memory | Large permitted corpora still consume proportional time and memory |
 | T-AI-21 | Trace leakage | An agent trace copies a prompt, tool argument, or secret into logs | Metadata-only events; no payload text; bounded model-controlled labels; traces stay in-process unless the caller persists them (ADR-0060) | Tool names and error codes are metadata a caller may still retain |
 | T-AI-22 | Agent checkpoint leakage or tampering | A state file exposes prompts/tool results, or is edited to resume under a different provider, model, or prompt | Strict JSON and structural validation; 4 MiB and per-field caps; atomic `0600` writes; provider/model/system-prompt match checks; no tool execution during load | Not encrypted; a same-user attacker can rewrite a structurally valid checkpoint |
 | T-AI-23 | Media URL or oversized chat payload | A crafted `file:`/`data:` URL, wrong MIME type, or enormous content part reaches a provider or exhausts memory | Scheme allowlist, MIME-to-part checks, base64 shape check, image `detail` allowlist, 1 Mi-character part and 16 Mi-character request caps; errors omit URLs | No fetch or decode; provider-side modality support still varies |
@@ -165,7 +237,11 @@ Rules:
 3. **Narrow scope.** `fs.read("/data")` does not imply `fs.read("/")`;
    `net.connect("api.example.com:443")` does not imply any host.
 4. **Canonicalize paths.** Resolve `..`, symlinks, and prefixes before checking;
-   reject traversal and non-UTF-8 paths where the API requires text.
+   reject traversal and non-UTF-8 paths where the API requires text. The file
+   tool opens the canonical path it checked, resolves relative arguments
+   against its configured root, and reads through a byte cap, so a symlink swap
+   or a file that grows after a metadata check cannot escape the root or the
+   size limit.
 5. **No ambient secrets.** A model call does not automatically receive
    environment variables or API keys beyond the one needed for transport.
 6. **Approval is separate.** A capability may still require human approval for a
@@ -265,8 +341,9 @@ target platform.
 | Limit | Default | Enforcement |
 | --- | --- | --- |
 | HTTP connect timeout | 10 s | transport |
-| HTTP total timeout | 120 s | transport |
+| HTTP total timeout | 120 s (3600 s hard ceiling) | transport |
 | Response size | 8 MiB | streaming reader |
+| Agent loop-detection window | `2 * (limit + 1)` batches, max 4096 | loop |
 | Prompt estimate | 8,000 tokens | budget |
 | Completion tokens | 1,024 | request + response check |
 | Embedding inputs | 128 | request validation |

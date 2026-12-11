@@ -1,0 +1,51 @@
+# BM25 index-build latency, 2026-11-29
+
+Environment: Linux x86_64, `rustc 1.100.0 (0ef1bc386 2026-11-09)`,
+`rustc -O` release optimization, single process, no other workloads.
+
+Method: `benchmarks/ai/bm25_build_bench.rs` builds a synthetic corpus of
+`documents` entries, inserting each with `Bm25Index::insert`, then runs one
+10-hit search and reports the sum of the hit scores as a ranking checksum.
+The benchmark includes `src/ai/bm25.rs` directly, so it has no crate
+dependency. Three fresh processes were run for each side.
+
+```sh
+rustc -O benchmarks/ai/bm25_build_bench.rs -o /tmp/opencode/bm25_build
+/tmp/opencode/bm25_build 10000
+```
+
+## Before: linear id scan on every insert
+
+`insert` searched the whole document vector for an existing id, so building an
+N-chunk index compared N ids per insert, for O(N^2) work. `remove` and `text`
+had the same linear scan.
+
+```text
+documents=10000 build_ms=4394 per_document_us=439.495 indexed=10000 checksum=0.001998
+documents=10000 build_ms=4910 per_document_us=491.004 indexed=10000 checksum=0.001998
+documents=10000 build_ms=4720 per_document_us=472.035 indexed=10000 checksum=0.001998
+```
+
+## After: id-to-position map
+
+`Bm25Index` keeps a `HashMap<String, usize>` beside the document vector.
+Insert, replace, lookup, and removal are amortized O(1); removal uses
+`swap_remove` and updates the moved document's position. Search still sorts by
+score and then id, so vector order is not observable.
+
+```text
+documents=10000 build_ms=143 per_document_us=14.327 indexed=10000 checksum=0.001998
+documents=10000 build_ms=115 per_document_us=11.512 indexed=10000 checksum=0.001998
+documents=10000 build_ms=109 per_document_us=10.988 indexed=10000 checksum=0.001998
+```
+
+The identical checksum confirms the same ranking on the same corpus. Median
+build time fell from 4,720 ms to 115 ms (about 41x) at the 10,000-chunk RAG
+cap. The existing query benchmark still reports the same checksum:
+
+```text
+documents=10000 repetitions=20 total_ms=566 per_query_ms=28.334 checksum=0.003996
+```
+
+These are synthetic single-machine numbers, not a claim about a specific
+provider or hardware class.

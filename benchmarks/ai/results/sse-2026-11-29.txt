@@ -1,0 +1,51 @@
+# SSE parser line-drain latency, 2026-11-29
+
+Environment: Linux x86_64, `rustc 1.100.0 (0ef1bc386 2026-11-09)`,
+`rustc -O` release optimization, single process, no other workloads.
+
+Method: `benchmarks/ai/sse_bench.rs` feeds one chunk containing `events`
+copies of `data: x\n\n` to `SseParser::push` and reports the parsed event
+count and the sum of `data` lengths as a checksum. The parser module is
+included directly, so the benchmark has no crate dependency.
+
+```sh
+rustc -O benchmarks/ai/sse_bench.rs -o /tmp/opencode/sse_bench
+/tmp/opencode/sse_bench 20000
+/tmp/opencode/sse_bench 100000
+```
+
+## Before: rescan and drain per line
+
+`take_line` scanned the whole buffer from byte 0 for every line and called
+`String::drain` on the consumed prefix, so a chunk with N short lines moved
+O(N^2) bytes.
+
+```text
+events=20000 chunk_bytes=180000 parse_ms=131 parsed=20000 checksum=20000
+events=100000 chunk_bytes=900000 parse_ms=4843 parsed=100000 checksum=100000
+```
+
+## After: cursor plus one compaction per chunk
+
+`take_line` keeps a consumed-prefix cursor and a scan cursor. It scans forward
+only, slices the next line, and the buffer drops its consumed prefix once per
+`push` (or on error/finish). Parsing N short lines in one chunk is linear.
+
+```text
+events=20000 chunk_bytes=180000 parse_ms=6 parsed=20000 checksum=20000
+events=20000 chunk_bytes=180000 parse_ms=6 parsed=20000 checksum=20000
+events=20000 chunk_bytes=180000 parse_ms=6 parsed=20000 checksum=20000
+events=100000 chunk_bytes=900000 parse_ms=40 parsed=100000 checksum=100000
+events=100000 chunk_bytes=900000 parse_ms=27 parsed=100000 checksum=100000
+events=100000 chunk_bytes=900000 parse_ms=27 parsed=100000 checksum=100000
+```
+
+Median parse time at 100,000 events fell from 4,843 ms to 27 ms (about 179x);
+at 20,000 events it fell from 131 ms to 6 ms (about 22x). The identical
+checksum and event count confirm the same parse result. The existing SSE tests
+cover split CRLF, bare CR, BOM handling, UTF-8 fragmentation, and the per-event
+limit; two new tests cover many lines in one chunk and a trailing over-limit
+line after many complete events.
+
+These are synthetic single-machine numbers, not a claim about a specific
+provider or hardware class.

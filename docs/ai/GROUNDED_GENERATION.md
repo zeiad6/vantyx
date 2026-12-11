@@ -10,8 +10,11 @@ Related: `AI_ARCHITECTURE.md`, `AI_SECURITY.md`, `AI_ROADMAP.md`,
 
 `vantyx ai ask` retrieves chunks from a saved index, builds a numbered-source
 prompt, calls a chat provider, and verifies the answer against those chunks. The
-host API is `vantyx::ai::build_grounding_messages` and
-`vantyx::ai::verify_grounded_answer`, with the result type `GroundedAnswer`.
+host API is `vantyx::ai::build_grounding_messages`,
+`vantyx::ai::verify_grounded_answer`, and
+`vantyx::ai::verify_grounded_answer_with_cap`, with the result type
+`GroundedAnswer`. `GroundingPrompt::verify` checks an answer against the exact
+source text the prompt supplied, including its truncation cap.
 
 The prompt and verifier are provider-neutral. Retrieval can use lexical,
 semantic, hybrid, or MMR-diverse search, opt-in exact-text deduplication
@@ -46,7 +49,11 @@ error name unresolved citations, quotes not found in a cited source, and long
 sentences without a citation. `--json` prints one object with the answer,
 citations, quote checks, filters, usage, and finish reason.
 
-`--require-citations` exits `1` unless the status is `cited` or `not_found`.
+`--require-citations` exits `1` unless the status is `cited` or `not_found`
+and the provider finish reason is `stop`. A truncated or filtered answer
+(`length`, `content_filter`) is reported as incomplete even when its citations
+happen to resolve, because the missing ending could contain uncited claims.
+Without `--require-citations`, an incomplete answer still prints a warning.
 A retrieval result with no chunks exits `1` before any provider call; the tool
 does not fabricate a "not found" answer when retrieval itself is empty.
 
@@ -69,6 +76,13 @@ to 24 KiB. When full chunks do not fit, every source is truncated to the same
 character cap and marked `"truncated": true`; the number of truncated sources is
 reported in text and JSON output.
 
+Verification is tied to the visible text, not the whole chunk.
+`GroundingPrompt::source_cap_chars` records the character cap actually applied,
+and `GroundingPrompt::verify` (or `verify_grounded_answer_with_cap`) checks
+quotes against only that prefix. A quote from a truncated tail is reported
+unverified, because the model never received that text and it cannot count as
+evidence for the answer.
+
 Prompt instructions are not a security boundary. A malicious source can still
 steer the answer. The verifier limits what the tool will report as cited, and
 `ask` exposes no tools, no shell, and no filesystem access to the model.
@@ -82,6 +96,9 @@ steer the answer. The verifier limits what the tool will report as cited, and
 - Markers inside a quoted span are ignored, so quoting a document that contains
   a literal `[2]` does not create a false citation.
 - Markers outside `1..=sources` are reported in `unresolved_citations`.
+- A citation-shaped bracket whose number overflows `usize`, or whose numeric
+  contents exceed 64 bytes, is rejected as a malformed provider output instead
+  of being silently treated as plain text.
 - More than 64 markers is rejected as a provider-output error rather than
   partially checked.
 
@@ -90,9 +107,10 @@ steer the answer. The verifier limits what the tool will report as cited, and
 - ASCII `"..."` and curly `“...”` double quotes are checked. Single quotes are
   ignored because they are usually apostrophes.
 - A quote shorter than 8 bytes is ignored to avoid matching common words.
-- A checked quote must appear, after whitespace normalization, in a source that
-  the answer cites. Matching is case-sensitive and exact; there is no fuzzy
-  matching.
+- A checked quote must appear, after whitespace normalization, in the visible
+  text of a source that the answer cites. When the prompt truncated a source,
+  text beyond the cap does not count. Matching is case-sensitive and exact;
+  there is no fuzzy matching.
 - A quote longer than 1 KiB is reported unverified.
 - More than 32 verifiable quotes is rejected as a provider-output error.
 
@@ -153,7 +171,8 @@ stable `AI_E_PROVIDER` or `AI_E_RESPONSE_TOO_LARGE` error.
 - No natural-language-inference or entailment check exists.
 - No confidence score or answer-quality benchmark exists.
 - No licensed multi-document corpus has been evaluated.
-- Truncation can hide evidence; the truncated-source count is reported.
+- Truncation can hide evidence; the truncated-source count is reported, and
+  quotes from the hidden tail are not counted as grounded.
 - The uncited-sentence rule is a heuristic over word count and markers.
 - Citation numbers can be gamed by a model that cites a real source for a false
   claim; the verifier does not detect that.
@@ -176,6 +195,8 @@ Unit tests in `src/ai/grounded.rs`:
 - long uncited sentences and short exempt sentences;
 - model-reported refusal recognition;
 - citation markers inside quotes are ignored;
+- quotes are checked against the prompt's visible text, not the truncated tail;
+- malformed or overflowing citation markers are rejected;
 - prompt, answer, marker, and quote limits.
 
 Integration tests in `tests/ai.rs`:

@@ -14,7 +14,9 @@
 //! - Agent loops always have step, tool, token, and optional wall-clock limits.
 
 pub mod agent;
+mod atomic;
 pub mod bm25;
+mod bounded_io;
 pub mod budget;
 pub mod config;
 pub mod dataset;
@@ -66,8 +68,8 @@ pub use grounded::{
     GroundedAnswer, GroundedCitation, GroundingPrompt, GroundingStatus, MAX_GROUNDING_ANSWER_BYTES,
     MAX_GROUNDING_CITATIONS, MAX_GROUNDING_PROMPT_BYTES, MAX_GROUNDING_QUOTE_BYTES,
     MAX_GROUNDING_QUOTES, MAX_GROUNDING_SOURCES, MAX_UNCITED_SEGMENTS, MIN_GROUNDING_QUOTE_BYTES,
-    MIN_UNCITED_WORDS, NOT_FOUND_ANSWER, QuoteCheck, build_grounding_messages,
-    verify_grounded_answer,
+    MIN_UNCITED_WORDS, NOT_FOUND_ANSWER, QuoteCheck, answer_is_complete, build_grounding_messages,
+    verify_grounded_answer, verify_grounded_answer_with_cap,
 };
 pub use http::{
     ChunkCallback, HttpResponse, HttpTransport, NetworkPolicy, StartCallback, StreamHandlers,

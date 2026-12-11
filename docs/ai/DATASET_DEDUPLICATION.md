@@ -73,8 +73,9 @@ The command runs the same checks as `vantyx ai dataset`:
 Invalid content, a schema violation, or an I/O failure aborts before any output
 is kept. The input is read twice: once to validate, count unique records, and
 compute its SHA-256, and once to write the output. If the input changes between
-the passes, or the written record count differs, the output is removed and the
-command fails. Through the CLI the inspection pass reads the input once more, so
+the passes, grows past the 256 MiB cap, or the written record count differs,
+the output is removed and the command fails. Through the CLI the inspection
+pass reads the input once more, so
 the validation gate and the deduplication pass cannot disagree about validity.
 
 ## Determinism and memory

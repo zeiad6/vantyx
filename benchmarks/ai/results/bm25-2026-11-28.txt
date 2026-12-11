@@ -1,0 +1,43 @@
+# BM25 query latency, 2026-11-28
+
+Environment: Linux x86_64, `rustc 1.100.0 (0ef1bc386 2026-11-09)`,
+`rustc -O` release optimization, single process, no other workloads.
+
+Method: `benchmarks/ai/bm25_bench.rs` builds a synthetic corpus where every
+document repeats the same vocabulary, then runs `Bm25Index::search` for
+`"retrieval language models citations"` with top-k 10. One warm-up search is
+excluded. The reported checksum is the sum of the top hit score across
+repetitions and detects ranking/scoring drift.
+
+```sh
+rustc -O benchmarks/ai/bm25_bench.rs -o /tmp/opencode/bm25_bench
+/tmp/opencode/bm25_bench <documents> <repetitions>
+```
+
+## Before: document frequency rescanned per (document, term)
+
+The old `search` counted the document frequency of each query term inside the
+document loop, which is O(documents^2 * terms).
+
+```text
+documents=2000 repetitions=5 total_ms=40261 per_query_ms=8052.307 checksum=0.004999
+```
+
+The 10,000-document run was stopped after more than eight minutes without
+completing its 20 repetitions.
+
+## After: one document-frequency pass per query term
+
+`search` now computes inverse document frequency once per unique query term
+before scoring. Scores and ordering are unchanged.
+
+```text
+documents=2000 repetitions=5 total_ms=71 per_query_ms=14.308 checksum=0.004999
+documents=10000 repetitions=20 total_ms=933 per_query_ms=46.665 checksum=0.003996
+```
+
+At 2,000 documents the identical checksum confirms the same ranking, while the
+per-query time fell from 8,052 ms to 14.3 ms (about 563x). At the 10,000-chunk
+RAG limit the optimized search takes 46.7 ms per query. These are synthetic
+single-machine numbers and are not a claim about a specific provider or
+hardware class.

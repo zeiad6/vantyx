@@ -53,49 +53,87 @@ impl Vector {
     }
 
     pub fn norm(&self) -> f32 {
+        self.norm_f64() as f32
+    }
+
+    /// Accumulates in `f64` so a vector of large finite `f32` values cannot
+    /// overflow the norm before cosine similarity divides.
+    fn norm_f64(&self) -> f64 {
         self.values
             .iter()
-            .map(|value| value * value)
-            .sum::<f32>()
+            .map(|value| {
+                let value = f64::from(*value);
+                value * value
+            })
+            .sum::<f64>()
             .sqrt()
     }
 
     pub fn cosine_similarity(&self, other: &Self) -> Result<f32, AiError> {
-        let denominator = self.norm() * other.norm();
+        self.ensure_same_dimension(other)?;
+        let denominator = self.norm_f64() * other.norm_f64();
         if denominator == 0.0 {
             return Err(AiError::new(
                 AI_E_INVALID_REQUEST,
                 "cosine similarity is undefined for a zero vector",
             ));
         }
-        Ok(self.dot(other)? / denominator)
+        let dot: f64 = self
+            .values
+            .iter()
+            .zip(&other.values)
+            .map(|(left, right)| f64::from(*left) * f64::from(*right))
+            .sum();
+        let cosine = dot / denominator;
+        if !cosine.is_finite() {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                "cosine similarity is not finite for the supplied vectors",
+            ));
+        }
+        // Rounding can produce a value just outside the mathematical range.
+        Ok(cosine.clamp(-1.0, 1.0) as f32)
     }
 
     pub fn euclidean_distance(&self, other: &Self) -> Result<f32, AiError> {
         self.ensure_same_dimension(other)?;
-        Ok(self
+        // Convert before subtracting: the difference of two finite `f32`
+        // values can overflow `f32`, and squaring a large difference does so
+        // for many ordinary vectors. Accumulate in `f64` and reject only when
+        // the true distance cannot be represented in the `f32` result.
+        let squared: f64 = self
             .values
             .iter()
             .zip(&other.values)
             .map(|(left, right)| {
-                let difference = left - right;
+                let difference = f64::from(*left) - f64::from(*right);
                 difference * difference
             })
-            .sum::<f32>()
-            .sqrt())
+            .sum();
+        let distance = squared.sqrt();
+        if !distance.is_finite() || distance > f64::from(f32::MAX) {
+            return Err(AiError::new(
+                AI_E_INVALID_REQUEST,
+                "euclidean distance exceeds the f32 range for the supplied vectors",
+            ));
+        }
+        Ok(distance as f32)
     }
 
     pub fn normalized(&self) -> Result<Self, AiError> {
-        let norm = self.norm();
-        if norm == 0.0 {
+        let norm = self.norm_f64();
+        if norm == 0.0 || !norm.is_finite() {
             return Err(AiError::new(
                 AI_E_INVALID_REQUEST,
-                "cannot normalize a zero vector",
+                "cannot normalize a zero or non-finite vector",
             ));
         }
-        Ok(Self {
-            values: self.values.iter().map(|value| value / norm).collect(),
-        })
+        let values = self
+            .values
+            .iter()
+            .map(|value| (f64::from(*value) / norm) as f32)
+            .collect();
+        Self::new(values)
     }
 
     fn ensure_same_dimension(&self, other: &Self) -> Result<(), AiError> {
@@ -208,6 +246,23 @@ mod tests {
     }
 
     #[test]
+    fn euclidean_distance_accumulates_large_finite_values_in_f64() {
+        // Each component is far apart enough that f32 squaring would overflow
+        // to infinity, but the true distance (2e20) is representable.
+        let left = vector(&[1.0e20]);
+        let right = vector(&[-1.0e20]);
+        assert_eq!(left.euclidean_distance(&right).unwrap(), 2.0e20);
+
+        // The true distance between these vectors is about 9.6e38, above
+        // f32::MAX. Report that instead of returning infinity.
+        let far_left = vector(&[f32::MAX, f32::MAX]);
+        let far_right = vector(&[-f32::MAX, -f32::MAX]);
+        let error = far_left.euclidean_distance(&far_right).unwrap_err();
+        assert_eq!(error.code, AI_E_INVALID_REQUEST);
+        assert!(error.message.contains("f32 range"));
+    }
+
+    #[test]
     fn rejects_dimension_mismatch_and_zero_vectors() {
         assert!(
             vector(&[1.0])
@@ -225,6 +280,19 @@ mod tests {
     fn normalizes_vectors() {
         let normalized = vector(&[3.0, 4.0]).normalized().unwrap();
         assert!((normalized.norm() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn large_finite_vectors_do_not_produce_nan_cosine_scores() {
+        let huge = vector(&[f32::MAX, 0.0]);
+        assert_eq!(huge.cosine_similarity(&huge).unwrap(), 1.0);
+        assert_eq!(
+            huge.cosine_similarity(&vector(&[0.0, f32::MAX])).unwrap(),
+            0.0
+        );
+        let normalized = huge.normalized().unwrap();
+        assert_eq!(normalized.values(), &[1.0, 0.0]);
+        assert!(normalized.norm().is_finite());
     }
 
     #[test]

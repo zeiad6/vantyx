@@ -26,7 +26,6 @@ use super::provider::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 
 /// Version of the persisted index schema.
@@ -238,7 +237,14 @@ pub fn chunk_document(
         };
         if !current.is_empty() && projected > options.max_chars {
             push_lines(&mut chunks, source, &current)?;
-            let tail = overlap_tail(&current, options.overlap_chars);
+            // Reserve room for the separator and the line that starts the
+            // next chunk. Overlap must not push a chunk past max_chars, which
+            // the CLI documents as the maximum characters per chunk.
+            let tail_budget = options
+                .max_chars
+                .saturating_sub(line_chars)
+                .saturating_sub(1);
+            let tail = overlap_tail(&current, options.overlap_chars.min(tail_budget));
             current = tail;
             current_chars = current
                 .iter()
@@ -503,7 +509,33 @@ fn read_document(
             ),
         ));
     }
-    let bytes = fs::read(path).map_err(|error| io_error(path, error))?;
+    // The metadata check above is only a fast path. Enforce the same limits on
+    // the bytes actually read so a file that grows after `symlink_metadata`
+    // cannot exceed the per-file or corpus cap.
+    let remaining_total = options.max_total_bytes.saturating_sub(*total_bytes);
+    let limit = options.max_file_bytes.min(remaining_total);
+    let bytes = super::bounded_io::read_bytes_bounded(path, limit)
+        .map_err(|error| io_error(path, error))?
+        .ok_or_else(|| {
+            if limit == options.max_file_bytes {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "document `{}` exceeds the {} byte per-file limit",
+                        path.display(),
+                        options.max_file_bytes
+                    ),
+                )
+            } else {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "document corpus exceeds the {} byte source limit",
+                        options.max_total_bytes
+                    ),
+                )
+            }
+        })?;
     if bytes.contains(&0) {
         return Err(AiError::new(
             AI_E_INVALID_REQUEST,
@@ -516,7 +548,7 @@ fn read_document(
             format!("document `{}` is not valid UTF-8", path.display()),
         )
     })?;
-    *total_bytes = next_total;
+    *total_bytes = total_bytes.saturating_add(text.len());
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -1279,19 +1311,31 @@ impl RagIndex {
         }
 
         // A filter may discard most candidates, so rank the whole index before
-        // truncating. Unfiltered searches keep the cheaper bounded candidate set.
-        // Diversity reranking and deduplication need a wider pool than the final
-        // top-k so duplicates cannot starve the result.
-        let candidate_limit = if filter.is_active() {
+        // truncating. Hybrid fusion must also see the complete per-mode
+        // rankings: reciprocal-rank fusion is not top-k decomposable, and a
+        // document just past a per-list cutoff can appear in both lists and
+        // outrank every truncated result. Deduplication and diversity also
+        // need the full ranking: a fixed candidate pool can be entirely
+        // duplicate text, leaving fewer than `limit` unique results even when
+        // the index contains enough of them. Both sub-searches already score
+        // the whole index, so retaining their full rankings adds no ranking
+        // work. Diversity still caps its MMR pool after deduplication.
+        let candidate_limit = if filter.is_active()
+            || mode == SearchMode::Hybrid
+            || deduplicate
+            || diversity.is_some()
+        {
             self.chunks.len()
-        } else if diversity.is_some() || deduplicate {
-            diversity_candidates(limit)
         } else {
-            match mode {
-                SearchMode::Lexical | SearchMode::Semantic => limit,
-                SearchMode::Hybrid => limit.saturating_mul(4).clamp(20, MAX_TOP_K),
-            }
+            limit
         };
+        // Look chunks up by id once. `chunk()` and `source_matches()` scan the
+        // whole index, which made a full hybrid ranking quadratic.
+        let chunks_by_id: HashMap<&str, &Chunk> = self
+            .chunks
+            .iter()
+            .map(|indexed| (indexed.chunk.id.as_str(), &indexed.chunk))
+            .collect();
         let lexical = if mode != SearchMode::Semantic {
             self.bm25.search(query, candidate_limit)
         } else {
@@ -1315,9 +1359,13 @@ impl RagIndex {
         let hits: Vec<RetrievalHit> = match mode {
             SearchMode::Lexical => lexical
                 .into_iter()
-                .filter(|hit| self.source_matches(&hit.id, &filter))
+                .filter(|hit| {
+                    chunks_by_id
+                        .get(hit.id.as_str())
+                        .is_some_and(|chunk| filter.matches(&chunk.source))
+                })
                 .filter_map(|hit| {
-                    let chunk = self.chunk(&hit.id)?;
+                    let chunk = chunks_by_id.get(hit.id.as_str())?;
                     Some(hit_from_chunk(
                         chunk,
                         hit.score,
@@ -1330,9 +1378,13 @@ impl RagIndex {
                 .collect(),
             SearchMode::Semantic => semantic
                 .into_iter()
-                .filter(|hit| self.source_matches(&hit.id, &filter))
+                .filter(|hit| {
+                    chunks_by_id
+                        .get(hit.id.as_str())
+                        .is_some_and(|chunk| filter.matches(&chunk.source))
+                })
                 .filter_map(|hit| {
-                    let chunk = self.chunk(&hit.id)?;
+                    let chunk = chunks_by_id.get(hit.id.as_str())?;
                     Some(hit_from_chunk(
                         chunk,
                         hit.score,
@@ -1345,13 +1397,19 @@ impl RagIndex {
                 .collect(),
             SearchMode::Hybrid => {
                 let mut fused: Vec<RetrievalHit> = Vec::new();
+                let mut fused_index: HashMap<&str, usize> = HashMap::new();
                 for (rank, hit) in lexical
                     .iter()
-                    .filter(|hit| self.source_matches(&hit.id, &filter))
+                    .filter(|hit| {
+                        chunks_by_id
+                            .get(hit.id.as_str())
+                            .is_some_and(|chunk| filter.matches(&chunk.source))
+                    })
                     .enumerate()
                 {
-                    if let Some(chunk) = self.chunk(&hit.id) {
+                    if let Some(chunk) = chunks_by_id.get(hit.id.as_str()) {
                         let score = reciprocal_rank(rank);
+                        fused_index.insert(hit.id.as_str(), fused.len());
                         fused.push(hit_from_chunk(
                             chunk,
                             score,
@@ -1364,15 +1422,21 @@ impl RagIndex {
                 }
                 for (rank, hit) in semantic
                     .iter()
-                    .filter(|hit| self.source_matches(&hit.id, &filter))
+                    .filter(|hit| {
+                        chunks_by_id
+                            .get(hit.id.as_str())
+                            .is_some_and(|chunk| filter.matches(&chunk.source))
+                    })
                     .enumerate()
                 {
                     let score = reciprocal_rank(rank);
-                    if let Some(existing) = fused.iter_mut().find(|item| item.id == hit.id) {
+                    if let Some(&position) = fused_index.get(hit.id.as_str()) {
+                        let existing = &mut fused[position];
                         existing.score += score;
                         existing.semantic_score = Some(hit.score);
                         existing.semantic_rank = Some(rank + 1);
-                    } else if let Some(chunk) = self.chunk(&hit.id) {
+                    } else if let Some(chunk) = chunks_by_id.get(hit.id.as_str()) {
+                        fused_index.insert(hit.id.as_str(), fused.len());
                         fused.push(hit_from_chunk(
                             chunk,
                             score,
@@ -1394,12 +1458,18 @@ impl RagIndex {
             }
         };
 
-        let mut hits = if deduplicate {
+        let mut hits = if deduplicate || diversity.is_some() {
             deduplicate_hits(hits)
         } else {
             hits
         };
         if let Some(lambda) = diversity {
+            // Deduplication already ran, so duplicates cannot consume the MMR
+            // pool. The pool bounds similarity work, not ranking.
+            let pool = diversity_candidates(limit);
+            if hits.len() > pool {
+                hits.truncate(pool);
+            }
             self.diversify_hits(hits, lambda, limit)
         } else {
             hits.truncate(limit);
@@ -1407,14 +1477,7 @@ impl RagIndex {
         }
     }
 
-    fn vector_for(&self, id: &str) -> Option<&Vector> {
-        self.chunks
-            .iter()
-            .find(|indexed| indexed.chunk.id == id)
-            .and_then(|indexed| indexed.vector.as_ref())
-    }
-
-    /// Applies exact-text deduplication and deterministic MMR selection.
+    /// Applies deterministic MMR selection to already-deduplicated hits.
     ///
     /// Similarity uses stored vectors when every candidate has one; otherwise
     /// it uses token Jaccard similarity over the chunk text, so lexical-only
@@ -1425,12 +1488,25 @@ impl RagIndex {
         lambda: f32,
         limit: usize,
     ) -> Result<Vec<RetrievalHit>, AiError> {
-        let hits = deduplicate_hits(hits);
         if hits.len() <= 1 {
             return Ok(hits);
         }
-        let vectors: Vec<Option<&Vector>> =
-            hits.iter().map(|hit| self.vector_for(&hit.id)).collect();
+        // Build the id-to-vector map once. Looking each hit up with a linear
+        // scan made reranking quadratic before any similarity was computed.
+        let vectors_by_id: HashMap<&str, &Vector> = self
+            .chunks
+            .iter()
+            .filter_map(|indexed| {
+                indexed
+                    .vector
+                    .as_ref()
+                    .map(|vector| (indexed.chunk.id.as_str(), vector))
+            })
+            .collect();
+        let vectors: Vec<Option<&Vector>> = hits
+            .iter()
+            .map(|hit| vectors_by_id.get(hit.id.as_str()).copied())
+            .collect();
         let use_vectors = vectors.iter().all(Option::is_some);
         let token_sets: Vec<HashSet<String>> = if use_vectors {
             Vec::new()
@@ -1439,30 +1515,29 @@ impl RagIndex {
                 .map(|hit| tokenize(&hit.text).into_iter().collect())
                 .collect()
         };
-        let mut similarities = vec![vec![0.0_f32; hits.len()]; hits.len()];
-        for left in 0..hits.len() {
-            for right in (left + 1)..hits.len() {
-                let similarity = if use_vectors {
+        // MMR only needs the similarity between a selected hit and the
+        // remaining candidates. A full n-by-n matrix allocated 4*n^2 bytes and
+        // did n^2 work even when a handful of hits were requested; a filtered
+        // search can rank the whole 10,000-chunk index, so that matrix reached
+        // 400 MB. Compute only the pairs the selection actually needs.
+        mmr_select(
+            hits,
+            |left, right| {
+                if use_vectors {
                     let left_vector = vectors[left].expect("all candidates have vectors");
                     let right_vector = vectors[right].expect("all candidates have vectors");
                     if left_vector.norm() == 0.0 || right_vector.norm() == 0.0 {
-                        0.0
+                        Ok(0.0)
                     } else {
-                        left_vector.cosine_similarity(right_vector)?.clamp(0.0, 1.0)
+                        Ok(left_vector.cosine_similarity(right_vector)?.clamp(0.0, 1.0))
                     }
                 } else {
-                    jaccard_similarity(&token_sets[left], &token_sets[right])
-                };
-                similarities[left][right] = similarity;
-                similarities[right][left] = similarity;
-            }
-        }
-        Ok(mmr_select(hits, &similarities, lambda, limit))
-    }
-
-    fn source_matches(&self, id: &str, filter: &CompiledFilter) -> bool {
-        self.chunk(id)
-            .is_some_and(|chunk| filter.matches(&chunk.source))
+                    Ok(jaccard_similarity(&token_sets[left], &token_sets[right]))
+                }
+            },
+            lambda,
+            limit,
+        )
     }
 
     fn semantic_search(&self, query: &Vector, limit: usize) -> Result<Vec<ScoredId>, AiError> {
@@ -1669,35 +1744,7 @@ impl RagIndex {
                 ),
             ));
         }
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "rag-index.json".to_string());
-        let temporary = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
-        let result = (|| {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options
-                .open(&temporary)
-                .map_err(|error| io_error(&temporary, error))?;
-            file.write_all(text.as_bytes())
-                .map_err(|error| io_error(&temporary, error))?;
-            file.sync_all()
-                .map_err(|error| io_error(&temporary, error))?;
-            drop(file);
-            fs::rename(&temporary, path).map_err(|error| io_error(path, error))?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        super::atomic::write_private_atomic(path, text.as_bytes())
     }
 
     pub fn load(path: &Path) -> Result<Self, AiError> {
@@ -1712,7 +1759,17 @@ impl RagIndex {
                 ),
             ));
         }
-        let text = fs::read_to_string(path).map_err(|error| io_error(path, error))?;
+        let text = super::bounded_io::read_to_string_bounded(path, MAX_INDEX_BYTES)
+            .map_err(|error| io_error(path, error))?
+            .ok_or_else(|| {
+                AiError::new(
+                    AI_E_INVALID_REQUEST,
+                    format!(
+                        "index `{}` exceeds the {MAX_INDEX_BYTES} byte limit",
+                        path.display()
+                    ),
+                )
+            })?;
         let value = super::json::parse(&text).map_err(|error| {
             AiError::new(
                 AI_E_JSON,
@@ -1780,12 +1837,16 @@ fn jaccard_similarity(left: &HashSet<String>, right: &HashSet<String>) -> f32 {
 /// Relevance is normalized by the best candidate score, so `lambda` is
 /// comparable across lexical, semantic, and hybrid modes. Similarity must be in
 /// `[0, 1]`. Ties keep the earlier candidate for deterministic output.
+///
+/// `similarity` is called only for pairs involving an already-selected hit, so
+/// selection costs O(hits * limit) similarity computations instead of building
+/// an O(hits^2) matrix.
 fn mmr_select(
     hits: Vec<RetrievalHit>,
-    similarities: &[Vec<f32>],
+    mut similarity: impl FnMut(usize, usize) -> Result<f32, AiError>,
     lambda: f32,
     limit: usize,
-) -> Vec<RetrievalHit> {
+) -> Result<Vec<RetrievalHit>, AiError> {
     let target = limit.min(hits.len());
     let max_score = hits
         .iter()
@@ -1825,15 +1886,16 @@ fn mmr_select(
         order.push(index);
         for other in 0..hits.len() {
             if !used[other] {
-                max_similarity[other] = max_similarity[other].max(similarities[index][other]);
+                let value = similarity(index, other)?;
+                max_similarity[other] = max_similarity[other].max(value);
             }
         }
     }
     let mut slots: Vec<Option<RetrievalHit>> = hits.into_iter().map(Some).collect();
-    order
+    Ok(order
         .into_iter()
         .filter_map(|index| slots[index].take())
-        .collect()
+        .collect())
 }
 
 fn hit_from_chunk(
@@ -2455,6 +2517,24 @@ mod tests {
     }
 
     #[test]
+    fn chunking_keeps_overlap_within_the_character_limit() {
+        // Two short lines fill the first chunk, then the overlap tail is added
+        // to a long line. The overlapped chunk must still respect max_chars.
+        let text = format!("{}\n{}\n{}", "a".repeat(30), "b".repeat(30), "c".repeat(40));
+        let options = ChunkOptions::new(64, 32).unwrap();
+        let chunks = chunk_document("doc.txt", &text, &options).unwrap();
+        assert!(chunks.len() >= 2);
+        for chunk in &chunks {
+            assert!(
+                chunk.text.chars().count() <= options.max_chars,
+                "chunk has {} characters, limit is {}",
+                chunk.text.chars().count(),
+                options.max_chars
+            );
+        }
+    }
+
+    #[test]
     fn chunking_splits_pathological_lines_without_loss() {
         let text = "x".repeat(300);
         let options = ChunkOptions::new(64, 0).unwrap();
@@ -2493,6 +2573,43 @@ mod tests {
         assert_eq!(documents.len(), 2);
         assert_eq!(documents[0].source, "a.md");
         assert_eq!(documents[1].source, "sub/b.txt");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn ingestion_enforces_per_file_and_corpus_byte_limits() {
+        let directory = std::env::temp_dir().join(format!(
+            "vantyx-rag-limits-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("a.txt"), "12345").unwrap();
+        fs::write(directory.join("b.txt"), "67890").unwrap();
+
+        let mut options = IngestOptions {
+            extensions: vec!["txt".into()],
+            max_file_bytes: 4,
+            ..IngestOptions::default()
+        };
+        let error = collect_documents(&directory, &options).unwrap_err();
+        assert!(
+            error.message.contains("per-file limit"),
+            "{}",
+            error.message
+        );
+
+        options.max_file_bytes = 8;
+        options.max_total_bytes = 6;
+        let error = collect_documents(&directory, &options).unwrap_err();
+        assert!(error.message.contains("source limit"), "{}", error.message);
+
+        options.max_total_bytes = 10;
+        let documents = collect_documents(&directory, &options).unwrap();
+        assert_eq!(documents.len(), 2);
         let _ = fs::remove_dir_all(&directory);
     }
 
@@ -2606,24 +2723,121 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_heavy_pool_cannot_starve_dedup_or_diversity() {
+        // More duplicate copies than the old 20-hit candidate pool. The
+        // unique chunks rank below them, so a fixed pool would suppress the
+        // duplicates and return fewer than the requested limit.
+        let mut chunks = Vec::new();
+        let mut vectors = Vec::new();
+        let unit = |cosine: f32| {
+            let sine = (1.0 - cosine * cosine).sqrt();
+            Vector::new(vec![cosine, sine]).unwrap()
+        };
+        for index in 0..30 {
+            let id = format!("dup{index:02}");
+            chunks.push(Chunk {
+                id: format!("{id}.md#L1-L1#{id}"),
+                source: format!("{id}.md"),
+                start_line: 1,
+                end_line: 1,
+                text: "duplicate retrieval text".to_string(),
+            });
+            vectors.push(unit(1.0));
+        }
+        for (index, cosine) in [0.9, 0.8, 0.7].into_iter().enumerate() {
+            let id = format!("unique{index}");
+            chunks.push(Chunk {
+                id: format!("{id}.md#L1-L1#{id}"),
+                source: format!("{id}.md"),
+                start_line: 1,
+                end_line: 1,
+                text: format!("unique retrieval text {index}"),
+            });
+            vectors.push(unit(cosine));
+        }
+        let index = RagIndex::new("test", "test-embedding", 2, chunks, vectors).unwrap();
+        let query = Vector::new(vec![1.0, 0.0]).unwrap();
+
+        let deduped = index
+            .search_dedup("retrieval", Some(&query), SearchMode::Semantic, 3)
+            .unwrap();
+        assert_eq!(deduped.len(), 3);
+        let texts: HashSet<&str> = deduped.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), 3);
+        assert!(
+            deduped
+                .iter()
+                .any(|hit| hit.text == "duplicate retrieval text")
+        );
+
+        let diverse = index
+            .search_with_source_diverse(
+                "retrieval",
+                Some(&query),
+                SearchMode::Semantic,
+                3,
+                None,
+                0.7,
+            )
+            .unwrap();
+        assert_eq!(diverse.len(), 3);
+        let texts: HashSet<&str> = diverse.iter().map(|hit| hit.text.trim()).collect();
+        assert_eq!(texts.len(), 3);
+    }
+
+    #[test]
     fn mmr_balances_relevance_and_diversity_deterministically() {
         let hits = vec![
             retrieval_hit("a", 1.0, "rust memory safety"),
             retrieval_hit("b", 0.95, "rust memory safety"),
             retrieval_hit("c", 0.6, "webassembly browsers"),
         ];
-        let similarities = vec![
-            vec![0.0, 0.9, 0.1],
-            vec![0.9, 0.0, 0.1],
-            vec![0.1, 0.1, 0.0],
-        ];
-        let selected = mmr_select(hits.clone(), &similarities, 0.6, 3);
+        let similarities = [[0.0, 0.9, 0.1], [0.9, 0.0, 0.1], [0.1, 0.1, 0.0]];
+        let selected = mmr_select(
+            hits.clone(),
+            |left, right| Ok(similarities[left][right]),
+            0.6,
+            3,
+        )
+        .unwrap();
         let ids: Vec<&str> = selected.iter().map(|hit| hit.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "c", "b"]);
 
-        let relevance_only = mmr_select(hits, &similarities, 1.0, 3);
+        let relevance_only =
+            mmr_select(hits, |left, right| Ok(similarities[left][right]), 1.0, 3).unwrap();
         let ids: Vec<&str> = relevance_only.iter().map(|hit| hit.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn mmr_computes_similarity_only_for_selected_pairs() {
+        let hits: Vec<RetrievalHit> = (0..1_000)
+            .map(|index| {
+                retrieval_hit(
+                    &format!("h{index}"),
+                    1.0 - index as f32 / 2_000.0,
+                    "shared retrieval text",
+                )
+            })
+            .collect();
+        let calls = std::cell::Cell::new(0_usize);
+        let selected = mmr_select(
+            hits,
+            |left, right| {
+                calls.set(calls.get() + 1);
+                Ok(if left == right { 0.0 } else { 0.5 })
+            },
+            0.5,
+            3,
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 3);
+        // Three selections compare against at most the 999 remaining hits.
+        assert!(
+            calls.get() <= 3 * 999,
+            "{} similarity computations",
+            calls.get()
+        );
     }
 
     #[test]
@@ -2955,6 +3169,68 @@ mod tests {
         assert!(hybrid.iter().all(|hit| hit.score > 0.0));
         assert!(hybrid.iter().any(|hit| hit.lexical_rank.is_some()));
         assert!(hybrid.iter().any(|hit| hit.semantic_rank.is_some()));
+    }
+
+    #[test]
+    fn hybrid_fusion_sees_ranks_past_the_per_mode_cutoff() {
+        // `x` is 21st in both lexical and semantic order, so a `limit * 4`
+        // per-mode cutoff dropped it from both lists before fusion. Its two
+        // reciprocal-rank contributions still beat every single-list result.
+        let mut chunks = Vec::new();
+        let mut vectors = Vec::new();
+        let unit = |cosine: f32| {
+            let sine = (1.0 - cosine * cosine).sqrt();
+            Vector::new(vec![cosine, sine]).unwrap()
+        };
+        let mut push = |id: &str, text: String, cosine: f32| {
+            chunks.push(Chunk {
+                id: format!("{id}.md#L1-L1#{id}"),
+                source: format!("{id}.md"),
+                start_line: 1,
+                end_line: 1,
+                text,
+            });
+            vectors.push(unit(cosine));
+        };
+        // Best lexical match; its semantic rank is last, so its second
+        // reciprocal-rank contribution stays small.
+        push("y", "alpha ".repeat(30), -1.0);
+        // Lexical ranks 2..20. Their semantic rank is near the end, after the
+        // filler documents.
+        for index in 0..19 {
+            push(&format!("l{index:02}"), "alpha ".repeat(11 + index), -1.0);
+        }
+        // Semantic ranks 1..20, absent from the lexical ranking.
+        for index in 0..20 {
+            push(
+                &format!("s{index:02}"),
+                "beta".to_string(),
+                0.99 - 0.01 * index as f32,
+            );
+        }
+        // Push the lexical-only documents to the bottom of the semantic list.
+        for index in 0..60 {
+            push(&format!("f{index:02}"), "gamma".to_string(), -0.5);
+        }
+        // Rank 21 in both lists.
+        push("x", "alpha beta".to_string(), 0.6);
+
+        let index = RagIndex::new("test", "test-embedding", 2, chunks, vectors).unwrap();
+        let query = Vector::new(vec![1.0, 0.0]).unwrap();
+        let lexical = index
+            .search("alpha", None, SearchMode::Lexical, 21)
+            .unwrap();
+        assert_eq!(lexical[20].id, "x.md#L1-L1#x");
+        let semantic = index
+            .search("alpha", Some(&query), SearchMode::Semantic, 21)
+            .unwrap();
+        assert_eq!(semantic[20].id, "x.md#L1-L1#x");
+
+        let hybrid = index
+            .search("alpha", Some(&query), SearchMode::Hybrid, 1)
+            .unwrap();
+        assert_eq!(hybrid.len(), 1);
+        assert_eq!(hybrid[0].id, "x.md#L1-L1#x");
     }
 
     #[test]

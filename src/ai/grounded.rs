@@ -17,7 +17,7 @@
 
 use super::json::Json;
 use super::provider::{
-    AI_E_INVALID_REQUEST, AI_E_PROVIDER, AI_E_RESPONSE_TOO_LARGE, AiError, Message,
+    AI_E_INVALID_REQUEST, AI_E_PROVIDER, AI_E_RESPONSE_TOO_LARGE, AiError, FinishReason, Message,
 };
 use super::rag::{MAX_QUERY_BYTES, RetrievalHit};
 
@@ -58,6 +58,21 @@ pub struct GroundingPrompt {
     pub sources: usize,
     /// Sources whose text was shortened to fit the prompt budget.
     pub truncated_sources: usize,
+    /// Characters of each source included in the prompt. Quote verification
+    /// must use this cap: a quote from the dropped tail was never evidence the
+    /// model could see, even though it exists in the full chunk.
+    pub source_cap_chars: usize,
+}
+
+impl GroundingPrompt {
+    /// Verifies an answer against the exact source text this prompt supplied.
+    ///
+    /// Prefer this over [`verify_grounded_answer`] whenever the answer was
+    /// produced from a prompt built here, so a quote from truncated text is not
+    /// reported as grounded.
+    pub fn verify(&self, answer: &str, hits: &[RetrievalHit]) -> Result<GroundedAnswer, AiError> {
+        verify_grounded_answer_with_cap(answer, hits, Some(self.source_cap_chars))
+    }
 }
 
 /// What citation verification established.
@@ -89,6 +104,17 @@ impl GroundingStatus {
             Self::NotFound => "not_found",
         }
     }
+}
+
+/// Whether a provider finish reason permits treating an answer as complete.
+///
+/// Only `stop` is complete. `length` and `content_filter` mean the provider
+/// truncated or filtered the answer, and any unrecognized reason is unknown.
+/// Citation bookkeeping over a truncated answer can look valid while the answer
+/// is missing its ending, so callers must not present those answers as
+/// complete grounded results.
+pub fn answer_is_complete(reason: &FinishReason) -> bool {
+    matches!(reason, FinishReason::Stop)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +310,7 @@ pub fn build_grounding_messages(
         ],
         sources: hits.len(),
         truncated_sources,
+        source_cap_chars: cap,
     })
 }
 
@@ -335,6 +362,22 @@ pub fn verify_grounded_answer(
     answer: &str,
     hits: &[RetrievalHit],
 ) -> Result<GroundedAnswer, AiError> {
+    verify_grounded_answer_with_cap(answer, hits, None)
+}
+
+/// Verifies an answer against only the first `cap_chars` characters of each
+/// source.
+///
+/// Pass the [`GroundingPrompt::source_cap_chars`] value when the answer came
+/// from a prompt built by [`build_grounding_messages`]. A quote from a source
+/// tail that the prompt truncated is then reported unverified, because the
+/// model never saw it. `None` checks the full chunk text and is only
+/// appropriate when the full text was supplied to the model.
+pub fn verify_grounded_answer_with_cap(
+    answer: &str,
+    hits: &[RetrievalHit],
+    cap_chars: Option<usize>,
+) -> Result<GroundedAnswer, AiError> {
     if hits.is_empty() {
         return Err(AiError::new(
             AI_E_INVALID_REQUEST,
@@ -384,7 +427,11 @@ pub fn verify_grounded_answer(
 
     let normalized_sources: Vec<String> = hits
         .iter()
-        .map(|hit| normalize_whitespace(&hit.text))
+        .map(|hit| {
+            let visible =
+                cap_chars.map_or_else(|| hit.text.clone(), |cap| truncate_chars(&hit.text, cap));
+            normalize_whitespace(&visible)
+        })
         .collect();
     let mut quotes = Vec::new();
     for (start, end) in quote_spans {
@@ -449,6 +496,13 @@ fn is_not_found(answer: &str) -> bool {
         .eq_ignore_ascii_case("Not found in the provided sources")
 }
 
+fn malformed_citation_marker() -> AiError {
+    AiError::new(
+        AI_E_PROVIDER,
+        "grounded answer contains a malformed or out-of-range citation marker",
+    )
+}
+
 fn parse_citation_markers(
     answer: &str,
     quote_spans: &[(usize, usize)],
@@ -472,29 +526,32 @@ fn parse_citation_markers(
             break;
         };
         let end = start + 1 + close_relative;
-        if end - start > 64 {
-            offset = end + 1;
-            continue;
-        }
         let inner = &answer[start + 1..end];
-        if inner.chars().all(|character| {
+        let citation_shaped = inner.chars().all(|character| {
             character.is_ascii_digit() || character == ',' || character.is_whitespace()
-        }) && inner.chars().any(|character| character.is_ascii_digit())
-        {
+        }) && inner.chars().any(|character| character.is_ascii_digit());
+        if citation_shaped && end - start > 64 {
+            return Err(malformed_citation_marker());
+        }
+        if citation_shaped {
             let mut found = false;
             for part in inner.split(',') {
                 let part = part.trim();
                 if part.is_empty() {
                     continue;
                 }
-                if let Ok(index) = part.parse::<usize>() {
-                    markers.push(CitationMarker {
-                        start,
-                        end: end + 1,
-                        index,
-                    });
-                    found = true;
-                }
+                // Every non-empty part is digits only. A parse failure means
+                // the number does not fit `usize`; silently treating it as
+                // plain text would hide a citation that cannot resolve.
+                let index = part
+                    .parse::<usize>()
+                    .map_err(|_| malformed_citation_marker())?;
+                markers.push(CitationMarker {
+                    start,
+                    end: end + 1,
+                    index,
+                });
+                found = true;
             }
             if found && markers.len() > MAX_GROUNDING_CITATIONS {
                 return Err(AiError::new(
@@ -744,6 +801,47 @@ mod tests {
     }
 
     #[test]
+    fn verification_uses_only_the_source_text_the_prompt_supplied() {
+        let visible = "The visible rule says alpha beta.";
+        let hidden = "The hidden tail says gamma delta.";
+        let text = format!("{visible} {} {hidden}", "filler ".repeat(6_000));
+        let hits = vec![hit("long.md", &text)];
+        let prompt = build_grounding_messages("what is the rule", &hits).unwrap();
+        assert_eq!(prompt.truncated_sources, 1);
+
+        let answer = "The source says \"alpha beta\" [1] and \"gamma delta\" [1].";
+        // The full chunk contains both quotes, but the model only saw the
+        // truncated prompt. Only the visible quote counts as grounded.
+        let full = verify_grounded_answer(answer, &hits).unwrap();
+        assert!(full.quotes.iter().all(|quote| quote.verified));
+        let checked = prompt.verify(answer, &hits).unwrap();
+        assert_eq!(checked.status, GroundingStatus::Partial);
+        assert!(checked.quotes[0].verified);
+        assert!(!checked.quotes[1].verified);
+        assert_eq!(checked.quotes[1].source_index, None);
+    }
+
+    #[test]
+    fn rejects_citation_markers_that_cannot_resolve_by_construction() {
+        let hits = vec![hit("rust.md", "Rust enforces memory safety.")];
+        let overflow = "9".repeat(20);
+        let oversized = "9".repeat(100);
+        for answer in [
+            format!("Rust is safe [{overflow}]."),
+            format!("Rust is safe [1, {overflow}]."),
+            format!("Rust is safe [{oversized}]."),
+        ] {
+            let error = verify_grounded_answer(&answer, &hits).unwrap_err();
+            assert_eq!(error.code, AI_E_PROVIDER);
+            assert!(
+                error.message.contains("citation marker"),
+                "{}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
     fn citation_markers_inside_quotes_are_ignored() {
         let hits = vec![hit(
             "manual.md",
@@ -755,6 +853,15 @@ mod tests {
         assert_eq!(verified.citations.len(), 1);
         assert!(verified.unresolved_citations.is_empty());
         assert!(verified.quotes[0].verified);
+    }
+
+    #[test]
+    fn only_stop_is_a_complete_finish_reason() {
+        assert!(answer_is_complete(&FinishReason::Stop));
+        assert!(!answer_is_complete(&FinishReason::Length));
+        assert!(!answer_is_complete(&FinishReason::ContentFilter));
+        assert!(!answer_is_complete(&FinishReason::ToolCalls));
+        assert!(!answer_is_complete(&FinishReason::Other("paused".into())));
     }
 
     #[test]
