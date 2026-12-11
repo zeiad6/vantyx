@@ -30,8 +30,8 @@ No `uses:` entry may reference a mutable tag or branch. New actions require the 
 
 - `cargo-audit@0.23.0` checks the RustSec advisory database. The project lockfile currently contains only the root `vantyx` package, but the check remains a guard against future dependency changes.
 - `cargo-deny@0.22.3` runs only `check licenses sources` from `deny.toml`; it does not duplicate the RustSec job.
-- Dependency review runs only for pull requests.
-- CodeQL supports Rust 2021/2024, Python, and GitHub Actions. Generated native C continues to require differential tests and ASan/UBSan; CodeQL is not a substitute for them.
+- Dependency review runs only for pull requests and requires the repository Dependency graph. The graph and Dependabot alerts were enabled on 2026-12-11; automatic security-update PRs remain disabled.
+- CodeQL analyzes Rust 2021/2024 with its supported buildless (`none`) extraction, plus Python and GitHub Actions. It does not trace a Rust compilation in this configuration. Generated native C continues to require differential tests and ASan/UBSan; CodeQL is not a substitute for them.
 - GitHub secret scanning and push protection are already enabled. OSV-Scanner, Gitleaks, and Semgrep are not added without a separate demonstrated gap.
 - New project dependencies still require an ADR, license/maintenance/security review, and a reproducible version constraint. CI tool installations do not change the zero-third-party Rust package policy.
 
