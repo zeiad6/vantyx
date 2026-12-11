@@ -37,7 +37,7 @@ No `uses:` entry may reference a mutable tag or branch. New actions require the 
 
 ## Benchmark policy
 
-Performance runs verify output equivalence before timing, discard one warm-up, take at least five measured runs where supported, record median/min/max and environment metadata, and upload raw results. Comparisons are valid only against the same runner class and workload. Small timing changes are not automatically treated as regressions, and normal pull requests are not failed for benchmark noise.
+Performance runs verify output equivalence before timing, discard one warm-up, take at least five measured runs where supported, record median/min/max and environment metadata, and upload raw results. Tooling JSON omits the absolute executable path because it can reveal local usernames or directories; the compiler version, target metadata, and source digests remain recorded. Comparisons are valid only against the same runner class and workload. Small timing changes are not automatically treated as regressions, and normal pull requests are not failed for benchmark noise.
 
 ## Release rehearsal policy
 

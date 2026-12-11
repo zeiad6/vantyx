@@ -87,7 +87,7 @@ VANTYX_CC="$PWD/tools/clang-sanitize.sh" cargo test --test native
 
 ## Current verified baseline (2026-12-11; mission integration branch)
 
-- Mission draft PR #4 tracks `mission/integrated-audit-2026-12`. AI, core, tooling, NIM configuration, and secure workflows are integrated through CodeQL correction `384143a`; T-193 SBOM hardening is pending commit. The current cloud suite has 1296 passing tests, and full CI run 48746121332 is green on `03ebe43`, including Windows/macOS tooling and ASan/UBSan. The corrected Security workflow still requires observation. SonarCloud identified one SBOM output-path flow, now fixed by stdout-only generation pending reanalysis; nine maintainability findings remain. Final documentation and independent audit remain open. No live NIM claim, main merge, or release is implied.
+- Mission draft PR #4 tracks `mission/integrated-audit-2026-12`. AI, core, tooling, NIM configuration, secure workflows, and T-193 SBOM hardening are integrated through `709a62a`. The current cloud suite has 1296 passing tests; full CI run 48750092955 and Security run 48750093057 are green, and SonarCloud passes with zero vulnerabilities. CodeQL separately identified an absolute executable path in tooling JSON, removed under T-195 pending reanalysis. Nine maintainability findings are assigned to T-194. Final documentation and independent audit remain open. Performance/Release rehearsal workflows require default-branch registration before manual dispatch. No live NIM claim, main merge, or release is implied.
 - Public repository: https://github.com/zeiad6/vantyx (MIT; renamed from
   `zeiad6/auren`; CI run 45365926013 green on `e3d8bdd` with 457 tests; a clean
   clone of the rewritten history passed 457 tests; CI run 45488725812 passed

@@ -265,7 +265,6 @@ def main() -> int:
 
     record = {
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "binary": str(binary),
         "vantyx_version": version.stdout.strip(),
         "platform": platform.platform(),
         "machine": platform.machine(),

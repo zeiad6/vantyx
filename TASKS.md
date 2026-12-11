@@ -1964,22 +1964,33 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-184 — Add secure CI/CD, benchmark, and release-rehearsal workflows
 - Priority: P1 (software supply chain and cloud verification)
-- Status: IMPLEMENTED and statically/cloud-tool verified on 2026-12-11; merge `781c715`; initial Security run 48746121271 exposed unsupported Rust `autobuild` and a disabled Dependency graph; corrected workflow verification pending
+- Status: CI and Security VERIFIED on 2026-12-11; corrected Security run 48748437714 and T-193 run 48750093057 green; Performance/Release rehearsal pending
 - Description: Existing CI covered core tests and a limited platform matrix but lacked dedicated security, performance, release-artifact, SBOM, and provenance stages. Add them without adding project dependencies or publishing anything.
 - Acceptance: PR CI adds documentation links and tooling security tests; dedicated security runs RustSec, license/source policy, dependency review, and CodeQL; scheduled performance uploads raw evidence without noisy PR failures; release rehearsal runs the full gate, builds artifacts, generates checksums and an SPDX SBOM, and attests them without creating a release.
 - Dependencies: T-176, T-187, T-189.
 - Implementation: `.github/workflows/{ci,security,performance,release}.yml`, `deny.toml`, `.github/attestation-policy.json`, `tools/sbom.py`, `tools/test_sbom.py`, and `docs/security/CI_CD.md`. Every action is pinned to a full commit SHA verified through the official API; attestation permissions are isolated.
 - Tests: All workflow YAML parses; action-SHA lint passes; both SBOM tests pass; cargo-audit@0.23.0 finds no vulnerability; cargo-deny@0.22.3 license/source checks pass with expected zero-dependency unused-license warnings. GitHub run 48746121271 passed Actions CodeQL but failed Rust initialization because CodeQL 2.27.6 accepts only build mode `none`, and dependency review because the Dependency graph was disabled. Rust now uses buildless extraction and the graph was enabled without automatic update PRs; the corrected run remains required.
-- Verification: GitHub Actions execution is required after merge; no workflow success is claimed before those runs. Release publication remains disabled and requires separate owner approval.
+- Verification: Corrected Security run 48748437714 passed RustSec, license/source policy, dependency review, and Rust/Python/Actions CodeQL. Full CI runs 48748437667 and 48750092955 also passed. Performance and Release rehearsal are not manually dispatchable from this branch because their workflow files are not on the default branch; no main merge will be used to bypass that limitation. Release publication remains disabled.
 - Scope limits: The SBOM describes Cargo metadata only, not vulnerability status or reproducibility. The `release` environment still needs owner configuration for a protected release. No OSV/Gitleaks/Semgrep redundancy was added; existing secret scanning and push protection remain the secret controls.
 
 ### T-193 — Remove the SBOM output-path traversal sink
 - Priority: P1 (release tooling security and Sonar quality gate)
-- Status: VERIFIED with cloud tool tests on 2026-12-11; commit pending; GitHub and SonarCloud verification pending
+- Status: VERIFIED on 2026-12-11; commit `709a62a`; CI run 48750092955, Security run 48750093057, and SonarCloud quality gate green
 - Description: SonarCloud `pythonsecurity:S8707` identified `tools/sbom.py --output` as a path-traversal flow from CLI input to `Path.write_text`. A release helper does not need to choose an arbitrary output destination itself.
 - Acceptance: The generator emits SPDX JSON only to stdout and accepts no output-path argument. The release workflow uses stdout redirection. Tests cover generation, file redirection, and rejection of `--output` without creating the requested file.
 - Dependencies: T-184.
 - Implementation: Remove `--output` and its filesystem writes from `tools/sbom.py`; update `tools/test_sbom.py`, `.github/workflows/release.yml`, and `docs/security/CI_CD.md`.
 - Tests: `python3 tools/test_sbom.py` = 3 passed; release workflow YAML and relative documentation links validated. The full integrated CI and a fresh SonarCloud analysis are required after push.
-- Verification: Cloud test execution completed on 2026-12-11. No Sonar pass is claimed until the new analysis completes.
+- Verification: GitHub CI and Security runs are green, and SonarCloud reports zero open vulnerabilities with security rating 1 after the change. CodeQL separately reported the T-195 tooling-record path flow.
 - Scope limits: The caller still controls its own shell redirection and filesystem permissions. This change removes the generator's path sink; it is not a sandbox and does not make an untrusted shell safe.
+
+### T-195 — Omit executable paths from tooling benchmark records
+- Priority: P1 (CodeQL security gate and evidence privacy)
+- Status: VERIFIED with cloud benchmark/tool tests on 2026-12-11; commit pending; CodeQL reanalysis pending
+- Description: CodeQL `py/clear-text-storage-sensitive-data` traced CLI `args.binary` through the trusted-path check into the persisted JSON `binary` field. Absolute build paths are unnecessary benchmark metadata and can disclose local usernames or directory layouts.
+- Acceptance: Persisted tooling JSON retains compiler version, platform, repetitions, source/formatted digests, and measurements but does not contain the executable path. Benchmark behavior and existing path trust checks remain unchanged.
+- Dependencies: T-177, T-189.
+- Implementation: Remove the `binary` field from the JSON record in `benchmarks/tooling.py`; document the metadata policy in `docs/security/CI_CD.md`.
+- Tests: `python3 benchmarks/test_tooling.py` = 6 passed. An actual cloud tooling benchmark completed and its JSON was parsed to verify that `binary` is absent while version and source digest remain. Raw validation output is under the cloud evidence directory.
+- Verification: Full CI and Security were green on T-193 `709a62a`; a fresh CodeQL analysis after this commit is required to close PR alert 1.
+- Scope limits: This is metadata minimization, not encryption or a general secret scanner. The benchmark still executes only the trusted in-tree binary and prints its version in Markdown.
