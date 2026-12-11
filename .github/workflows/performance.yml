@@ -36,7 +36,34 @@ jobs:
         run: cargo build --release --locked
 
       - name: Run language and implementation benchmarks
-        run: python3 benchmarks/run.py --reps 5
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/vantyx-benchmark-results"
+          cp -a benchmarks/results "$baseline"
+          python3 benchmarks/run.py --reps 5
+          python3 - <<'PY'
+          import shutil
+          from pathlib import Path
+          import os
+
+          results = Path('benchmarks/results')
+          current = max(
+              results.glob('20??-??-??.json'),
+              key=lambda path: path.stat().st_mtime_ns,
+          )
+          markdown = current.with_suffix('.md')
+          if not markdown.is_file():
+              raise SystemExit(f'missing benchmark Markdown report: {markdown}')
+          run_id = os.environ['RUN_ID']
+          shutil.copy2(current, results / f'{run_id}-language.json')
+          shutil.copy2(markdown, results / f'{run_id}-language.md')
+          print(f'run-specific report: {run_id}-language.json')
+          PY
+          # Restore every checked-in result so the artifact contains both the
+          # unchanged baseline and this run's uniquely named evidence.
+          cp -a "$baseline/." benchmarks/results/
 
       - name: Run tooling security tests
         run: python3 benchmarks/test_tooling.py
@@ -44,19 +71,22 @@ jobs:
       - name: Run tooling benchmark
         run: python3 benchmarks/tooling.py --reps 5 --lines 5000 --out-prefix "${{ github.run_id }}-tooling"
 
-      - name: Compare with stored baseline (report only)
+      - name: Summarize the current benchmark report
+        env:
+          CURRENT_REPORT: benchmarks/results/${{ github.run_id }}-language.json
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
-          current_path = next(Path('benchmarks/results').glob('2*-*.json'), None)
-          if current_path is None:
-              print('No current benchmark JSON found; inspect uploaded artifacts')
-          else:
-              current = json.loads(current_path.read_text())
-              print(f'Current benchmark file: {current_path}')
-              print(f'Generated: {current.get("generated", current.get("date", "unknown"))}')
-              print('Compare medians only against the same runner class and workload. This report never turns normal timing noise into a PR failure.')
+
+          current_path = Path(os.environ['CURRENT_REPORT'])
+          current = json.loads(current_path.read_text())
+          print(f'Current benchmark file: {current_path}')
+          print(f'Generated: {current["generated_at"]}')
+          print(f'Repetitions: {current["repetitions"]}; warm-up runs: {current["warmup_runs"]}')
+          print(f'Verification: {current["verification"]}')
+          print('Compare medians only against the same runner class and workload. This report never turns normal timing noise into a PR failure.')
           PY
 
       - name: Upload raw benchmark evidence

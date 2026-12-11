@@ -73,8 +73,9 @@ The tooling branch's T-128–T-141 labels collide with core. Apply these canonic
 | T-193 | Remove SBOM output-path traversal by using stdout-only generation |
 | T-194 | Behavior-preserving CLI decomposition and Sonar maintainability cleanup |
 | T-195 | Omit executable paths from persisted tooling benchmark records |
+| T-196 | Preserve benchmark baselines and identify run-specific performance evidence |
 
-New work after T-195 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
+New work after T-196 must be allocated explicitly in this file before implementation. If an AI or tooling proposal contains an unlisted task, integration stops until the orchestrator assigns its canonical ID.
 
 ## ADR number allocation
 

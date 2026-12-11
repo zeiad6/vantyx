@@ -1986,11 +1986,22 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-195 — Omit executable paths from tooling benchmark records
 - Priority: P1 (CodeQL security gate and evidence privacy)
-- Status: VERIFIED with cloud benchmark/tool tests on 2026-12-11; commit pending; CodeQL reanalysis pending
+- Status: VERIFIED on 2026-12-11; commit `ff2c754`; CI run 48752503914, Security run 48752504130, CodeQL PR check, and SonarCloud green
 - Description: CodeQL `py/clear-text-storage-sensitive-data` traced CLI `args.binary` through the trusted-path check into the persisted JSON `binary` field. Absolute build paths are unnecessary benchmark metadata and can disclose local usernames or directory layouts.
 - Acceptance: Persisted tooling JSON retains compiler version, platform, repetitions, source/formatted digests, and measurements but does not contain the executable path. Benchmark behavior and existing path trust checks remain unchanged.
 - Dependencies: T-177, T-189.
 - Implementation: Remove the `binary` field from the JSON record in `benchmarks/tooling.py`; document the metadata policy in `docs/security/CI_CD.md`.
 - Tests: `python3 benchmarks/test_tooling.py` = 6 passed. An actual cloud tooling benchmark completed and its JSON was parsed to verify that `binary` is absent while version and source digest remain. Raw validation output is under the cloud evidence directory.
-- Verification: Full CI and Security were green on T-193 `709a62a`; a fresh CodeQL analysis after this commit is required to close PR alert 1.
+- Verification: Fresh CI and Security runs are green, the external CodeQL PR check passes, and the open-alert query for `refs/pull/4/merge` returns no alerts.
 - Scope limits: This is metadata minimization, not encryption or a general secret scanner. The benchmark still executes only the trusted in-tree binary and prints its version in Markdown.
+
+### T-196 — Preserve benchmark baselines and identify run-specific evidence
+- Priority: P2 (performance evidence integrity)
+- Status: VERIFIED by a complete cloud workflow-equivalent run on 2026-12-11; commit pending; scheduled GitHub execution awaits default-branch registration
+- Description: The performance workflow invoked `benchmarks/run.py` with date-based output names. A same-day run could overwrite the checked-in baseline, and the summary selected an arbitrary `2*-*.json` instead of the current report.
+- Acceptance: Existing benchmark files remain byte-identical, language JSON/Markdown reports receive run-ID-specific names, and the summary reads the exact current JSON. The tooling report already has a confined `--out-prefix`.
+- Dependencies: T-176, T-177, T-184, T-195.
+- Implementation: `.github/workflows/performance.yml` snapshots and restores existing results, copies the newly generated language report to `<run-id>-language.{json,md}`, and reads that exact file. The CI/CD policy documents the evidence boundary.
+- Tests: Release build; nine-workload benchmark with five repetitions and one warm-up; all implementations produced identical stdout; six tooling tests; tooling benchmark with five repetitions and 5,000 lines; every pre-run baseline SHA-256 passed after restoration; workflow YAML and documentation links validated.
+- Verification: Raw methodology and results are in `benchmarks/results/2026-12-11-t196-workflow.{json,md}` and `2026-12-11-t196-workflow-tooling.{json,md}`. This is a Codespace workflow-equivalent run, not a claimed GitHub scheduled-run result.
+- Scope limits: The workflow remains reporting-only. No universal performance target or regression verdict is added. GitHub does not register the Performance workflow for manual dispatch until its file exists on the default branch.
