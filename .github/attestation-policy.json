@@ -1,0 +1,18 @@
+{
+  "policy": "vantyx-release-rehearsal-v1",
+  "sbom": {
+    "format": "SPDX-2.3",
+    "generator": "tools/sbom.py",
+    "validator": "tools/test_sbom.py",
+    "scope": "Cargo metadata reported by `cargo metadata --no-deps`; not a vulnerability, security, or reproducibility attestation"
+  },
+  "artifacts": {
+    "checksums": "SHA-256",
+    "attestation": "GitHub Actions artifact attestation with an SBOM predicate",
+    "publication": "disabled: no GitHub release, tag creation, registry publication, or production deployment"
+  },
+  "permissions": {
+    "build": "contents: read",
+    "attest": "contents: read, id-token: write, attestations: write"
+  }
+}

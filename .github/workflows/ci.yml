@@ -52,6 +52,12 @@ jobs:
       - name: Fuzz smoke
         run: python3 tools/fuzz_smoke.py --binary target/debug/vantyx
 
+      - name: Check documentation links
+        run: python3 tools/check_links.py
+
+      - name: Run tooling security tests
+        run: python3 benchmarks/test_tooling.py
+
       - name: Validate agent skills
         run: >-
           python3
