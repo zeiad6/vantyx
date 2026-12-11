@@ -36,7 +36,8 @@ Language identity, syntax, gradual type model, memory strategy, compiler pipelin
 - [x] Runtime errors with spans and stack traces
 - [x] Basic REPL
 - [x] REPL persistence and error recovery (T-009)
-- [x] REPL line editing, history, completion, and expression echo (T-029, ADR-0013)
+- [x] REPL line editing, history, completion, expression echo, and automatic block/bracket continuation (T-029, T-130, ADR-0013)
+- [ ] REPL multi-line history search and field/local completion
 
 ## Phase 5 — Type system ✅ (v0.1)
 - [x] Static types and inference for literals/operators
@@ -91,9 +92,15 @@ Language identity, syntax, gradual type model, memory strategy, compiler pipelin
 
 ## Phase 10 — Ecosystem
 - [ ] Standard library (file I/O, single-level and recursive directories, lexical globbing, rename/copy, recursive directory copy, metadata probes, lexical paths, and basic text exist; metadata objects/preservation, recursive move, atomic copies, regex/case/normalization, grapheme-aware text, and recoverable errors remain)
-- [ ] Formatter, linter, test runner
-- [ ] Package manager and registry
-- [ ] LSP and editor support
+- [x] Formatter (`vantyx fmt` with `--check`/`--write`) and linter rules `L0001`–`L0008` (T-128/T-129)
+- [x] File-based test runner (`vantyx test`) with deterministic discovery, process isolation, filtering, listing, and a per-test timeout (T-139)
+- [x] Safe project build cleaning (`vantyx clean`) that removes only a real `target/` directory (T-140)
+- [ ] Lint suppression/configuration and formatter line wrapping
+- [x] Local project manifest and scaffolding (`vantyx init`/`new`, T-131); no downloads
+- [ ] Package manager and registry implementation; the threat model and preconditions are recorded in `docs/package-security.md` (T-138), but no registry, download, or lockfile exists
+- [x] Single-buffer stdio LSP (`vantyx lsp`) with diagnostics, formatting, symbols, completion, hover, and definition (T-137)
+- [x] Single-buffer references, prepare-rename, and conservative rename (T-141)
+- [ ] Advanced LSP features: semantic tokens, incremental sync, workspace folders, cross-file navigation
 
 ## Phase AI — AI-native toolchain
 

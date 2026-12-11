@@ -1016,8 +1016,9 @@ The REPL is a tooling surface, not a separate language mode. It compiles and exe
 - Failed entries are rolled back: diagnostics are shown, but the failed entry does not change the accumulated program. It remains available in history for editing.
 - A new top-level expression statement prints its value once unless the value is `Unit`. Entries replayed from earlier history are muted and are never echoed. Values use `display()`, so strings are unquoted.
 - On a terminal, Tab completes keywords, builtins, and top-level names; Up/Down recall single-line history; Ctrl-C cancels the current entry; Ctrl-D exits. Non-TTY input and systems without `stty` fall back to canonical line input.
+- Input continues on the next prompt when brackets are unmatched or a line ends in a block header. Brackets and `#` inside strings are ignored, closing the last bracket submits automatically, and a blank line ends a block. `:clear` discards pending input.
 - History is stored in `$VANTYX_HISTORY` when set, otherwise `$HOME/.vtx_history`, with mode 0600 on Unix. `VANTYX_HISTORY=off` disables persistence. Multi-line blocks are session-only for recall.
-- `:help`, `:history`, `:names`, and `:quit` are REPL meta-commands, not Vantyx syntax.
+- `:help`, `:history`, `:names`, `:clear`, and `:quit` are REPL meta-commands, not Vantyx syntax.
 
 See [ADR-0013](decisions/ADR-0013-repl-line-editing.md).
 
@@ -1031,5 +1032,13 @@ See [ADR-0013](decisions/ADR-0013-repl-line-editing.md).
   `if` with an `else` where every branch terminates; or a `match` statement
   whose every arm body terminates.
 - `L0004`: a function parameter is never read.
+- `L0005`: a function declared in the entry file is never called and is not
+  `main`. Imported-module functions are not reported.
+- `L0006`: an `if`/`elif` condition is a direct boolean literal, or a `while`
+  condition is `false`. `while true` is not reported.
+- `L0007`: a `for` loop variable is never read in the loop body.
+- `L0008`: a name bound by a `match` pattern is never read in the arm guard or
+  body.
 
-Names starting with `_` are treated as intentionally unused. Loop bindings (including tuple-destructuring loop bindings) and `match` payload bindings are not reported in this first pass. Names bound by tuple destructuring are tracked like ordinary `let`/`var` bindings and participate in `L0001` and `L0002`. Each name bound by a destructured function parameter is tracked separately and reported as `L0004` when unread, so an unused tuple element can be replaced by `_`. An unused plain parameter is also reported as `L0004`, distinct from the `L0001` used for locals. `L0003` is deliberately local and conservative: it recognizes all-terminating `if`/`elif`/`else` and `match` statements, but it does not analyze `while`/`for` conditions or perform interprocedural analysis. An `if` without an `else`, one falling branch, or one falling `match` arm keeps the following statement reachable, and a `match` with no arms is not proven terminating. A program with only lint findings exits `0`; compilation errors exit `1`. See [linting.md](linting.md) and [ADR-0037](decisions/ADR-0037-static-lints.md).
+Names starting with `_` are treated as intentionally unused. An unused parameter is reported as `L0004`, distinct from the `L0001` used for locals; an unused loop variable is `L0007`, and an unused match binding is `L0008`. Names bound by tuple destructuring are tracked like ordinary `let`/`var` bindings and participate in `L0001` and `L0002`. Destructured function parameter names are tracked separately and reported as `L0004` when unread; tuple-destructuring loop bindings are reported as `L0007` when unread. A read in a guard, nested block, or or-pattern alternative suppresses the corresponding unused warning. `L0003` is deliberately local and conservative: it recognizes all-terminating `if`/`elif`/`else` and `match` statements, but it does not analyze `while`/`for` conditions or perform interprocedural analysis. An `if` without an `else`, one falling branch, or one falling `match` arm keeps the following statement reachable, and a `match` with no arms is not proven terminating. `L0005` does not prove reachability, and `L0006` does not fold constant expressions. A program with only lint findings exits `0`; compilation errors exit `1`. There is no suppression, configuration, severity override, machine-readable output, or automatic fix. See [linting.md](linting.md) and [ADR-0037](decisions/ADR-0037-static-lints.md).
+

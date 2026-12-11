@@ -18,7 +18,9 @@ Expected properties, exercised by tests:
 - `SourceMap::line_col` clamps offsets to UTF-8 boundaries, so invalid spans cannot panic diagnostic rendering.
 - The checker reports errors and does not execute user code.
 - IR lowering rejects unsupported constructs with `E0401` instead of miscompiling them.
-- `vantyx build -o` refuses an output path that resolves to the entry file or any loaded module, including through a relative spelling, symbolic link, or hard link, and exits `64` before writing. Unrelated output paths are still replaced as by an ordinary compiler.
+- `vantyx build -o` refuses an output path that resolves to the entry file or any loaded module, including through a relative spelling, symbolic link, or hard link, and exits `64` before writing. It also refuses an existing symbolic link or directory as the output path, so the C compiler cannot follow a link and overwrite its target.
+- `vantyx fmt --write` refuses symbolic links and non-regular files, writes through a same-directory temporary file, preserves permission bits, and uses an atomic rename on Unix.
+- `vantyx init`/`vantyx new` use exclusive file creation and never overwrite an existing manifest or entry file. The manifest parser rejects unknown sections and keys, so dependency or script features cannot silently appear to work.
 - A single leading UTF-8 BOM is stripped from entry, module, and standard-input sources; an interior U+FEFF remains ordinary input.
 - Runtime failures become diagnostics with exit code 2; compile failures exit 1; usage errors exit 64.
 
@@ -28,7 +30,13 @@ Known limits:
 - Resource exhaustion (very large files, huge collections) is bounded by explicit limits where implemented and otherwise by available memory.
 - The native backend invokes a C compiler discovered via `PATH` or `VANTYX_CC`; that compiler is trusted.
 
-The full audit record is in [security-audit-2026-11-22.md](security-audit-2026-11-22.md).
+The full audit record is in
+[security-audit-2026-11-22.md](security-audit-2026-11-22.md) and
+[security-audit-2026-11-28.md](security-audit-2026-11-28.md). The 2026-11-28
+audit records the fixed `build -o` symlink issue, the pinned `actions/checkout`
+commit SHA, and open core/AI findings: Windows destructive-root classification,
+recursive-copy symlink races, and HTTPS headers in `curl` argv. It does not
+claim that Vantyx is sandboxed.
 
 ## REPL history
 

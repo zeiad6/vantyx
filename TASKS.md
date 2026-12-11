@@ -1611,7 +1611,7 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 
 ### T-159 — Reclaim fresh operands of comparison operators
 - Priority: P1 (native memory reclamation)
-- Status: VERIFIED on 2026-12-11; commit pending; CI pending
+- Status: VERIFIED on 2026-12-11; commit `907cf03`; CI pending
 - Description: Native comparisons only read their operands: `strcmp` for strings and `vantyx_ptr_equals` for structural equality of lists, maps, tuples, structs, and enums. T-158's operand-binding path already freed a provably fresh string comparison operand through its unconditional `string_owned` cleanup, but lists, maps, and aggregates still leaked one fresh value per comparison. T-159 gates the cleanup explicitly on the comparison operators, reuses `destroy_borrowed_argument`, and extends it to `list_owned`/`map_owned`/`aggregate_owned`. The equality helper's cycle-detection frames are pushed and popped within the call, so no pointer to a freed operand is retained. The lowering binds both operands in source order, evaluates the comparison into a result temporary, applies the shallow destroy, and yields the temporary. Borrowed bindings, fields, indices, calls, and match results are never freed.
 - Acceptance: a fresh string, list, map, tuple, struct, or enum operand of `==`, `!=`, `<`, `<=`, `>`, or `>=` is destroyed after the comparison; borrowed bindings and `str(Str)` are not destroyed; `if`, `while`, and `match` guards all use the same cleanup; output, exit codes, evaluation order, and diagnostics are unchanged; every destroy is shallow, so nested element, key, value, field, and payload storage remains valid.
 - Dependencies: ADR-0056 Stage 2, T-121, T-122, T-151, T-155, T-157, T-158.
@@ -1713,3 +1713,185 @@ A task is VERIFIED only after its acceptance criteria are exercised by real test
 - Tests: `stdin_accepts_exactly_one_mebibyte`, `stdin_rejects_more_than_one_mebibyte_with_exit_64`, `stdin_read_stops_at_the_cap_on_an_infinite_reader`, and `stdin_keeps_invalid_utf8_as_exit_1`.
 - Verification: 2026-12-11 — `cargo test` = 1010 passed (612 library + 20 CLI + 67 AI + 145 e2e + 166 native, 0 failed); `cargo fmt --check --all` and `cargo clippy --all-targets --locked -- -D warnings` clean; independent reviewer ACCEPT after inspecting the actual modified file.
 - Scope limits: Invalid UTF-8 wholly beyond the cap is not read and therefore over-limit exit 64 takes precedence; invalid UTF-8 within the capped prefix retains exit 1. No unbounded-stream prompt is accepted.
+
+### T-170 — Deterministic token-aware formatter and `vantyx fmt`
+- Priority: P1 (developer experience)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: The lexer discards comments, so ADR-0037 deferred the formatter. There was no way to normalize Vantyx source, and a naive whitespace rewriter could corrupt string literals, Unicode, comments, or indentation that carries block structure.
+- Acceptance: `vantyx fmt` formats a file to standard output, `-` reads standard input, `--write`/`-w` rewrites files, and `--check`/`-c` exits `1` when any file would change. Formatting is deterministic and idempotent, preserves comments, strings, Unicode, imports, and line structure, validates lexing and parsing before emitting output, and never writes a partial file. Multiple files require `--check` or `--write`. Invalid syntax produces the normal diagnostic and no formatted text.
+- Dependencies: ADR-0037, ADR-0061.
+- Implementation: `src/fmt.rs` lexes and parses first, assigns tokens to their original lines, recovers comments from raw lines outside strings, computes block depth from `Indent`/`Dedent`, computes bracket continuation, classifies token spacing (including unary operators and compact named arguments), normalizes BOM/CRLF/trailing whitespace/blank runs, and ends with one newline. `src/main.rs` adds the `fmt` command; `--write` uses a same-directory `create_new` temporary, preserves permissions, refuses symlinks and non-regular files, and renames atomically on Unix.
+- Tests: `src/fmt.rs` has 18 unit tests covering spacing, indentation, comments, strings, Unicode, imports, numeric spelling, structs/enums/patterns/guards, unary operators, range patterns, multiline brackets, named arguments, CRLF, BOM, blank runs, idempotency, invalid syntax, tabs, and a compile-and-run round trip. `tests/tooling.rs` has 10 formatter CLI tests covering stdout, stdin, `--check`, `--write`, multiple files, usage errors, invalid syntax, symlink refusal, permission preservation, and formatted output that still runs.
+- Verification: 2026-11-28 — `cargo build`, `cargo build --release`, `cargo clippy --all-targets -- -D warnings`, and `cargo fmt --check --all` clean; `cargo test` = 960 passed (549 library unit + 18 CLI unit + 63 AI integration + 145 e2e + 166 native + 19 tooling, 0 failed); `VANTYX_CC=gcc cargo test --test native` = 166 passed; the same 166-test native suite passed under clang AddressSanitizer/UndefinedBehaviorSanitizer with leak detection disabled; 9 fuzzer self-tests; 100/100 differential cases on seed 1; all five examples matched; `vantyx fmt --check examples/*.vtx` passed; fuzz smoke passed.
+- Scope limits: Formatting is line-preserving and does not wrap long lines, sort imports, reorder declarations, resolve modules, or apply lint fixes. A statement line is never split. `--write` is atomic on Unix and a direct write on other platforms. Formatting a syntactically valid program does not imply that it type-checks.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-128.
+
+### T-171 — Lint rules for unused functions, constant conditions, and unused bindings
+- Priority: P2 (static analysis)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: The linter had four rules and explicitly skipped loop variables and match bindings. It could not report an unused entry-file function, a literal constant condition, an unused loop variable, or an unused match payload binding.
+- Acceptance: Add `L0005` unused entry-file function, `L0006` constant `if`/`elif` condition or `while false`, `L0007` unused loop variable, and `L0008` unused match binding. Each finding has a stable ID, a warning severity, and a source span. Names starting with `_`, `main`, `while true`, and reads in guards or nested blocks suppress the warning. No rule changes compilation or execution.
+- Dependencies: ADR-0037, ADR-0061.
+- Implementation: `src/lint.rs` adds `BindingKind`, a call-name collection pass, entry-file function tracking, loop and match binding scopes, and or-pattern binding deduplication. `L0005` reports only entry-file functions other than `main`; a call from any traversed function counts as a use. `L0006` matches only direct boolean literals. `L0007`/`L0008` reuse the existing read tracking and honor leading underscores.
+- Tests: `src/lint.rs` has 42 unit tests, including the new rules, `_` suppression, `while true`, calls from imported functions, or-pattern shared bindings, nested payloads, and guard reads. `tests/tooling.rs::lint_reports_the_expanded_rule_set` asserts `L0005`–`L0008` from the CLI, and `lint_clean_program_is_quiet` asserts no false positives on a clean program.
+- Verification: 2026-11-28 — `cargo test --lib lint::` = 42 passed; `cargo test --test tooling` = 19 passed; full suite, clippy, rustfmt, native gcc, sanitized native, fuzzer, and examples as recorded in T-170.
+- Scope limits: `L0005` does not prove reachability and does not report unused imports or duplicate declarations. `L0006` does not fold constant expressions or follow constant bindings. There is no suppression syntax, configuration file, severity override, machine-readable output, or automatic fix.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-129.
+
+### T-172 — REPL automatic block and bracket continuation
+- Priority: P2 (developer experience)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: The REPL read one line at a time. A function, block, or multiline list had to be entered as one physical line, and an unmatched bracket produced a parse error instead of a continuation prompt.
+- Acceptance: The REPL continues input when a line leaves an unmatched bracket or ends in a block header, ignores brackets and `#` inside strings, submits automatically when the bracket depth returns to zero, and ends a block on a blank line. Meta commands still work while input is pending, and `:clear` discards accumulated input.
+- Dependencies: ADR-0013.
+- Implementation: `src/repl.rs` adds `bracket_depth` and `needs_continuation`, with string/comment-aware scanning and block-header detection. `src/main.rs` uses them in the REPL loop, keeps pending source across prompts, supports auto-submit and blank-line termination, and handles `:clear`.
+- Tests: `src/repl.rs` has 9 unit tests, including bracket depth with strings and comments, continuation for brackets and block headers, completion behavior, history deduplication, history capping, and private history files. The interactive loop is exercised manually; no PTY test harness exists.
+- Verification: 2026-11-28 — `cargo test --bin vantyx` = 18 passed; full suite as recorded in T-170; interactive continuation and `:clear` checked manually in a terminal.
+- Scope limits: History recall is single-line and completion is top-level only. There is no searchable history, contextual completion, multiline history persistence, or PTY-based regression test. A block that is complete without a blank line is submitted when its bracket depth is zero only if it is not a block header; nested blocks still require the blank line or a bracket.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-130.
+
+### T-173 — Local project manifest, scaffolding, and directory commands
+- Priority: P2 (project workflow)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: Every command required an explicit file path, projects had no place to record a name, version, or entry point, and there was no safe scaffolding command.
+- Acceptance: `vantyx init [dir] [--name <name>]` and `vantyx new <dir>` create `vantyx.toml` and `src/main.vtx` without overwriting anything. `run`, `check`, `lint`, and `build` accept a directory containing a manifest and resolve its entry. The manifest is a strict local subset with no dependency, script, network, or lockfile behavior. Unknown sections and keys are errors. `--help` explains both commands.
+- Dependencies: ADR-0062.
+- Implementation: `src/project.rs` parses `[project]` with `name`, `version`, and `entry`, validates names, versions, and entry paths, and scaffolds with `create_new`. `src/main.rs` adds `init`/`new`, directory resolution for the four existing commands, and project build output at `target/<name>`.
+- Tests: `src/project.rs` has 8 unit tests covering the supported manifest, defaults, unknown sections/keys, duplicate keys, unsafe entries, invalid names/versions, scaffold creation/overwrite refusal, and missing manifests. `tests/tooling.rs` has 6 project tests covering `init`, `new`, directory `run`/`check`/`lint`, overwrite refusal, invalid manifests, project builds, and usage/help behavior.
+- Verification: 2026-11-28 — `cargo test --lib project::` = 8 passed; `cargo test --test tooling` = 19 passed; manual `init`, `new`, `run`, `check`, `lint`, and `build` on a fresh project; full suite as recorded in T-170.
+- Scope limits: No registry, dependency resolution, lockfile, workspace, build script, test runner, documentation generator, package publishing, global cache, or network access. The manifest is not TOML-complete and rejects arrays, tables, inline tables, escapes, and multiline strings. Module imports still use entry-directory confinement rather than a manifest root.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-131.
+
+### T-174 — Build output refuses symbolic links and directories
+- Priority: P1 (data protection)
+- Status: VERIFIED locally on 2026-11-28; commits `43fabc3` (implementation) and `28f11e7` (docs); CI pending
+- Description: `build -o` refused to overwrite the entry or a loaded module (T-124), but an existing symbolic link at the output path was passed to the C compiler, which followed it and replaced the link target. A directory output produced a confusing compiler failure.
+- Acceptance: Before invoking the compiler, an existing symbolic link or directory at the output path is refused with exit `64`, a diagnostic, and no source or link-target change. A normal output path still works.
+- Dependencies: T-124, ADR-0029.
+- Implementation: `src/main.rs` checks `symlink_metadata` on the requested output before code generation and compilation. A missing path and a regular file are accepted; a symlink or directory is refused.
+- Tests: `tests/tooling.rs::build_refuses_to_follow_an_output_symlink` (Unix) and `build_refuses_a_directory_output_path` assert exit `64`, the diagnostic, and an unchanged victim file.
+- Verification: 2026-11-28 — `cargo test --test tooling` = 19 passed; manual symlink and directory builds; full suite as recorded in T-170.
+- Scope limits: The check-then-execute race remains: the compiler opens the output path itself. A future change can compile to a same-directory temporary and rename on Unix. Only the output path is guarded; unrelated existing regular files are still replaced as by an ordinary compiler.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-132.
+
+### T-175 — Independent security audit (2026-11-28)
+- Priority: P1 (security)
+- Status: VERIFIED locally on 2026-11-28; report committed in `28f11e7`; A-018 follow-up `f56a0ca`; CI not applicable
+- Description: The prior audit predated the formatter, project scaffolding, and build-output guard. A fresh review was needed for file replacement, symlink handling, project manifests, REPL history, module loading, recursive copy, and the AI HTTPS transport.
+- Acceptance: Record severity, concrete reproduction, affected source, impact, suggested mitigation, and existing-test status for each finding. Do not claim sandboxing, memory safety, or production readiness. Report core/AI defects without patching outside ownership.
+- Dependencies: `docs/security-audit-2026-11-22.md`, T-124, T-170, T-173, T-174.
+- Implementation: `docs/security-audit-2026-11-28.md` records A-013 through A-022 and updates `docs/security.md`. A-013 (build output symlink) is fixed and tested, and A-018 (mutable CI action tag) is fixed by pinning `actions/checkout` to commit `3d3c42e5aac5ba805825da76410c181273ba90b1`. A-014 (Windows destructive-root classification), A-015 (recursive-copy symlink race), and A-016 (HTTPS headers in `curl` argv) are open core/AI findings with suggested fixes. A-017 through A-022 are accepted, documented, or informational.
+- Tests: The fixed finding has regression tests in `tests/tooling.rs`; verified properties list the existing formatter, project, module, AI header, and parser-limit tests. No test was added for an unowned open finding.
+- Verification: 2026-11-28 — source review of `src/main.rs`, `src/fmt.rs`, `src/project.rs`, `src/repl.rs`, `src/fs_safety.rs`, `src/copy_tree.rs`, `src/module.rs`, `src/ai/http.rs`, and `src/ai/redact.rs`; targeted local reproductions on Linux; full suite as recorded in T-170; link check passed.
+- Scope limits: This is a source review and targeted reproduction, not a formal penetration test, fuzzing campaign against the HTTP boundary, or Windows/macOS execution. Open findings remain owned by the core and AI agents.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-133.
+
+### T-176 — CI formatter gate, sanitized fuzz, and cross-platform tooling matrix
+- Priority: P2 (continuous integration)
+- Status: VERIFIED locally on 2026-11-28 for workflow syntax and commands; commits `3c0422e` and `f56a0ca`; CI execution pending
+- Description: CI did not check example formatting, and there was no build/tooling job on macOS or Windows even though the project claims cross-platform source compatibility.
+- Acceptance: Linux CI runs `vantyx fmt --check examples/*.vtx` after building. The sanitizer job continues to run native tests and a bounded sanitized differential fuzz. A macOS/Windows matrix builds the crate and runs library, tooling CLI, and language-server tests. No platform is marked verified without an observed run.
+- Dependencies: T-170, T-110, T-119.
+- Implementation: `.github/workflows/ci.yml` adds the example formatter check to the Linux job and a `cross-platform` job for `macos-latest` and `windows-latest` running `cargo build --locked`, `cargo test --locked --lib`, `cargo test --locked --test tooling`, and `cargo test --locked --test lsp`.
+- Tests: The workflow itself is the test. Local Linux commands pass; macOS and Windows results are not yet observed.
+- Verification: 2026-11-28/29 — the added commands were run locally on Linux, including `cargo test --test lsp` = 3 passed; workflow YAML was reviewed. macOS and Windows execution has not been observed on this branch.
+- Scope limits: The cross-platform job does not run the native differential suite or sanitizers, because the available Windows/macOS images and C compiler behavior are not yet validated. A green matrix job proves build and tooling tests, not native parity.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-134.
+
+### T-177 — Reproducible tooling benchmark
+- Priority: P3 (performance methodology)
+- Status: VERIFIED locally on 2026-11-28; commit `3c0422e`; CI not applicable
+- Description: Benchmarks covered language workloads and RAG plumbing but not formatter, checker, linter, or startup behavior on a large source file. There was no harness that proved formatting was idempotent before timing it.
+- Acceptance: Generate deterministic source, verify `fmt --check` rejects it, format it, verify idempotency and `--check`, verify `vantyx check` accepts the result, then record warm-up-discarded medians, minima, maxima, standard deviations, source/output digests, platform, and binary version. Do not publish invented or cross-platform numbers.
+- Dependencies: T-170.
+- Implementation: `benchmarks/tooling.py` generates a fixed-seed 5,000-line program, runs the verification steps, measures startup, `fmt`, `fmt --check`, `check`, and `lint`, and writes JSON and Markdown under `benchmarks/results/`. `docs/benchmarks.md` records the methodology and limits.
+- Tests: The harness fails if any verification step fails or if formatting is not idempotent; the recorded run completed those checks.
+- Verification: 2026-11-28 — `python3 benchmarks/tooling.py --reps 7 --lines 5000` on Linux x86_64: `startup` median 7.357 ms, `fmt` 57.162 ms, `fmt --check` 69.235 ms, `check` 57.181 ms, `lint` 76.262 ms; source 164,971 bytes, 5,000 lines; large standard deviations are recorded rather than smoothed. Raw results in `benchmarks/results/2026-11-28-tooling.{json,md}`.
+- Scope limits: One Linux machine and one run; process startup is included, output goes to the null device, and the numbers are not a cross-platform or stable-throughput claim. The generator measures a warning-free chain of bindings rather than diagnostic rendering.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-135.
+
+### T-178 — Cross-agent integration review
+- Priority: P1 (integration coordination)
+- Status: VERIFIED locally on 2026-11-29; commit `74c27d3`, follow-up review recorded 2026-11-29; merge blocked by the core conflicts; CI not applicable
+- Description: The core and AI branches advanced after the tooling branch was created, and the shared integration surface was not recorded.
+- Acceptance: Inspect each branch's history and diffs, identify ownership crossings, trial-merge without changing any agent branch, record API and documentation conflicts, and state whether a merge is safe.
+- Dependencies: T-170–T-177.
+- Implementation: `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md` records both branch heads, trial-merge results, the two core/tooling conflicts, the core builtin and tuple-syntax surface, and the checklist. No branch was merged.
+- Tests: Trial merges ran in detached temporary worktrees and were aborted. AI merged cleanly at the file level; core conflicted in `src/lint.rs` and `docs/language_specification.md`. The AI-combined tree passed 1025 tests with clang plus rustfmt and clippy; the core-combined tree was not built because its conflicts must be resolved first.
+- Verification: 2026-11-29 — `git rev-list --count origin/main..origin/vantyx-core-agent` = 21 and `git rev-list --count origin/main..origin/vantyx-ai-agent` = 11; trial `git merge --no-commit --no-ff` for AI exited 0 with no conflicts, and for core reported the two conflicts. The tooling branch's 979-test evidence is recorded under T-179 and T-180.
+- Follow-up: `origin/vantyx-ai-agent` advanced to `8a60ebb` (21 commits ahead) and was trial-merged into tooling HEAD `20dc86e` cleanly; the combined tree passed 1025 tests with clang, rustfmt, and clippy, recorded in `AGENT_STATE/INTEGRATION_AGENT03_2026-11-29.md`. No branch was merged.
+- Scope limits: This is a merge-readiness review, not a merge. No sanitizer, fuzz, benchmark, macOS, or Windows run exists on the combined tree yet. The core branch crosses `src/lint.rs`, which is Agent 03-owned, so its lint changes need an explicit resolution rather than a blind merge.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-136.
+
+### T-179 — Dependency-free stdio language server
+- Priority: P2 (editor integration)
+- Status: VERIFIED locally on 2026-11-29; commit `c46709e`; CI pending
+- Description: Vantyx had no editor integration. The audit rejected both an empty capability scaffold and a third-party LSP framework: the first misleads editors, and the second needs an ADR plus a supply-chain review under the zero-dependency policy. The lexer, parser, checker, formatter, linter, and strict JSON implementation already supplied the pieces for a useful single-buffer server.
+- Acceptance: `vantyx lsp` speaks JSON-RPC 2.0 over stdio with `Content-Length` framing and UTF-16 positions. It implements `initialize`/`initialized`/`shutdown`/`exit`, full-document `didOpen`/`didChange`/`didClose`, compiler and lint diagnostics, formatter-backed formatting, document symbols, completion, hover, and go-to-definition for top-level declarations. It adds no third-party crate and no network access. Every advertised capability returns real data; unsupported methods return JSON-RPC `-32601`.
+- Dependencies: ADR-0061, ADR-0037, ADR-0015, T-170, T-171.
+- Implementation: `src/lsp.rs` adds framing, dispatch, document state, position mapping, diagnostics, symbols, completion, hover, and definition. `src/lib.rs` exports `pub mod lsp`; `src/main.rs` adds the `lsp` command and `lsp --help`. The server reuses `src/ai/json.rs`, the lexer/parser/checker, `src/fmt.rs`, and `src/lint.rs`, suppresses `E0510` for a single unsaved buffer, caps messages at 16 MiB and diagnostics at 100, and writes protocol output to stdout and server failures to stderr. `docs/lsp.md` and ADR-0063 document the scope and limits.
+- Tests: `src/lsp.rs` has 16 unit tests covering UTF-16 positions and offsets, framing round-trip, oversized-message rejection, formatting edits and invalid syntax, syntax and lint diagnostics, document symbols, completion, hover, definition, didOpen, and shutdown. `tests/lsp.rs` has 3 tests that start the real binary: initialize, initialized, didOpen diagnostics, formatting, document symbols, completion, shutdown, and exit; hover, definition, didChange, didClose, and invalid-syntax formatting; and exit before shutdown returning status `1`.
+- Verification: 2026-11-29 — `cargo test --lib lsp::` = 16 passed; `cargo test --test lsp` = 3 passed; full `cargo test` = 979 passed (565 library + 18 CLI + 63 AI + 145 e2e + 3 LSP + 166 native + 19 tooling) with `VANTYX_CC=clang`; clippy and rustfmt clean.
+- Scope limits: Single-buffer only. No import resolution (`E0510` is suppressed), references, rename, semantic tokens, folding ranges, inlay hints, incremental sync, workspace folders, configuration, cross-file navigation, editor extension, authentication, sandbox, or multi-client session. Positions assume UTF-16, which is advertised. The server trusts well-formed LSP messages and does not execute Vantyx programs. A malformed `Content-Length`, oversized body, or non-UTF-8 body terminates the server with status `1`.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-137.
+
+### T-180 — Standard-library and package-security design records
+- Priority: P3 (design)
+- Status: DESIGN RECORD on 2026-11-29; commit `c46709e`; no runtime or package-manager behavior changed; CI not applicable
+- Description: The ecosystem had no documented standard-library layout and no package-manager threat model, so future work could have added downloads or implicit library lookup without a security boundary.
+- Acceptance: Record a modular layout that maps to existing builtins, names the core interface requests, and states what is not implemented. Record package assets, adversaries, threats, severities, required controls, and non-negotiable preconditions before any registry, download, lockfile, cache, or workspace work.
+- Dependencies: ADR-0015, T-173, T-175.
+- Implementation: `docs/stdlib.md` proposes a `std/` layout, maps each area to existing builtins, lists namespace/visibility/re-export/constant/clock/Option interface requests for the core owner, and keeps net/process out until a capability design exists. `docs/package-security.md` records 14 threats (P-01–P-14), ten preconditions, a lockfile sketch, safe first steps, and explicit non-claims. README links both.
+- Tests: Not applicable; both files are design records with no executable behavior. The documentation link checker covers their relative links.
+- Verification: 2026-11-29 — reviewed against `src/checker.rs::BUILTINS`, `src/module.rs` limits and import rules, `docs/projects.md`, and `docs/security.md`; link checker passed.
+- Scope limits: No standard-library file, registry, resolver, lockfile, cache, signature, download command, workspace, or package command exists. The proposals require core-owner coordination and an accepted ADR before implementation.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-138.
+
+### T-181 — File-based test runner
+- Priority: P1 (developer experience)
+- Status: VERIFIED locally on 2026-11-29; commit `a7f0263`; CI pending
+- Description: Vantyx had no `vantyx test` command and no project-level way to run Vantyx programs as tests. A test framework or test attributes would require core language changes, and running tests in-process would leak globals and output and could not kill a hang.
+- Acceptance: `vantyx test [path]` discovers `.vtx` files under a project's `tests/` directory, an explicit tests directory, or one explicit file. Tests run in byte-sorted order in separate `vantyx run` processes with the project directory as the working directory. A test passes when it exits `0`. Passing output is captured and discarded; failing output is printed with a 64 KiB per-stream cap. `--filter <text>` selects by relative path, `--list` prints without running, and `--timeout <seconds>` bounds each test with `0` disabling the limit. Hidden entries and symbolic links are skipped; the walk is capped at 10,000 files and depth 64. No dependency or network access.
+- Dependencies: ADR-0062, ADR-0064, T-173.
+- Implementation: `src/test_runner.rs` adds discovery, bounded stream capture, child execution with a timeout, and a 12-test unit module. `src/main.rs` adds the `test` command, option parsing, path resolution, failure rendering, and summary output; `src/lib.rs` exports the module. `docs/testing.md` and ADR-0064 document the convention and limits; `docs/projects.md`, README, and ROADMAP link it.
+- Tests: `cargo test --lib test_runner::` = 12 passed. `cargo test --test tooling` = 28 passed, including 9 new tests for pass/fail reporting, output isolation, sorted order, filtering, listing, explicit files, missing tests and manifests, usage errors, and timeout killing.
+- Verification: 2026-11-29 — full `VANTYX_CC=clang cargo test` with a short `VANTYX_TEST_TMPDIR` = 1000 passed (577 library unit + 18 CLI unit + 63 AI integration + 145 end-to-end + 3 LSP integration + 166 native + 28 tooling); clippy and rustfmt clean. A manual project run reported `1 passed; 1 failed; 2 total` and exit `1`; `--list` and `--filter` behaved as documented.
+- Scope limits: A test is a whole program that exits `0`; there are no test attributes, expected-failure syntax, per-function discovery, setup/teardown hooks, fixtures convention, snapshots, coverage, watch mode, retries, caching, parallel scheduling, argument passing, or per-test environment control. `--filter` is a case-sensitive substring match. Tests are not sandboxed and run with the user's privileges. The runner captures output instead of streaming it.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-139.
+
+### T-182 — Safe project build cleaning
+- Priority: P2 (developer experience)
+- Status: VERIFIED locally on 2026-11-29; commit `a7f0263`; CI pending
+- Description: Project builds write `target/<name>`, but there was no command to remove that output, and deleting a path named `target` without checks would be unsafe around symbolic links and regular files.
+- Acceptance: `vantyx clean [dir]` removes `target/` only from a directory containing `vantyx.toml`. It refuses a `target` that is a symbolic link or a regular file, leaves it untouched, and exits `1`. A missing `target` is reported and exits `0`. It has no dry-run, confirmation, trash, or selective artifact removal.
+- Dependencies: ADR-0062, ADR-0064, T-173.
+- Implementation: `src/test_runner.rs::clean_target` canonicalizes the project directory, validates the manifest, uses `symlink_metadata` to reject links and non-directories, and removes only a real directory. `src/main.rs` adds the `clean` command and help; `docs/testing.md` and `docs/projects.md` document the behavior.
+- Tests: `src/test_runner.rs` covers removal, a missing target, a missing manifest, a regular-file target, and a symbolic-link target. `tests/tooling.rs` covers end-to-end removal, a repeated clean, a missing manifest, a regular-file target, and a symlinked target preserving the outside directory.
+- Verification: 2026-11-29 — `cargo test --lib test_runner::` = 12 passed; `cargo test --test tooling` = 28 passed; the full 1000-test gate, clippy, and rustfmt passed. Manual `vantyx clean` removed a target and then reported `nothing to clean`.
+- Scope limits: Removes the whole `target/` directory only; no dry-run, confirmation, rollback, trash, or artifact selection. A project directory is resolved through `fs::canonicalize`, so the reported path is canonical.
+
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-140.
+
+### T-183 — Lexically resolved LSP references and rename
+- Priority: P2 (editor integration)
+- Status: VERIFIED locally on 2026-11-29; commit `e51c2a5`; CI pending
+- Description: The single-buffer language server (T-179) had no references or rename. A text-only implementation would rewrite shadowed bindings, fields, and strings, so the feature needed lexical binding resolution rather than identifier search.
+- Acceptance: `textDocument/references` returns the declaration and uses of a resolved binding and honors `includeDeclaration`; `textDocument/prepareRename` returns the identifier range and placeholder or `null`; `textDocument/rename` returns one `WorkspaceEdit` with position-sorted edits. Resolution covers functions, structs, enums, variants, parameters, `let`/`var` bindings, `for` variables, and pattern bindings; shadowed bindings stay separate. Rename refuses keywords, builtin functions, reserved type names, invalid identifiers, and any name used by another binding or unresolved identifier in the file, so it cannot shadow an import. Go-to-definition uses the same resolver so locals and shadowed names navigate correctly. No dependency or network access.
+- Dependencies: T-179, ADR-0063, ADR-0037, ADR-0061.
+- Implementation: `src/lsp_resolve.rs` walks the parsed AST with a scope stack and records bindings and occurrences, resolving type positions only against top-level struct/enum declarations and pattern variants globally. `src/lsp.rs` adds the three request handlers, capabilities (`referencesProvider`, `renameProvider.prepareProvider`), position-sorted `WorkspaceEdit` construction, and resolver-backed `definition`. `docs/lsp.md` and ADR-0065 document the scope and conservative rename rule; README, AGENTS, PROJECT_STATUS, and the roadmaps link them.
+- Tests: `src/lsp_resolve.rs` has 10 unit tests for functions, parameters, locals, shadowing, `for`/`match` bindings, struct annotations and constructors, enum variants, declaration exclusion, cursor lookup, and identifier validation. `src/lsp.rs` has 25 unit tests, including references, prepare-rename, rename with shadowing, refusal of keywords/builtins/reserved types/collisions/invalid names, and refusal to shadow an imported name, struct-type rename, server dispatch, and resolver-backed definition. `tests/lsp.rs` has 4 tests, including one that drives references, prepare-rename, successful rename, and refused rename over the real stdio server.
+- Verification: 2026-11-29 — `cargo test --lib lsp` = 35 passed (25 server and 10 resolver); `cargo test --test lsp` = 4 passed; full `VANTYX_CC=clang cargo test` = 1020 passed (596 library + 18 CLI + 63 AI + 145 e2e + 4 LSP + 166 native + 28 tooling); clippy `-D warnings` and `cargo fmt --check --all` clean.
+- Scope limits: Single-buffer only. Cross-file references and rename, imported names, struct fields, named argument labels, semantic tokens, incremental sync, workspace folders, and editor extensions remain unsupported. Rename refuses some names that would be safe in a disjoint scope, and unresolved names return `null` rather than a guess. The resolver is a tooling approximation, not the semantic oracle.
+- Integration status: VERIFIED in the integrated cloud gate on 2026-12-11 (1287 tests); canonical mapping for tooling branch-local T-141.

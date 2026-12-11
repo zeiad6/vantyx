@@ -57,6 +57,6 @@ Raw runs, environment, workload sources, and output hashes: `benchmarks/results/
 
 - General native reclamation, arenas, refcount/tracing collectors, and interpreter cycle collection remain unimplemented. Early `return` can still bypass some loop cleanup, and destroys are shallow.
 - Sonar reports `src/ir.rs::lower_stmt` cognitive complexity 36 versus 30; refactor separately with behavior-preserving tests, not suppression.
-- Merge tooling next, mapping its branch-local tasks to canonical T-170–T-177 and preserving ADR-0061–ADR-0065.
+- Merge tooling next, mapping all fourteen branch-local tasks T-128–T-141 to canonical T-170–T-183 and preserving ADR-0061–ADR-0065.
 - Cross-platform/security/performance/release workflows, NIM offline configuration/live credential blocker, final documentation, and independent final audit remain open.
 - No main merge, release, tag, history rewrite, or publication is authorized by this checkpoint.
