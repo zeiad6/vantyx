@@ -1340,8 +1340,10 @@ fn modules_run_and_check_end_to_end() {
         .expect("write broken entry");
     let failed = vantyx(&["check", broken.to_str().expect("utf-8 path")], None);
     assert_eq!(failed.code, 1);
+    // Diagnostics print OS-native separators, so normalize before asserting the
+    // module path; the assertion keeps its strength on every platform.
     assert!(
-        failed.stderr.contains("lib/broken.vtx"),
+        failed.stderr.replace('\\', "/").contains("lib/broken.vtx"),
         "{}",
         failed.stderr
     );
@@ -2108,6 +2110,11 @@ fn recursive_removal_allows_a_leading_dot_prefix() {
     assert!(directory.join("sentinel.txt").exists());
 }
 
+// Unix-only: creating directory symlinks needs `std::os::unix`, and Windows
+// symlink creation requires an unprivileged-blocked privilege, so CI there
+// could not construct the premise. The non-following behavior itself is a
+// shared runtime rule; only this test's construction is Unix-specific.
+#[cfg(unix)]
 #[test]
 fn recursive_directory_removal_does_not_follow_symlinks() {
     use std::os::unix::fs::symlink;
@@ -2387,6 +2394,9 @@ fn copy_file_preserves_bytes() {
 fn copy_file_rejects_self_copies() {
     let directory = io_workspace("copy-self");
     fs::write(directory.join("source.txt"), "keep me").expect("write source");
+    // The Unix block below appends hard-link aliases; on other platforms the
+    // vector is never mutated.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut targets = vec!["source.txt".to_string()];
     #[cfg(unix)]
     {
@@ -2537,7 +2547,9 @@ fn rename_and_copy_errors_are_fatal_r0015() {
     }
 }
 
-#[cfg(unix)]
+// Linux-only for the same reason as `glob_rejects_non_utf8_entry_names`:
+// macOS filesystems do not accept the invalid-UTF-8 name this test creates.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn list_dir_rejects_non_utf8_entry_names() {
     use std::ffi::OsStr;
@@ -4919,7 +4931,10 @@ fn glob_depth_limit_is_fatal_r0015() {
     assert!(run.stderr.contains("maximum depth"), "{}", run.stderr);
 }
 
-#[cfg(unix)]
+// Linux-only: the premise is a filesystem entry whose name is not valid UTF-8.
+// Linux permits such names; APFS refuses or normalizes them, so macOS cannot
+// construct the premise and the assertion would fail for the wrong reason.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn glob_rejects_non_utf8_entry_names() {
     use std::ffi::OsStr;
@@ -4958,6 +4973,10 @@ fn glob_rejects_nul_patterns_with_r0015() {
     assert!(run.stderr.contains("NUL byte"), "{}", run.stderr);
 }
 
+// Unix-only: the test embeds a POSIX absolute path in a Vantyx string literal.
+// Windows paths contain backslashes, which the Vantyx lexer reads as escapes,
+// so the premise only exists on Unix (glob helpers are POSIX-style by design).
+#[cfg(unix)]
 #[test]
 fn glob_absolute_and_repeated_separators_are_lexical() {
     let directory = io_workspace("glob-absolute");
@@ -5242,7 +5261,9 @@ fn recursive_copy_symlink_rules() {
     assert!(run.stderr.contains("error[R0015]"), "{}", run.stderr);
 }
 
-#[cfg(unix)]
+// Linux-only for the same reason as `glob_rejects_non_utf8_entry_names`:
+// the copied name is invalid UTF-8, which macOS filesystems refuse to create.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn recursive_copy_preserves_non_utf8_names() {
     use std::ffi::OsStr;

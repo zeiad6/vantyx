@@ -421,7 +421,11 @@ fn project_commands_explain_their_usage() {
         let help = vantyx(&[command, "--help"], None);
         assert_eq!(help.code, 0, "stderr: {}", help.stderr);
         assert!(help.stdout.contains("vantyx.toml"), "{}", help.stdout);
-        assert!(help.stdout.contains("no dependencies"), "{}", help.stdout);
+        assert!(
+            help.stdout.contains("never downloads code"),
+            "{}",
+            help.stdout
+        );
     }
 
     let missing = vantyx(&["new"], None);
@@ -472,12 +476,27 @@ fn project_manifest_rejects_escaping_entries_and_unknown_sections() {
         "[project]\nname = \"bad\"\n[dependencies]\nserde = \"1\"\n",
     )
     .expect("manifest");
-    let unsupported = vantyx(&["check", project.to_str().expect("path")], None);
-    assert_eq!(unsupported.code, 1);
+    let registry = vantyx(&["check", project.to_str().expect("path")], None);
+    assert_eq!(registry.code, 1);
     assert!(
-        unsupported.stderr.contains("unsupported section"),
+        registry
+            .stderr
+            .contains("registry dependencies are not implemented"),
         "{}",
-        unsupported.stderr
+        registry.stderr
+    );
+
+    fs::write(
+        project.join("vantyx.toml"),
+        "[project]\nname = \"bad\"\n[workspace]\nmembers = [\"a\"]\n",
+    )
+    .expect("manifest");
+    let unknown = vantyx(&["check", project.to_str().expect("path")], None);
+    assert_eq!(unknown.code, 1);
+    assert!(
+        unknown.stderr.contains("unsupported section"),
+        "{}",
+        unknown.stderr
     );
 }
 
@@ -861,4 +880,188 @@ fn clean_refuses_a_symlinked_target() {
         fs::read_to_string(outside.join("keep.txt")).expect("sentinel"),
         "keep"
     );
+}
+
+// --- project dependencies: `vantyx project add` / `sync` (T-300-T-302) ---
+
+/// Writes a project manifest and entry file without scaffolding output.
+fn write_dependency_slot(directory: &Path, name: &str) -> PathBuf {
+    let project = directory.join(name);
+    fs::create_dir_all(project.join("src")).expect("src");
+    fs::write(
+        project.join("src/main.vtx"),
+        "fn main():\n    print(\"hello\")\n",
+    )
+    .expect("entry");
+    fs::write(
+        project.join("vantyx.toml"),
+        "[project]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.vtx\"\n",
+    )
+    .expect("manifest");
+    project
+}
+
+fn write_dependency(project: &Path, name: &str, path: &str, version: &str) {
+    let dependency = project.join(path);
+    fs::create_dir_all(dependency.join("src")).expect("dependency src");
+    fs::write(
+        dependency.join("src/main.vtx"),
+        format!("fn main():\n    print(\"{name}\")\n"),
+    )
+    .expect("dependency entry");
+    fs::write(
+        dependency.join("vantyx.toml"),
+        format!("[project]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    )
+    .expect("dependency manifest");
+}
+
+#[test]
+fn project_add_and_sync_lock_local_dependencies() {
+    let directory = workspace("project-add-sync");
+    let project = write_dependency_slot(&directory, "app");
+    write_dependency(&project, "greeter", "vendor/greeter", "0.2.0");
+
+    let added = vantyx_in(
+        &project,
+        &["project", "add", "greeter", "--path", "vendor/greeter"],
+        None,
+    );
+    assert_eq!(added.code, 0, "stderr: {}", added.stderr);
+    assert!(
+        added.stdout.contains("declared dependency `greeter`"),
+        "{}",
+        added.stdout
+    );
+    let manifest = fs::read_to_string(project.join("vantyx.toml")).expect("manifest");
+    assert!(
+        manifest.contains("greeter = { path = \"vendor/greeter\" }"),
+        "{manifest}"
+    );
+
+    let synced = vantyx_in(&project, &["project", "sync"], None);
+    assert_eq!(synced.code, 0, "stderr: {}", synced.stderr);
+    assert!(
+        synced
+            .stdout
+            .contains("greeter vendor/greeter @ 0.2.0 sha256:"),
+        "{}",
+        synced.stdout
+    );
+    assert!(
+        synced.stdout.contains("wrote `vantyx.lock`"),
+        "{}",
+        synced.stdout
+    );
+    let lock = fs::read_to_string(project.join("vantyx.lock")).expect("lock");
+    assert!(lock.contains("format = \"1\""), "{lock}");
+    assert!(lock.contains("name = \"greeter\""), "{lock}");
+
+    let check = vantyx_in(&project, &["project", "sync", "--check"], None);
+    assert_eq!(check.code, 0, "stderr: {}", check.stderr);
+    assert!(
+        check.stdout.contains("lock is up to date"),
+        "{}",
+        check.stdout
+    );
+
+    fs::write(
+        project.join("vendor/greeter/src/main.vtx"),
+        "fn main():\n    print(\"tampered\")\n",
+    )
+    .expect("tamper");
+    let drifted = vantyx_in(&project, &["project", "sync", "--check"], None);
+    assert_eq!(drifted.code, 1);
+    assert!(
+        drifted.stderr.contains("content changed"),
+        "{}",
+        drifted.stderr
+    );
+
+    let resynced = vantyx_in(&project, &["project", "sync"], None);
+    assert_eq!(resynced.code, 0, "stderr: {}", resynced.stderr);
+    let rechecked = vantyx_in(&project, &["project", "sync", "--check"], None);
+    assert_eq!(rechecked.code, 0, "stderr: {}", rechecked.stderr);
+}
+
+#[test]
+fn project_add_rejects_unsafe_and_duplicate_declarations() {
+    let directory = workspace("project-add-reject");
+    let project = write_dependency_slot(&directory, "app");
+    write_dependency(&project, "greeter", "vendor/greeter", "0.2.0");
+
+    let first = vantyx_in(
+        &project,
+        &["project", "add", "greeter", "--path", "vendor/greeter"],
+        None,
+    );
+    assert_eq!(first.code, 0, "stderr: {}", first.stderr);
+
+    for arguments in [
+        vec!["project", "add", "greeter", "--path", "../escape"],
+        vec!["project", "add", "greeter", "--path", "/absolute"],
+        vec!["project", "add", "greeter", "--path", "vendor/../../escape"],
+        vec!["project", "add", "bad name", "--path", "vendor/greeter"],
+        vec!["project", "add", "greeter", "--path", "vendor/other"],
+    ] {
+        let run = vantyx_in(&project, &arguments, None);
+        assert_eq!(run.code, 1, "accepted {arguments:?}: {}", run.stdout);
+        assert!(!project.join("vantyx.lock").exists());
+    }
+    let manifest = fs::read_to_string(project.join("vantyx.toml")).expect("manifest");
+    assert_eq!(manifest.matches("[dependencies]").count(), 1, "{manifest}");
+    assert_eq!(manifest.matches("greeter = {").count(), 1, "{manifest}");
+
+    let missing_flag = vantyx_in(&project, &["project", "add", "greeter"], None);
+    assert_eq!(missing_flag.code, 64, "{}", missing_flag.stderr);
+}
+
+#[test]
+fn project_sync_reports_a_missing_dependency_directory() {
+    let directory = workspace("project-sync-missing");
+    let project = write_dependency_slot(&directory, "app");
+    let added = vantyx_in(
+        &project,
+        &["project", "add", "greeter", "--path", "vendor/greeter"],
+        None,
+    );
+    assert_eq!(added.code, 0, "stderr: {}", added.stderr);
+    let synced = vantyx_in(&project, &["project", "sync"], None);
+    assert_eq!(synced.code, 1);
+    assert!(
+        synced.stderr.contains("does not exist"),
+        "{}",
+        synced.stderr
+    );
+    assert!(!project.join("vantyx.lock").exists());
+}
+
+#[test]
+fn project_sync_accepts_an_explicit_directory_and_usage_errors_exit_64() {
+    let directory = workspace("project-sync-dir");
+    let project = write_dependency_slot(&directory, "app");
+    write_dependency(&project, "greeter", "vendor/greeter", "0.2.0");
+    vantyx_in(
+        &project,
+        &["project", "add", "greeter", "--path", "vendor/greeter"],
+        None,
+    );
+
+    let synced = vantyx(&["project", "sync", project.to_str().expect("path")], None);
+    assert_eq!(synced.code, 0, "stderr: {}", synced.stderr);
+    assert!(project.join("vantyx.lock").is_file());
+
+    let empty = workspace("project-sync-empty");
+    let missing = vantyx(&["project", "sync", empty.to_str().expect("path")], None);
+    assert_eq!(missing.code, 1);
+    assert!(missing.stderr.contains("vantyx.toml"), "{}", missing.stderr);
+
+    for arguments in [
+        vec!["project"],
+        vec!["project", "bogus"],
+        vec!["project", "sync", "--check", "a", "b"],
+    ] {
+        let run = vantyx(&arguments, None);
+        assert_eq!(run.code, 64, "{arguments:?}");
+    }
 }

@@ -279,6 +279,24 @@ T-152 native recursive-copy diagnostics and GCC stack safety — VERIFIED locall
 
 ## Last verification
 
+Independent fork session `mission/engineering-directive-2026-12` (fork of the
+mission branch at `71e7636`), 2026-12-16 — Phase 0 re-audit plus the
+package-management slice (T-300–T-303, T-304/T-305 CI, T-307 MSRV):
+`cargo test` = **1314 passed, 0 failed** (734 library unit + 23 CLI unit + 71 AI
+integration + 198 e2e + 4 LSP integration + 252 native + 32 tooling;
+`cargo clippy --all-targets -- -D warnings` clean; `cargo fmt --check --all`
+clean; `cargo build --release` succeeds; differential fuzz 100/100 on seed 1;
+9 fuzzer self-tests; fuzz smoke OK; all five examples run; 167 relative links
+resolve. The ASan/UBSan native suite (252 passed, `tools/clang-sanitize.sh`)
+ran on the tree before three cosmetic follow-ups (a pattern form, a test
+argument, and Cargo manifest metadata); the plain native suite re-ran green on
+the final tree. Local path dependencies (`[dependencies]`, `vantyx project
+add/sync`, `vantyx.lock` with content digests) are implemented and documented
+(ADR-0070); no registry, downloads, version requirements, transitive
+resolution, or signatures exist, by design. The mission branch's in-flight
+cryptography (ADR-0069) and local-inference skeletons were reviewed read-only
+and the findings are recorded in `docs/engineering/REVIEW-FINDINGS.md`.
+
 `cargo fmt --check --all`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --locked`, `cargo build --release --locked`, and `cargo test --locked` on 2026-12-11: **1296 passed, 0 failed** (722 library unit + 23 CLI unit + 71 AI integration + 198 end-to-end + 4 LSP integration + 250 native + 28 tooling). `VANTYX_CC=gcc cargo test --locked --test native` = 250 passed; clang ASan/UBSan native = 250 passed with leak detection disabled; 100/100 differential cases on seed 1; 9 fuzzer self-tests; parser fuzz smoke and HTTP/HTTPS streaming smoke passed; 13 skills and 165 relative links in 274 Markdown files validated; `vantyx fmt --check examples/*.vtx` and all five interpreter/native examples passed. All four workflow YAML files parse and every action reference is a full SHA. `tools/test_sbom.py` passes; cargo-audit@0.23.0 reports no vulnerability; cargo-deny@0.22.3 license/source checks pass with expected zero-dependency unused-license warnings. Windows build/library/tooling/LSP are green on run 48746121332. SonarCloud now passes after T-193 with zero vulnerabilities. Corrected Security runs 48748437714 and 48750093057 are green. T-195 closed CodeQL PR alert 1; CI run 48752503914, Security run 48752504130, and both external analysis checks pass on `ff2c754`. T-196 completed the full performance-workflow-equivalent benchmark, including five-repetition language/tooling reports and unchanged baseline SHA-256 checks; raw reports are stored under `benchmarks/results/2026-12-11-t196-workflow*`. T-194 subsequently passed the same complete 1296-test/native/sanitizer/differential gate and received independent ACCEPT; GitHub and SonarCloud verification are pending on its commit. Initial Security run 48746121271 found two workflow configuration defects: Rust CodeQL does not support `autobuild`, and dependency review requires the repository Dependency graph. Rust now uses supported buildless (`none`) extraction, and the graph/Dependabot alerts were enabled without automatic update PRs; corrected GitHub execution is still pending.
 
 ### Historical verification
