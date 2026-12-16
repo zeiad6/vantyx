@@ -1,0 +1,57 @@
+name: Extended fuzz
+
+on:
+  schedule:
+    - cron: '0 4 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  differential-fuzz:
+    name: Differential fuzz, seed ${{ matrix.seed }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4, 5]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The runner image already provides a stable Rust toolchain, matching the
+      # installed-toolchain style used by ci.yml; no rust-toolchain action is
+      # pinned because this repository has none to pin to, and the build has no
+      # third-party crates to resolve (Cargo.lock-only, `--locked`).
+      - name: Show Rust toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+          python3 --version
+
+      - name: Install native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          clang --version
+
+      - name: Build
+        run: cargo build --locked
+
+      # Sizing, measured 2026-12-16 on this repository (aarch64 dev host):
+      # 300 iterations took 11m7.279s => 2.224 s per differential case, and a
+      # cold `cargo build --locked` into an empty target directory took 55.360s.
+      # Five legs x 100 iterations = 500 differential cases a week; each leg is
+      # about 222s of fuzzing plus that 55.360s build and checkout/clang setup,
+      # which leaves most of the 45-minute per-leg timeout as headroom for
+      # slower or busier GitHub runners. CI stays bounded (80 iterations, seed
+      # 1); this schedule is the long-running extension over five streams.
+      - name: Differential fuzz, 100 iterations, seed ${{ matrix.seed }}
+        env:
+          VANTYX_CC: clang
+        run: python3 tools/differential_fuzz.py --iterations 100 --seed ${{ matrix.seed }}

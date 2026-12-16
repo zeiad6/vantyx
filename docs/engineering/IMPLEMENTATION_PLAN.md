@@ -40,9 +40,10 @@ to the platform default and the limitation is documented rather than faked.
 | --- | --- | --- |
 | Phase 0 — baseline investigation | **COMPLETE** | `BASELINE_AUDIT.md`, `TECHNICAL_GAPS.md`, `SECURITY_ASSESSMENT.md`, `COMPATIBILITY_MATRIX.md`; gate run recorded in §4 |
 | Phase 1 — stabilization (deltas F-01/F-05) | OWNED BY MISSION | the SECURITY.md compiler-trust note and the AI flake guard are the mission branch's T-207; this fork only verifies them on merge |
-| Phase A — package management (§10) | PLANNED | T-300…T-303 below |
-| Phase B — CI coverage gaps (F-11/F-12) | PLANNED | T-304, T-305 below |
-| Phase C — independent review (Phase 13) | PLANNED | read-only review of mission crypto WIP when it lands; findings report |
+| Phase A — package management (§10) | **COMPLETE** | T-300/T-301/T-302/T-303 implemented, tested, documented; entries in `TASKS.md` |
+| Phase B — CI coverage gaps (F-11/F-12) | **COMPLETE** | T-304 (e2e on the cross-platform matrix) and T-305 (weekly extended fuzz) in `.github/workflows/` |
+| MSRV declaration (T-307) | **COMPLETE** | `Cargo.toml` `rust-version = "1.87"`, clippy `incompatible_msrv` evidence |
+| Phase C — independent review (Phase 13) | **FIRST PASS COMPLETE** | `REVIEW-FINDINGS.md`: F-R1–F-R8 design findings delivered to the crypto/inference owners before their primitives land; a second pass is due when T-198–T-202 code lands |
 | Phases 2–10 (crypto, local AI, training) | **NOT OWNED HERE** | mission branch plan (T-198–T-208, ADR-0069); reviewed independently when landed |
 
 ## 3. This fork's slice (provisional)
@@ -79,6 +80,19 @@ owner decides key custody; the plan says so instead of faking signatures.
 | 0 | `python3 tools/fuzz_smoke.py --binary target/debug/vantyx` | OK: 9 limit cases + 400 mutated inputs | 2026-12-16 |
 | 0 | examples differential | all 5 examples ran, 0 failures | 2026-12-16 |
 | 0 | ASan/UBSan native suite | 252 passed, 0 failed (531.30 s) | 2026-12-16 |
+| A | `cargo test` (final tree, after T-300–T-307) | **1314 passed, 0 failed** (734+23+71+198+4+252+32) | 2026-12-16 |
+| A | `cargo test --test native` (final tree) | 252 passed, 0 failed (641.76 s) | 2026-12-16 |
+| A | `cargo build --release` | Finished (74 s) | 2026-12-16 |
+| A | `python3 tools/test_differential_fuzz.py` | 9 tests, OK | 2026-12-16 |
+| A | `python3 tools/differential_fuzz.py --iterations 100 --seed 1` | 100/100 agree | 2026-12-16 |
+| A | examples differential | all 5 examples ran, 0 failures | 2026-12-16 |
+| A | `python3 tools/fuzz_smoke.py` | OK: 9 limit cases + 400 mutated inputs | 2026-12-16 |
+| A | `cargo clippy --all-targets -- -D warnings` | zero warnings | 2026-12-16 |
+| A | `python3 tools/check_links.py` | 167 links in 282 files, all resolve | 2026-12-16 |
+| B | e2e command rehearsal (`cargo test --test e2e`) | 198 passed, 0 failed | 2026-12-16 |
+| B | extended-fuzz sizing measurement (25/300 iterations, cold build) | 0.62864 / 2.224 s per iteration; 55.360 s cold build | 2026-12-16 |
+| B | workflow YAML parse (PyYAML) | ci.yml and fuzz-extended.yml parse; structure verified | 2026-12-16 |
+| 7 | `cargo test` with `rust-version = "1.85"` | 2 `incompatible_msrv` warnings → floor corrected to 1.87 | 2026-12-16 |
 
 The complete raw log lives at `/tmp/opencode/vantyx-gate.log` for this session;
 results are transcribed here verbatim (never paraphrased into a pass). This

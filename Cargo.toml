@@ -2,6 +2,11 @@
 name = "vantyx"
 version = "0.1.0"
 edition = "2024"
+# Declared floor, set by clippy's incompatible_msrv evidence (2026-12-16):
+# `u64::is_multiple_of` in src/ai/model.rs and tests/ai.rs is stable since
+# 1.87, so the edition-2024 floor of 1.85 would be a false claim. CI verifies
+# current stable; nothing below 1.87 is claimed to build.
+rust-version = "1.87"
 description = "Vantyx: a safe, gradual-typing language that starts like a script and scales to native code"
 license = "MIT"
 authors = ["Zeidex (https://github.com/zeiad6)"]

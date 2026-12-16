@@ -33,6 +33,8 @@ Usage:
   vantyx build <file> -o <out> Choose the executable path
   vantyx test [path]         Run `.vtx` tests in separate processes
   vantyx clean [dir]         Remove a project's `target/` build directory
+  vantyx project add <dep> --path <dir>  Declare a local dependency
+  vantyx project sync [--check] [dir]    Write or verify `vantyx.lock`
   vantyx repl                  Start an interactive session
   vantyx lsp                   Start the stdio language server
   vantyx ai <command>          AI host tools (see `vantyx ai --help`)
@@ -67,9 +69,10 @@ Usage:
   vantyx init [dir] [--name <name>]  Create vantyx.toml and src/main.vtx
   vantyx new <dir>                   Create a new project directory
 
-The manifest is a strict local file with a [project] section. It records the
-project name, version, and entry file; it has no dependencies or network
-access. `run`, `check`, `lint`, and `build` accept a project directory.
+The manifest is a strict local file with a [project] section and optional
+local path dependencies in [dependencies] (see `vantyx project`).
+Vantyx never downloads code and never touches a network.
+`run`, `check`, `lint`, and `build` accept a project directory.
 ";
 
 const LSP_USAGE: &str = "\
@@ -102,6 +105,19 @@ The directory must contain `vantyx.toml`. `clean` refuses a `target` path that
 is a symbolic link or a regular file; it removes only a real directory.
 ";
 
+const PROJECT_DEPS_USAGE: &str = "\
+Usage:
+  vantyx project add <name> --path <relative-path> [dir]
+  vantyx project sync [--check] [dir]
+
+`add` declares a local path dependency in `vantyx.toml`; `sync` resolves every
+declared dependency and writes `vantyx.lock`. A dependency is a directory
+inside the project that itself contains a `vantyx.toml` whose name matches.
+There is no registry: Vantyx never downloads code, and version requirements
+are deliberately unsupported. `--check` verifies the lock without writing it
+and exits 1 on any drift.
+";
+
 fn main() {
     std::process::exit(run_cli());
 }
@@ -129,6 +145,7 @@ fn run_cli() -> i32 {
         [command, rest @ ..] if command == "new" => new_project_command(rest),
         [command, rest @ ..] if command == "test" => test_command(rest),
         [command, rest @ ..] if command == "clean" => clean_command(rest),
+        [command, rest @ ..] if command == "project" => project_command(rest),
         [command, file] if command == "build" => build_file(file, None),
         [command, file, flag, output] if command == "build" && flag == "-o" => {
             build_file(file, Some(output))
@@ -1028,6 +1045,152 @@ fn new_project(name: &str) -> i32 {
             let _ = fs::remove_dir(directory);
             eprintln!("error: {message}");
             1
+        }
+    }
+}
+
+fn project_command(rest: &[String]) -> i32 {
+    match rest {
+        [sub, ..] if sub == "help" || sub == "--help" || sub == "-h" => {
+            print!("{PROJECT_DEPS_USAGE}");
+            0
+        }
+        [sub, name, flag, path, rest @ ..] if sub == "add" && flag == "--path" => {
+            project_add(name, path, rest.first().map(String::as_str))
+        }
+        [sub, name, flag, path] if sub == "add" && flag == "--path" => {
+            project_add(name, path, None)
+        }
+        [sub, name, ..] if sub == "add" => {
+            eprintln!("error: `vantyx project add <name> --path <relative-path>`");
+            eprintln!();
+            eprint!("{PROJECT_DEPS_USAGE}");
+            64
+        }
+        [sub, rest @ ..] if sub == "sync" => {
+            let (check_only, directory) = match rest {
+                [] => (false, None),
+                [flag] if flag == "--check" => (true, None),
+                [flag, directory] if flag == "--check" => (true, Some(directory.as_str())),
+                [directory] => (false, Some(directory.as_str())),
+                _ => {
+                    eprintln!("error: `vantyx project sync [--check] [dir]`");
+                    eprintln!();
+                    eprint!("{PROJECT_DEPS_USAGE}");
+                    return 64;
+                }
+            };
+            project_sync(check_only, directory)
+        }
+        _ => {
+            eprintln!("error: unknown `vantyx project` subcommand");
+            eprintln!();
+            eprint!("{PROJECT_DEPS_USAGE}");
+            64
+        }
+    }
+}
+
+fn project_add(name: &str, path: &str, directory: Option<&str>) -> i32 {
+    let root = match locate_project_directory(directory) {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    let manifest_path = root.join(vantyx::project::MANIFEST_NAME);
+    match vantyx::project::add_dependency_entry(&manifest_path, name, path) {
+        Ok(()) => {
+            println!(
+                "declared dependency `{name}` at `{path}` in `{}`",
+                manifest_path.display()
+            );
+            println!("next: vantyx project sync");
+            0
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            1
+        }
+    }
+}
+
+fn project_sync(check_only: bool, directory: Option<&str>) -> i32 {
+    let root = match locate_project_directory(directory) {
+        Ok(root) => root,
+        Err(code) => return code,
+    };
+    match vantyx::project::sync(&root, check_only) {
+        Ok(report) => {
+            if report.lock.dependencies.is_empty() {
+                println!("no dependencies declared");
+            }
+            for dependency in &report.lock.dependencies {
+                println!(
+                    "{} {} @ {} {}",
+                    dependency.name, dependency.path, dependency.version, dependency.digest
+                );
+            }
+            if check_only {
+                println!("lock is up to date");
+            } else if report.changed {
+                println!("wrote `{}`", vantyx::project::LOCK_NAME);
+            } else {
+                println!("`{}` is already up to date", vantyx::project::LOCK_NAME);
+            }
+            for message in &report.drift {
+                println!("note: {message}");
+            }
+            0
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            1
+        }
+    }
+}
+
+/// Resolves the project directory an explicit argument names, or walks up from
+/// the current directory looking for `vantyx.toml`.
+fn locate_project_directory(directory: Option<&str>) -> Result<PathBuf, i32> {
+    match directory {
+        Some(directory) => {
+            let path = PathBuf::from(directory);
+            if path.join(vantyx::project::MANIFEST_NAME).is_file() {
+                Ok(path)
+            } else {
+                eprintln!(
+                    "error: no `{}` in `{}`",
+                    vantyx::project::MANIFEST_NAME,
+                    path.display()
+                );
+                Err(1)
+            }
+        }
+        None => {
+            let start = match env::current_dir() {
+                Ok(current) => current,
+                Err(error) => {
+                    eprintln!("error: cannot read the current directory: {error}");
+                    return Err(1);
+                }
+            };
+            let mut current = start.as_path();
+            loop {
+                if current.join(vantyx::project::MANIFEST_NAME).is_file() {
+                    return Ok(current.to_path_buf());
+                }
+                match current.parent() {
+                    Some(parent) => current = parent,
+                    None => {
+                        eprintln!(
+                            "error: no `{}` in `{}` or any parent directory",
+                            vantyx::project::MANIFEST_NAME,
+                            start.display()
+                        );
+                        eprintln!("help: pass a project directory, or run `vantyx init`");
+                        return Err(1);
+                    }
+                }
+            }
         }
     }
 }
