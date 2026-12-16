@@ -140,7 +140,11 @@ jobs:
     # so `cargo test --locked --test native` cannot run there (macos-latest is
     # no substitute). Native coverage stays on ubuntu-latest, in the `test` job
     # (plain) and the `sanitizers` job (ASan/UBSan); this matrix only adds the
-    # interpreter-level end-to-end suite above.
+    # interpreter-level end-to-end suite above. That suite carries small
+    # platform-gated subsets by design: symlink construction tests are
+    # `#[cfg(unix)]`, and the non-UTF-8-entry-name tests are Linux-only because
+    # macOS filesystems refuse to create an invalid-UTF-8 name (the premise,
+    # not the behavior, is platform-specific).
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
