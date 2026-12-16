@@ -1340,8 +1340,10 @@ fn modules_run_and_check_end_to_end() {
         .expect("write broken entry");
     let failed = vantyx(&["check", broken.to_str().expect("utf-8 path")], None);
     assert_eq!(failed.code, 1);
+    // Diagnostics print OS-native separators, so normalize before asserting the
+    // module path; the assertion keeps its strength on every platform.
     assert!(
-        failed.stderr.contains("lib/broken.vtx"),
+        failed.stderr.replace('\\', "/").contains("lib/broken.vtx"),
         "{}",
         failed.stderr
     );
@@ -4971,6 +4973,10 @@ fn glob_rejects_nul_patterns_with_r0015() {
     assert!(run.stderr.contains("NUL byte"), "{}", run.stderr);
 }
 
+// Unix-only: the test embeds a POSIX absolute path in a Vantyx string literal.
+// Windows paths contain backslashes, which the Vantyx lexer reads as escapes,
+// so the premise only exists on Unix (glob helpers are POSIX-style by design).
+#[cfg(unix)]
 #[test]
 fn glob_absolute_and_repeated_separators_are_lexical() {
     let directory = io_workspace("glob-absolute");
