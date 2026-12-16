@@ -99,23 +99,36 @@ Python 3. `rustc --version`, `clang --version`, `uname -m` observed.
 
 ## 7. Verification gate (this session)
 
-Full documented gate executed on this branch; exact commands, outputs and
-failures are appended to section 7 by the QA record when the background run
-completes. **No result is asserted here before the run reports.**
+Full documented gate executed on this branch on 2026-12-16 (host: Linux
+aarch64, rustc/cargo 1.99.1, clang 21.1.8). Raw log:
+`/tmp/opencode/vantyx-gate.log`. Every line below is transcribed from that log;
+nothing is paraphrased into a pass.
 
 ```text
-cargo fmt --check --all
-cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo build --release
-python3 tools/test_differential_fuzz.py
-python3 tools/differential_fuzz.py --iterations 100 --seed 1
-python3 tools/differential_fuzz.py --iterations 100 --seed 500
+cargo fmt --check --all                → clean (FMT_OK)
+cargo build                            → Finished dev profile (12.43 s)
+cargo test                             → 1298 passed, 0 failed
+                                         (722 library + 23 CLI + 71 AI + 198 e2e
+                                          + 4 LSP + 252 native + 28 tooling)
+cargo clippy --all-targets -- -D warnings → zero warnings (CLIPPY_OK)
+cargo build --release                  → Finished release profile (56.98 s)
+python3 tools/test_differential_fuzz.py → Ran 9 tests in 1.012s — OK
+python3 tools/differential_fuzz.py --iterations 100 --seed 1   → 100/100 agree
+python3 tools/differential_fuzz.py --iterations 100 --seed 500 → 100/100 agree
 python3 tools/fuzz_smoke.py --binary target/debug/vantyx
-for f in examples/*.vtx; do ./target/debug/vantyx run "$f"; done
-ASAN/UBSan native suite via tools/clang-sanitize.sh
+                                      → OK: 9 depth/limit cases and 400
+                                        random/mutated inputs, controlled
+                                        diagnostics
+for f in examples/*.vtx …              → all 5 examples ran, 0 failures
+ASan/UBSan native suite (VANTYX_CC=tools/clang-sanitize.sh,
+  detect_leaks=0)                      → 252 passed, 0 failed (531.30 s)
 ```
+
+Independent confirmation: the audited baseline's claimed 1,298-test suite and
+sanitizer-clean native suite reproduce exactly on this fork. F-01 (AI loopback
+flake) was **not reproduced**: the AI integration suite passed 71/71 in this
+run; it stays open as an unguarded-flake item until the mission branch adds a
+flake guard (its T-207).
 
 ## 8. Conclusion
 

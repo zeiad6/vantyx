@@ -39,7 +39,7 @@ to the platform default and the limitation is documented rather than faked.
 | Phase | State | Evidence |
 | --- | --- | --- |
 | Phase 0 — baseline investigation | **COMPLETE** | `BASELINE_AUDIT.md`, `TECHNICAL_GAPS.md`, `SECURITY_ASSESSMENT.md`, `COMPATIBILITY_MATRIX.md`; gate run recorded in §4 |
-| Phase 1 — stabilization (deltas F-10/F-01) | PLANNED | SECURITY.md compiler-trust note; AI flake triage |
+| Phase 1 — stabilization (deltas F-01/F-05) | OWNED BY MISSION | the SECURITY.md compiler-trust note and the AI flake guard are the mission branch's T-207; this fork only verifies them on merge |
 | Phase A — package management (§10) | PLANNED | T-300…T-303 below |
 | Phase B — CI coverage gaps (F-11/F-12) | PLANNED | T-304, T-305 below |
 | Phase C — independent review (Phase 13) | PLANNED | read-only review of mission crypto WIP when it lands; findings report |
@@ -55,8 +55,12 @@ to the platform default and the limitation is documented rather than faked.
 | T-303 | ADR-0070 package-management design + `docs/projects.md` update + honest "no registry trust yet" wording | link check + `cargo test` |
 | T-304 | CI: e2e suite in the cross-platform matrix; native suite kept Linux-only with a documented skip reason | workflow YAML validates; a purposefully failing case is rehearsed locally before push |
 | T-305 | CI: weekly scheduled extended differential fuzz (e.g. 500 iterations × seeds 1–5, bounded runtime, `workflow_dispatch` too) | workflow YAML validates; local dry-run of the same command shape |
-| T-306 | `SECURITY.md`: system C compiler is trusted; `VANTYX_CC` inherits `PATH` trust (F-10) | docs updated in the same change |
 | T-307 | `Cargo.toml`: declare `rust-version` floor or document MSRV policy (compat matrix gap) | build matrix unaffected; note in COMPATIBILITY_MATRIX |
+
+Removed from this fork's plan: the `SECURITY.md` compiler-trust note (F-10) —
+the mission branch already owns it as part of its T-207; duplicating it would
+collide in the same file. This fork reviews that wording when it lands instead
+of writing it.
 
 Signature/key custody for packages is **explicitly not implemented** until the
 owner decides key custody; the plan says so instead of faking signatures.
@@ -65,18 +69,21 @@ owner decides key custody; the plan says so instead of faking signatures.
 
 | Phase | Command | Result | Date |
 | --- | --- | --- | --- |
-| 0 | `cargo fmt --check --all` | PENDING — appended when the gate reports | 2026-12-16 |
-| 0 | `cargo build` / `cargo build --release` | PENDING | 2026-12-16 |
-| 0 | `cargo clippy --all-targets -- -D warnings` | PENDING | 2026-12-16 |
-| 0 | `cargo test` | PENDING | 2026-12-16 |
-| 0 | `python3 tools/test_differential_fuzz.py` | PENDING | 2026-12-16 |
-| 0 | `python3 tools/differential_fuzz.py --iterations 100 --seed 1` / `--seed 500` | PENDING | 2026-12-16 |
-| 0 | `python3 tools/fuzz_smoke.py --binary target/debug/vantyx` | PENDING | 2026-12-16 |
-| 0 | examples differential (`for f in examples/*.vtx …`) | PENDING | 2026-12-16 |
-| 0 | ASan/UBSan native suite | PENDING | 2026-12-16 |
+| 0 | `cargo fmt --check --all` | clean | 2026-12-16 |
+| 0 | `cargo build` / `cargo build --release` | Finished (12.43 s / 56.98 s) | 2026-12-16 |
+| 0 | `cargo clippy --all-targets -- -D warnings` | zero warnings | 2026-12-16 |
+| 0 | `cargo test` | **1298 passed, 0 failed** (722+23+71+198+4+252+28) | 2026-12-16 |
+| 0 | `python3 tools/test_differential_fuzz.py` | 9 tests, OK | 2026-12-16 |
+| 0 | `python3 tools/differential_fuzz.py --iterations 100 --seed 1` | 100/100 agree | 2026-12-16 |
+| 0 | `python3 tools/differential_fuzz.py --iterations 100 --seed 500` | 100/100 agree | 2026-12-16 |
+| 0 | `python3 tools/fuzz_smoke.py --binary target/debug/vantyx` | OK: 9 limit cases + 400 mutated inputs | 2026-12-16 |
+| 0 | examples differential | all 5 examples ran, 0 failures | 2026-12-16 |
+| 0 | ASan/UBSan native suite | 252 passed, 0 failed (531.30 s) | 2026-12-16 |
 
 The complete raw log lives at `/tmp/opencode/vantyx-gate.log` for this session;
-results are transcribed here verbatim (never paraphrased into a pass).
+results are transcribed here verbatim (never paraphrased into a pass). This
+independently reproduces the baseline's claimed 1,298-test suite and
+sanitizer-clean native suite.
 
 ## 5. Sequencing rules
 
